@@ -2,6 +2,8 @@ import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Button } from '@ui-sdk/react/button'
 import React, { memo, useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react'
 import './library.css'
+import { layerRows, moveLayer } from './stack'
+import { useLayerDrag } from './layerDrag'
 import {
   X,
   Search,
@@ -10,6 +12,9 @@ import {
   Layers,
   Eye,
   EyeOff,
+  GripVertical,
+  ChevronUp,
+  ChevronDown,
   Frame,
   Circle,
   Minus,
@@ -568,12 +573,24 @@ function LayerList({ E: e }) {
   const [query, setQuery] = useState('')
   const term = query.trim().toLowerCase()
   const entries = useMemo(() => {
-    const list = [...e.items].reverse()
+    const list = layerRows(e.items)
     if (!term) return list
     return list.filter((v) =>
       [layerName(v), v.type, v.text, v.icon].some((s) => s?.toLowerCase().includes(term)),
     )
   }, [e.items, term])
+  const frameStart = useMemo(() => {
+    const index = entries.findIndex((item) => item.type === 'frame')
+    return index < 0 ? entries.length : index
+  }, [entries])
+  function move(from, to) {
+    const layer = entries[from]
+    const items = moveLayer(e.items, layer, entries[to])
+    if (items === e.items) return
+    e.commit({ items })
+    e.select([layer.id])
+  }
+  const { drag, start } = useLayerDrag(entries, move)
   const reveal = e.selectedIds.size ? entries.findIndex((v) => e.selectedIds.has(v.id)) : -1
   return (
     <>
@@ -609,8 +626,29 @@ function LayerList({ E: e }) {
             const name = layerName(v)
             const Icon = layerIcons[v.type] || Square
             const selected = e.selectedIds.has(v.id)
+            const min = i < frameStart ? 0 : frameStart
+            const max = (i < frameStart ? frameStart : entries.length) - 1
+            const drop = drag?.to === i && drag.from !== i ? (drag.from > i ? ' above' : ' below') : ''
             return (
-              <div key={v.id} className={'layer-entry' + (selected ? ' on' : '')}>
+              <div
+                key={v.id}
+                className={'layer-entry' + (selected ? ' on' : '') + (drag?.from === i ? ' dragging' : '') + drop}
+                onKeyDown={(ev) => {
+                  if (!ev.altKey || !['ArrowUp', 'ArrowDown'].includes(ev.key)) return
+                  ev.preventDefault()
+                  ev.stopPropagation()
+                  move(i, i + (ev.key === 'ArrowUp' ? -1 : 1))
+                }}
+              >
+                <span
+                  className="layer-grip"
+                  aria-hidden="true"
+                  data-enabled={!v.locked && min !== max}
+                  title={v.locked ? 'Unlock to reorder' : v.type === 'frame' ? 'Reorder frame backgrounds' : 'Drag to reorder'}
+                  onPointerDown={(ev) => start(ev, i, min, max)}
+                >
+                  <GripVertical size={17} />
+                </span>
                 <Button
                   className="row"
                   data-index={i}
@@ -629,6 +667,24 @@ function LayerList({ E: e }) {
                   <span dir="auto">{name}</span>
                   {v.locked && <Lock aria-hidden="true" size={15} />}
                   {selected && <Check aria-hidden="true" size={16} />}
+                </Button>
+                <Button
+                  className="layer-step"
+                  disabled={v.locked || i === min}
+                  title="Move up one layer (Alt + ↑)"
+                  aria-label={'Move up ' + name + ' · ' + (i + 1)}
+                  onClick={() => move(i, i - 1)}
+                >
+                  <ChevronUp size={17} aria-hidden="true" />
+                </Button>
+                <Button
+                  className="layer-step"
+                  disabled={v.locked || i === max}
+                  title="Move down one layer (Alt + ↓)"
+                  aria-label={'Move down ' + name + ' · ' + (i + 1)}
+                  onClick={() => move(i, i + 1)}
+                >
+                  <ChevronDown size={17} aria-hidden="true" />
                 </Button>
                 <Button
                   className="layer-visibility"

@@ -202,6 +202,20 @@ try {
   const mounted = await b.locator('.layer-list [data-index]').count()
   assert.ok(mounted < 45)
   console.log('Mounted', mounted, 'rows at end of', output.items.length, 'layers')
+  if (workload > 0 && items.length >= 2000) {
+    const stroke = output.items[items.length]
+    const strokePath = '[data-id="' + stroke.id + '"]'
+    await list.evaluate((el, row) => {
+      el.scrollTop = Math.max(0, (row - 3) * parseFloat(getComputedStyle(el).getPropertyValue('--pitch')))
+    }, workload)
+    await b.locator('.ink-plane ' + strokePath).waitFor()
+    await b.locator('.layer-entry').filter({ has: b.locator('[data-index="' + (workload - 1) + '"]') })
+      .locator('.layer-step').last().click()
+    await b.locator('.layout-plane ' + strokePath).waitFor()
+    await click('Undo')
+    await b.locator('.ink-plane ' + strokePath).waitFor()
+    console.log('Moved a stroke behind text and undid it across the two SVG surfaces')
+  }
   await click('Close panel')
   await click('Projects')
   await b.locator('input[type=file]').setInputFiles({

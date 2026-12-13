@@ -27,7 +27,9 @@ Keep both tabs open and awake. Pairing needs internet and the direct WebRTC conn
 
 ## Find a layer
 
-In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent tablet icon opens iPad pairing. Both controls stay in the header in Design and Prototype.
+In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.
+
+Drag the six dots at the left of a row, tap its up or down arrow, or focus the row and press **Option/Alt + ↑ or ↓**. The top row draws in front. Search narrows the destinations to matching rows. Locked items must be unlocked to move. Device backgrounds stay behind the artwork and can be reordered among themselves. Undo and Redo keep Layers open.
 
 The [layer test report](study/layers.md) documents the development fixtures and the edge cases.
 

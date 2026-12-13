@@ -250,7 +250,7 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
     save({ ...from.pop(), settings, updated: Date.now() })
     select([])
     target(null)
-    setPanel(null)
+    if (panel !== 'layers') setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)

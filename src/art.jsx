@@ -3,6 +3,8 @@ import * as icons from './icons'
 import { regular, black, purple, inFrame } from './model'
 import { cutGeometry } from './eraser.js'
 import art from './trails.webp'
+import { ordered, freeInk } from './stack'
+export { ordered }
 export function lines(o) {
   if (o.noWrap) return [o.text]
   const ctx = (lines.ctx ??= document.createElement('canvas').getContext('2d'))
@@ -272,23 +274,11 @@ function Rim({ o, scope }) {
     </g>
   )
 }
-export function ordered(items) {
-  let objects = [],
-    ink = [],
-    frames = []
-  for (let o of items) {
-    if (o.hidden) continue
-    if (o.type === 'frame') frames.push(o)
-    else if (o.type === 'ink' && !o.converted && !o.group) ink.push(o)
-    else objects.push(o)
-  }
-  return { frames, objects, ink }
-}
 // Stable chunks keep a new pen stroke independent of the layout beneath it.
 // Comparing immutable item references avoids a full React reconciliation.
 const same = (a, b) => a === b || !!(a && b && a.length === b.length && a.every((item, i) => item === b[i]))
 const renderItem = (o, scope, frames) => (
-  <Item key={o.id} o={o} scope={scope} clip={frames?.find((f) => inFrame(o, f))?.id} />
+  <Item key={o.id} o={o} scope={scope} clip={freeInk(o) ? undefined : frames?.find((f) => inFrame(o, f))?.id} />
 )
 const Block = memo(
   function Block({ items, scope, frames }) {
