@@ -1,0 +1,153 @@
+import { validateProject } from './io.js'
+
+// Both ends keep the same ordered layer array. A move references the old index
+// instead of retransmitting images or stroke paths. Only send fields the host
+// explicitly grants to the connected editor.
+const metadata = ['name', 'start', 'textStyles']
+const check = (condition) => {
+  if (!condition) throw Error('Invalid drawing pad edit')
+}
+
+export function editDelta(before, after) {
+  const delta = {}
+  for (const key of metadata) if (after[key] !== before[key]) delta[key] = after[key] ?? null
+  if (before.items !== after.items) {
+    const patch = []
+    let old
+    after.items.forEach((item, i) => {
+      if (before.items[i] === item) return
+      if (i < before.items.length) {
+        old ??= new Map(before.items.map((o, index) => [o, index]))
+      }
+      patch.push([i, old?.get(item) ?? item])
+    })
+    if (patch.length || before.items.length !== after.items.length) {
+      delta.patch = patch
+      delta.count = after.items.length
+    }
+  }
+  return Object.keys(delta).length ? delta : null
+}
+
+export function applyDelta(project, delta) {
+  const changes = {}
+  for (const key of metadata) if (Object.hasOwn(delta, key)) changes[key] = delta[key]
+  const changed = []
+  if (Object.hasOwn(delta, 'patch')) {
+    check(Number.isInteger(delta.count) && delta.count >= 0 && delta.count <= 20000)
+    check(Array.isArray(delta.patch) && delta.patch.length <= delta.count)
+    const next = project.items.slice(0, delta.count)
+    let last = -1
+    for (const [i, value] of delta.patch) {
+      check(Number.isInteger(i) && i > last && i < delta.count)
+      last = i
+      if (Number.isInteger(value)) {
+        check(value >= 0 && value < project.items.length)
+        next[i] = project.items[value]
+      } else {
+        next[i] = value
+        changed.push(value)
+      }
+    }
+    check(next.length === delta.count)
+    const ids = new Set()
+    for (const o of next) {
+      check(o && !ids.has(String(o.id)))
+      ids.add(String(o.id))
+    }
+    changes.items = next
+  }
+  check(Object.keys(changes).length > 0)
+  validateProject({ id: 'pad', name: project.name, updated: 0, ...changes, items: changed })
+  return changes
+}
+
+const sharedPrefs = {
+  grid: (v) => ['Dots', 'Lines', 'Off'].includes(v),
+  step: (v) => Number.isFinite(v) && v >= 4 && v <= 256,
+  columns: guide,
+  rows: guide,
+  margin: guide,
+  gutter: guide,
+  gridColor: color,
+  background: color,
+  mask: bool,
+  align: bool,
+  snap: bool,
+}
+function guide(v) {
+  return Number.isInteger(v) && v >= 0 && v <= 64
+}
+function color(v) {
+  return typeof v === 'string' && /^#[a-f0-9]{6}$/i.test(v)
+}
+function bool(v) {
+  return typeof v === 'boolean'
+}
+export const canvasPrefs = (settings) =>
+  Object.fromEntries(
+    Object.entries(settings).filter(([key, v]) => Object.hasOwn(sharedPrefs, key) && sharedPrefs[key](v)),
+  )
+
+// Keep one edit in flight. Local previews can advance while the Mac validates
+// the first change. If another writer wins the revision, abandon the dependent
+// edits together instead of applying their indexes to a different document.
+export function studioQueue(send, display, notify) {
+  const edits = []
+  let confirmed,
+    current,
+    seq = 0
+  const pump = () => {
+    if (edits.length) send({ type: 'edit', revision: confirmed.revision, ...edits[0] })
+  }
+  function reset(reason) {
+    edits.length = 0
+    current = confirmed
+    display(confirmed)
+    notify(reason)
+  }
+  return {
+    scene(incoming) {
+      confirmed = incoming
+      if (edits.length && incoming.receipt === edits[0].seq) {
+        edits.shift()
+        // Accepted changes are applied as sent. Preserve reference identity so an
+        // acknowledgement cannot interrupt the next stroke or object drag.
+        if (!edits.length) incoming.items = current.items
+        pump()
+      }
+      if (!edits.length) {
+        current = incoming
+        display(current)
+      }
+      return confirmed.items
+    },
+    reject(m) {
+      if (edits.length && m.seq === edits[0].seq)
+        reset(m.busy ? 'Mac is editing. Please try again.' : 'Edit not applied. The Mac copy was restored.')
+    },
+    commit(changes, baseItems = current.items) {
+      // Several strokes can finish before the UI renders the first one. Append
+      // their new layers to the latest snapshot, never replace a newer array.
+      if (changes.items && baseItems !== current.items) {
+        if (
+          changes.items.length <= baseItems.length ||
+          !baseItems.every((item, i) => changes.items[i] === item)
+        )
+          return notify('This layer changed. Please try again.')
+        changes = { ...changes, items: [...current.items, ...changes.items.slice(baseItems.length)] }
+      }
+      const next = { ...current, ...changes }
+      if (next.items.length > 20000) return notify('This sketch is limited to 20,000 layers.')
+      const delta = editDelta(current, next)
+      if (!delta) return
+      edits.push({ seq: ++seq, delta })
+      current = { ...next, pending: true, undo: true, redo: false }
+      display(current)
+      if (edits.length === 1) pump()
+    },
+    get pending() {
+      return edits.length > 0
+    },
+  }
+}

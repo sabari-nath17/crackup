@@ -1139,9 +1139,13 @@ export function Panel({ E: e }) {
             <Row icon={Settings2} onClick={() => go('canvas')}>
               Canvas & input
             </Row>
-            <Row icon={Tablet} onClick={() => go('pad')}>
-              iPad drawing pad
-            </Row>
+            {e.guest ? (
+              <Row icon={PenTool} onClick={e.back}>Quick Draw</Row>
+            ) : (
+              <Row icon={Tablet} onClick={() => go('pad')}>
+                iPad drawing pad
+              </Row>
+            )}
             <Row icon={Books} onClick={() => e.act('library', 'Elements')}>
               Elements
             </Row>

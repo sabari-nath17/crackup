@@ -142,7 +142,7 @@ export function useCanvas(E) {
   )
   useEffect(() => {
     // History travel or switching tools invalidates an in-flight edit.
-    if (state.drag && ((!E.stream && state.drag.start !== items) || state.drag.activeTool !== tool)) abort()
+    if (state.drag && (((!E.stream || E.guest) && state.drag.start !== items) || state.drag.activeTool !== tool)) abort()
     function key(e) {
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) abort()
     }

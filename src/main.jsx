@@ -27,6 +27,7 @@ import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
 import './style.css'
 import { initialStyle } from './toolStyle'
+import { canvasPrefs } from './padEdits'
 import { usePadHost } from './padHost'
 import Projects from './Projects'
 import { useCamera, matrix, gridStyle } from './camera'
@@ -152,15 +153,15 @@ function App({ initial, savedCloud, example, pairing }) {
     </>
   )
 }
-function Editor({ project, save, notify, back, initialPanel = null }) {
+function Editor({ project, save, notify, back, initialPanel = null, guest, remoteView, remoteState }) {
   const canvas = useRef(),
     live = useRef(),
     textInput = useRef(),
     exportNode = useRef(),
     photo = useRef(),
     history = useRef({ past: [], future: [] }).current
-  const [cam, setCam] = useState({ x: 0, y: 0, z: 1 }),
-    [locked, setLocked] = useState(false),
+  const [cam, updateCam] = useState({ x: 0, y: 0, z: 1 }),
+    [localLock, setLocalLock] = useState(false),
     [focus, setFocus] = useState(false)
   const [ids, select] = useState([]),
     [multi, setMulti] = useState(false),
@@ -170,13 +171,14 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
     [panel, setPanel] = useState(initialPanel),
     [tab, setTab] = useState('Frames'),
     [quickInsert, setQuickInsert] = useState(0)
-  const [styles, setStyles] = useState({}),
-    [color, setColor] = useState(purple),
+  const [styles, setStyles] = useState(guest?.styles || {}),
+    [color, setColor] = useState(guest?.color || purple),
     [editor, edit] = useState(null),
     [preview, play] = useState(false),
     [busy, setBusy] = useState(false)
   const [custom, setCustom] = useState(() => read('my-elements') || [])
-  const [settings, configure] = useState(() => {
+  const [localSettings, configure] = useState(() => {
+    if (guest) return { ...defaults, ...project.settings, ...guest.tools }
     // A project synced from a Pencil-only iPad must still work on a phone.
     const tools = read('tools') || {}
     return {
@@ -187,6 +189,18 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
       penOnly: tools.penOnly ?? false,
     }
   })
+  const settings = guest ? { ...localSettings, ...canvasPrefs(project.settings) } : localSettings
+  const locked = guest ? remoteState.locked : localLock
+  function setLocked(value) {
+    if (guest) guest.send?.({ type: 'lock', locked: value })
+    else setLocalLock(value)
+  }
+  function setCam(c) {
+    updateCam(c)
+    if (!guest || locked) return
+    const { clientWidth: w, clientHeight: h } = canvas.current
+    if (w && h) guest.send?.({ type: 'view', x: (w/2-c.x)/c.z, y: (h/2-c.y)/c.z, scale: c.z/Math.min(w,h) })
+  }
   const style = styles[tool] || initialStyle(tool),
     items = project.items,
     selectedIds = useMemo(() => new Set(ids), [ids]),
@@ -218,9 +232,19 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
     setCam({ z, x: w / 2 - center(b).x * z, y: top + (h - top - bottom) / 2 - center(b).y * z })
   }
   useLayoutEffect(() => {
-    fit(items, true)
-  }, [])
+    if (!remoteView) return fit(items, true)
+    const match = () => {
+      if (camera.live.dragging?.()) return
+      const { clientWidth: w, clientHeight: h } = canvas.current
+      const z = clamp(remoteView.scale * Math.min(w, h), 0.04, 6)
+      updateCam({ x: w/2 - remoteView.x*z, y: h/2 - remoteView.y*z, z })
+    }
+    match()
+    window.addEventListener('resize', match)
+    return () => window.removeEventListener('resize', match)
+  }, [remoteView])
   useEffect(() => {
+    if (guest) return
     let width = canvas.current.clientWidth
     const onresize = () => {
       const next = canvas.current.clientWidth
@@ -239,15 +263,21 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
     setCam({ z, x: at.x - q.x * z, y: at.y - q.y * z })
   }
   function commit(changes) {
+    if (guest) return guest.queue.commit(changes, items)
     history.past.push(project)
     if (history.past.length > 100) history.past.shift()
     history.future = []
     save({ ...project, ...changes, updated: Date.now() })
   }
   function travel(from, to) {
-    if (!from.length) return
-    to.push(project)
-    save({ ...from.pop(), settings, updated: Date.now() })
+    if (guest) {
+      if (guest.queue.pending) return notify('Finishing your edit on the Mac…')
+      guest.send?.({ type: from === history.past ? 'undo' : 'redo' })
+    } else {
+      if (!from.length) return
+      to.push(project)
+      save({ ...from.pop(), settings, updated: Date.now() })
+    }
     select([])
     target(null)
     if (panel !== 'layers') setPanel(null)
@@ -257,6 +287,12 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
   function prefs(changes) {
     const data = { ...settings, ...changes }
     configure(data)
+    if (guest) {
+      const shared = canvasPrefs(changes)
+      if (Object.keys(shared).length) guest.send?.({ type: 'canvas', changes: shared })
+      else Object.assign(guest.tools, changes)
+      return
+    }
     write(
       'tools',
       Object.fromEntries(
@@ -266,9 +302,12 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
     save({ ...project, settings: data })
   }
   function changeStyle(patch) {
-    setStyles({ ...styles, [tool]: { ...style, ...patch } })
+    const next = { ...styles, [tool]: { ...style, ...patch } }
+    if (guest) guest.styles = next
+    setStyles(next)
   }
   function selectTool(t) {
+    if (guest && penTools.includes(t)) guest.ink = t
     if (t === tool && (penTools.includes(t) || t === 'eraser')) {
       setPanel(panel === 'pen' ? null : 'pen')
       return
@@ -519,6 +558,7 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
     }
   }
   function chooseColor(c) {
+    if (guest) guest.color = c
     setColor(c)
     if (selected.length)
       patch((o) =>
@@ -571,6 +611,11 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
     }
   }
   const E = {
+    guest,
+    stream: guest?.stream,
+    canUndo: guest ? remoteState.undo && !remoteState.pending : !!history.past.length,
+    canRedo: guest ? remoteState.redo && !remoteState.pending : !!history.future.length,
+    pending: remoteState?.pending,
     textInput,
     cam,
     quickInsert,
@@ -779,7 +824,7 @@ function Editor({ project, save, notify, back, initialPanel = null }) {
         const button = event.target.closest('.dock button')
         if (event.detail > 0 && button && document.activeElement === button) button.blur()
       }}
-      className={'studio ' + (focus ? 'focus' : '')}
+      className={'studio ' + (guest ? 'guest-editor ' : '') + (focus ? 'focus' : '')}
     >
       {!focus && <Header E={E} />}
       <section
@@ -942,7 +987,7 @@ async function start() {
     const { DrawingPad } = await import('./DrawingPad')
     createRoot(document.getElementById('root')).render(
       <FontProvider>
-        <DrawingPad secret={location.hash.slice(5)} />
+        <DrawingPad Editor={Editor} secret={location.hash.slice(5)} />
       </FontProvider>,
     )
     return

@@ -1,0 +1,91 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { devices } from '../src/devices.js'
+import { elements } from '../src/catalog.js'
+import { kits } from '../src/kits.js'
+import { sets } from '../src/sets.js'
+import { instantiate } from '../src/model.js'
+import { applyDelta, editDelta, studioQueue, canvasPrefs } from '../src/padEdits.js'
+
+const base = { name: 'Sketch', items: [], revision: 1 }
+const rect = (id) => ({ type: 'rect', id, x: 1, y: 1, w: 4, h: 6 })
+test('all tablet catalog insertions survive serialization, validation and deletion', () => {
+  for (const entry of [...devices, ...elements, ...sets, ...kits]) {
+    const next = { ...base, items: instantiate(entry, 20, 30) }
+    const delta = JSON.parse(JSON.stringify(editDelta(base, next)))
+    const merged = { ...base, ...applyDelta(base, delta) }
+    assert.deepEqual(merged.items, JSON.parse(JSON.stringify(next.items)), entry.name)
+    assert.deepEqual(applyDelta(merged, editDelta(merged, base)).items, [])
+  }
+})
+test('tablet reorders reference existing layer data and cannot change storage or permissions', () => {
+  const doc = { ...base, items: [rect('one'), rect('two')] }
+  const delta = editDelta(doc, { ...doc, items: doc.items.toReversed() })
+  assert.deepEqual(delta.patch, [
+    [0, 1],
+    [1, 0],
+  ])
+  const changes = applyDelta(doc, { ...delta, deleted: true, id: 1, settings: {}, folderId: 2 })
+  assert.deepEqual(Object.keys(changes), ['items'])
+  assert.equal(changes.items[1], doc.items[0])
+  for (const bad of [
+    { count: 20001, patch: [] },
+    { count: 2, patch: [[1, 0]] },
+    { count: 3, patch: [] },
+    { count: 1, patch: [[0, 8]] },
+    { count: 1, patch: [[0, { ...rect('x'), type: 'image', src: 'invalid' }]] },
+    { name: 3 },
+    { textStyles: 1 },
+  ])
+    assert.throws(() => applyDelta(doc, bad))
+  assert.deepEqual(
+    canvasPrefs({ step: 8, grid: 'Lines', finger: false, mask: true, columns: -1, unknown: 2 }),
+    { step: 8, grid: 'Lines', mask: true },
+  )
+})
+test('100 edits under latency retain all appended layers, ordered history and current object identity', () => {
+  let host = base,
+    local
+  const pending = []
+  const q = studioQueue(
+    (m) => pending.push(m),
+    (state) => (local = state),
+    assert.fail,
+  )
+  q.scene(base)
+  for (let i = 0; i < 100; i++) q.commit({ items: [rect(i)] }, base.items)
+  const optimistic = local.items
+  for (let i = 0; i < 100; i++) {
+    assert.equal(pending.length, 1)
+    const { revision, seq, delta } = pending.shift()
+    assert.equal(revision, host.revision)
+    host = { ...host, ...applyDelta(host, delta), revision: revision + 1, receipt: seq }
+    q.scene({ ...host })
+  }
+  assert.equal(q.pending, false)
+  assert.equal(local.items, optimistic)
+  assert.deepEqual(
+    host.items,
+    Array.from({ length: 100 }, (_, i) => rect(i)),
+  )
+})
+test('a stale edit cancels dependent changes and restores the newer host sketch', () => {
+  let display, msg
+  const sent = []
+  const q = studioQueue(
+    (m) => sent.push(m),
+    (s) => (display = s),
+    (s) => (msg = s),
+  )
+  q.scene(base)
+  q.commit({ items: [rect('temp')] })
+  q.commit({ name: 'dependent' })
+  const host = { ...base, items: [rect('new')], revision: 2 }
+  q.scene(host)
+  q.reject({ seq: 1 })
+  assert.equal(display, host)
+  assert.equal(sent.length, 1)
+  assert.match(msg, /restored/)
+  q.commit({ name: 'later' })
+  assert.equal(sent.at(-1).revision, 2)
+})

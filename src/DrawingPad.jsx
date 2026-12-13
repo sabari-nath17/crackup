@@ -1,5 +1,20 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
-import { Undo2, Redo2, Maximize, Unplug, PenTool, Hand, Eraser, Tablet, Pointer, PenLine } from 'lucide-react'
+import {
+  Undo2,
+  Redo2,
+  Maximize,
+  Unplug,
+  PenTool,
+  Hand,
+  Eraser,
+  Tablet,
+  Pointer,
+  PenLine,
+  Layers,
+  Library,
+  PanelsTopLeft,
+} from 'lucide-react'
+import { studioQueue } from './padEdits'
 import { connectPad } from './padLink'
 import { validateProject } from './io'
 import { Scene, Scenery, Item } from './art'
@@ -9,7 +24,7 @@ import { penTools, purple, clamp } from './model'
 import { initialStyle } from './toolStyle'
 
 const empty = { items: [], settings: { step: 20, background: '#faf9ff' } }
-export function DrawingPad({ secret }) {
+export function DrawingPad({ secret, Editor }) {
   // Opening another invitation in the same Safari tab can be a fragment-only
   // navigation. Dispose the previous session and start with an empty mirror.
   const [key, setKey] = useState(secret)
@@ -20,21 +35,55 @@ export function DrawingPad({ secret }) {
     window.addEventListener('hashchange', next)
     return () => window.removeEventListener('hashchange', next)
   }, [])
-  return <Session key={key} secret={key} />
+  return <Session key={key} secret={key} Editor={Editor} />
 }
 
-function Session({ secret }) {
+function Session({ secret, Editor }) {
   const [status, setStatus] = useState({ phase: 'idle' })
   const [scene, setScene] = useState(empty)
   const [view, setView] = useState()
   const [ack, setAck] = useState(0)
-  const link = useRef({ seq: 0 }).current
-  useEffect(() => () => link.stop?.(), [link])
+  const [studio, openStudio] = useState(null)
+  const [message, setMessage] = useState('')
+  const link = useRef({
+    seq: 0,
+    tools: { finger: true, penOnly: false, palmGuard: true, eraseObjects: false },
+  }).current
+  const notify = (text) => {
+    clearTimeout(link.timer)
+    setMessage(text)
+    link.timer = setTimeout(() => setMessage(''), 3500)
+  }
+  useEffect(
+    () => () => {
+      clearTimeout(link.timer)
+      link.stop?.()
+    },
+    [link],
+  )
   function join() {
     // Avoid retaining a spent key in browser history. The pad never opens
     // the local project database or requests a cloud account.
     history.replaceState(null, '', location.pathname + '#pad')
     let items = []
+    link.queue = studioQueue((m) => link.send?.(m), setScene, notify)
+    link.stream = (type, d) => {
+      // Only the live preview uses samples in Studio. The editor sends the final
+      // geometry as a single undoable edit, including partial erase and shapes.
+      if (type === 'finish' || type === 'cancel') return link.send?.({ type: 'cancel' })
+      if (d.tool === 'eraser') return
+      const samples = d.points.slice(d.sent || 0)
+      d.sent = d.points.length
+      link.send?.({
+        type,
+        samples,
+        pressure: d.p.pressure,
+        tool: d.tool,
+        size: d.size,
+        color: d.color,
+        opacity: d.opacity,
+      })
+    }
     link.stop = connectPad({
       host: false,
       secret,
@@ -50,6 +99,7 @@ function Session({ secret }) {
         link.send = send
       },
       receive(m) {
+        if (m.type === 'rejected') return link.queue.reject(m)
         if (m.type === 'ack') {
           setAck(m.id)
           return
@@ -60,20 +110,75 @@ function Session({ secret }) {
           return
         }
         if (m.type !== 'scene' || !Number.isInteger(m.count) || m.count > 20000 || m.count < 0) throw Error()
-        items = items.slice(0, m.count)
+        if (m.patch.length || m.count !== items.length) items = items.slice(0, m.count)
         const changed = []
         for (const [i, o] of m.patch) {
           if (!Number.isInteger(i) || i < 0 || i >= m.count) throw Error()
           items[i] = o
           changed.push(o)
         }
-        validateProject({ id: 'pad', name: m.name, updated: 0, settings: m.settings, items: changed })
+        validateProject({
+          id: 'pad',
+          name: m.name,
+          updated: 0,
+          settings: m.settings,
+          start: m.start,
+          textStyles: m.textStyles,
+          items: changed,
+        })
         if (items.length !== m.count || items.includes(undefined)) throw Error()
-        setScene({ ...m, items })
+        items = link.queue.scene({
+          items,
+          name: m.name,
+          start: m.start,
+          textStyles: m.textStyles,
+          settings: m.settings,
+          locked: m.locked,
+          undo: m.undo,
+          redo: m.redo,
+          revision: m.revision,
+          receipt: m.receipt,
+        })
       },
     })
   }
-  if (status.phase === 'live' && view && scene !== empty) return <Surface {...{ link, scene, view, ack }} />
+  if (status.phase === 'live' && view && scene !== empty) {
+    const switchMode = (panel) => {
+      if (link.queue.pending) return notify('Finishing your edit on the Mac…')
+      if (panel && !scene.revision) return notify('Reload Crackup on your Mac and pair again to use Studio.')
+      openStudio(panel)
+    }
+    return (
+      <>
+        {studio ? (
+          <Editor
+            guest={link}
+            remoteView={view}
+            initialPanel={studio === 'edit' ? null : studio}
+            project={{
+              id: 'pad',
+              updated: 0,
+              name: scene.name,
+              items: scene.items,
+              start: scene.start,
+              textStyles: scene.textStyles,
+              settings: scene.settings,
+            }}
+            remoteState={scene}
+            notify={notify}
+            back={() => switchMode(null)}
+          />
+        ) : (
+          <Surface {...{ link, scene, view, ack, switchMode }} />
+        )}
+        {message && (
+          <div className="toast" role="status">
+            {message}
+          </div>
+        )}
+      </>
+    )
+  }
   const start = status.phase === 'idle' && secret && !link.stop
   const ended = status.phase === 'error' || (status.phase === 'idle' && !start)
   return (
@@ -83,7 +188,7 @@ function Session({ secret }) {
         <h1>{start ? 'iPad drawing pad' : ended ? 'Pad disconnected' : 'Connecting…'}</h1>
         <p>
           {start
-            ? 'Use Apple Pencil or your finger to draw on the sketch open on your Mac. Keep both devices on the same Wi-Fi.'
+            ? 'Draw with Apple Pencil or open Studio to add templates and edit layers. Your Mac saves the sketch. Keep both devices on the same Wi-Fi.'
             : ended
               ? status.error || 'Scan a new code from the Mac to reconnect.'
               : 'Keep this tab open while your Mac shares the sketch.'}
@@ -111,18 +216,17 @@ function Session({ secret }) {
   )
 }
 
-function Surface({ link, scene, view, ack }) {
+function Surface({ link, scene, view, ack, switchMode }) {
   const canvas = useRef(),
     live = useRef()
   const [cam, update] = useState({ x: 0, y: 0, z: 1 })
-  const [tool, choose] = useState('pen')
-  const [color, setColor] = useState(purple)
-  const [widths, setWidths] = useState({})
-  const [finger, setFinger] = useState(true)
+  const [tool, choose] = useState(link.ink || 'pen')
+  const [color, setColor] = useState(link.color || purple)
+  const [styles, setStyles] = useState(link.styles || {})
+  const [finger, setFinger] = useState(link.tools.finger && !link.tools.penOnly)
   const [pending, setPending] = useState([])
-  const settings = { ...scene.settings, penOnly: false, palmGuard: true, finger, eraseObjects: false }
-  const style = initialStyle(tool)
-  style.size = widths[tool] || style.size
+  const settings = { ...scene.settings, ...link.tools, finger, eraseObjects: false }
+  const style = styles[tool] || initialStyle(tool)
   const send = (m) => link.send?.(m)
   const camera = useCamera(
     canvas,
@@ -153,7 +257,13 @@ function Surface({ link, scene, view, ack }) {
       shape,
       pressure: d.p.pressure,
       ...(type === 'begin'
-        ? { tool: d.tool, size: d.radius * 2 || d.size, color, opacity: style.opacity }
+        ? {
+            tool: d.tool,
+            size: d.radius * 2 || d.size,
+            color,
+            opacity: style.opacity,
+            partial: !!settings.partial,
+          }
         : {}),
     })
     if (type === 'finish') link.last = d.seq
@@ -213,6 +323,18 @@ function Surface({ link, scene, view, ack }) {
           <i />
           {scene.name}
         </strong>
+        <button className="pad-edit" aria-label="Studio" onClick={() => switchMode('edit')}>
+          <PanelsTopLeft />
+          <span>Studio</span>
+        </button>
+        <button aria-label="Layers" title="Layers" onClick={() => switchMode('layers')}>
+          <Layers />
+        </button>
+        <button className="pad-library" aria-label="Open Library" onClick={() => switchMode('library')}>
+          <Library />
+          <span>Library</span>
+        </button>
+        <div className="pad-divider" />
         <button aria-label="Undo" disabled={!scene.undo} onClick={action('undo')}>
           <Undo2 />
         </button>
@@ -290,6 +412,7 @@ function Surface({ link, scene, view, ack }) {
           type="color"
           value={color}
           onChange={(e) => {
+            link.color = e.target.value
             setColor(e.target.value)
             if (!ink) choose(link.ink || 'pen')
           }}
@@ -313,11 +436,21 @@ function Surface({ link, scene, view, ack }) {
             max={tool === 'eraser' ? 100 : 48}
             disabled={tool === 'pan'}
             value={style.size}
-            onChange={(e) => setWidths({ ...widths, [tool]: Number(e.target.value) })}
+            onChange={(e) => {
+              link.styles = { ...styles, [tool]: { ...style, size: Number(e.target.value) } }
+              setStyles(link.styles)
+            }}
           />
           <output>{tool === 'pan' ? '–' : style.size}</output>
         </label>
-        <button aria-label="Finger drawing" aria-pressed={finger} onClick={() => setFinger(!finger)}>
+        <button
+          aria-label="Finger drawing"
+          aria-pressed={finger}
+          onClick={() => {
+            Object.assign(link.tools, { finger: !finger, penOnly: false })
+            setFinger(!finger)
+          }}
+        >
           {finger ? <Pointer /> : <PenLine />}
           <span>{finger ? 'Finger on' : 'Pencil only'}</span>
         </button>

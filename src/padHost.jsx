@@ -6,6 +6,7 @@ import { recognized, toInk } from './input'
 import { startPreview } from './liveInk'
 import { startErase, erase, erasedItems } from './eraser'
 import { connectPad, invite } from './padLink'
+import { applyDelta, canvasPrefs } from './padEdits'
 import './pad.css'
 
 const finite = (v, max = 1e7) => Number.isFinite(v) && Math.abs(v) <= max
@@ -21,6 +22,39 @@ function clear(s) {
 
 function receive(s, m) {
   const e = s.editor
+  if (m.type === 'edit') {
+    const busy = e.camera.live.dragging() || !!e.textInput.current || !!e.busy
+    const refuse = () => s.send({ type: 'rejected', seq: m.seq, busy })
+    if (busy || m.revision !== s.revision || !Number.isSafeInteger(m.seq)) return refuse()
+    let changes
+    try {
+      changes = applyDelta(e.project, m.delta)
+    } catch {
+      return refuse()
+    }
+    s.receipt = m.seq
+    try {
+      flushSync(() => {
+        if (changes.items && e.ids.length) {
+          const ids = new Set(changes.items.filter((o) => !o.hidden).map((o) => o.id))
+          e.select(e.ids.filter((id) => ids.has(id)))
+        }
+        e.commit(changes)
+      })
+    } finally {
+      s.receipt = undefined
+    }
+    return
+  }
+  if (m.type === 'canvas') {
+    const changes = canvasPrefs(m.changes)
+    if (Object.keys(changes).length) flushSync(() => e.prefs(changes))
+    return
+  }
+  if (m.type === 'lock') {
+    if (typeof m.locked === 'boolean') flushSync(() => e.setLocked(m.locked))
+    return
+  }
   if (m.type === 'cancel') {
     clear(s)
     return
@@ -53,7 +87,7 @@ function receive(s, m) {
         typeof color === 'string' &&
         /^#[0-9a-f]{6}$/i.test(color),
     )
-    s.draft = { tool, size, color, opacity, points: [], cam: e.camera.live.cam }
+    s.draft = { tool, size, color, opacity, partial: m.partial === true, points: [], cam: e.camera.live.cam }
   }
   const d = s.draft
   if (!d) return
@@ -95,7 +129,7 @@ function receive(s, m) {
   let items
   if (d.tool === 'eraser') {
     const eraser = { points: [d.points[0]], start: e.items }
-    startErase(eraser, e.items, d.size / 2, { partial: e.settings.partial })
+    startErase(eraser, e.items, d.size / 2, { partial: d.partial })
     for (const sample of d.points) erase(eraser, sample, () => {})
     if (eraser.raf != null) cancelAnimationFrame(eraser.raf)
     if (eraser.changes.size) items = erasedItems(eraser)
@@ -111,7 +145,14 @@ function share(s) {
   if (!s.send) return
   const { items, settings, cam, canvas, project, locked, history } = s.editor
   const before = s.items || []
-  if (items !== s.items || settings !== s.settings || project.name !== s.name || s.locked !== locked) {
+  const edited =
+    items !== s.items ||
+    project.name !== s.name ||
+    project.start !== s.start ||
+    project.textStyles !== s.textStyles ||
+    s.receipt != null
+  if (edited || settings !== s.settings || s.locked !== locked) {
+    if (edited) s.revision = (s.revision || 0) + 1
     // Send only changed layers. Unchanged image data stays on the tablet.
     const patch = []
     items.forEach((item, i) => {
@@ -119,6 +160,10 @@ function share(s) {
     })
     s.send({
       type: 'scene',
+      revision: s.revision,
+      receipt: s.receipt,
+      start: project.start,
+      textStyles: project.textStyles,
       name: project.name,
       settings,
       locked,
@@ -127,7 +172,14 @@ function share(s) {
       undo: !!history.past.length,
       redo: !!history.future.length,
     })
-    Object.assign(s, { items, settings, name: project.name, locked })
+    Object.assign(s, {
+      items,
+      settings,
+      name: project.name,
+      start: project.start,
+      textStyles: project.textStyles,
+      locked,
+    })
   }
   const { clientWidth: w, clientHeight: h } = canvas.current
   if (w && h && (s.cam !== cam || s.w !== w || s.h !== h)) {
@@ -216,8 +268,8 @@ export function PadPairing({ pad }) {
           <i /> Drawing pad connected
         </strong>
         <p>
-          The iPad can view this sketch, draw, erase, move the canvas and undo edits. Closing this sketch ends
-          the connection.
+          The iPad can draw, add templates, edit layers and preview this sketch. Closing this sketch ends the
+          connection.
         </p>
         <button className="pair-action" onClick={pad.stop}>
           <Unplug size={18} />

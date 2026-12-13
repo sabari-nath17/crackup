@@ -144,3 +144,117 @@ test('draw from a second browser, mirror history, reject reuse and keep the Mac 
     await partner.close()
   }
 })
+
+test('paired Studio inserts frames, templates and symbols, edits layers and returns to Quick Draw', async ({
+  page: host,
+  browserName,
+}, info) => {
+  test.setTimeout(160000)
+  const errors = []
+  host.on('pageerror', (e) => errors.push(e.message))
+  await host.goto('/')
+  await btn(host, 'Projects').click()
+  await btn(host, 'New sketch').click()
+  const link = await openLink(host)
+  const browser =
+    browserName === 'chromium'
+      ? await webkit.launch({ channel: '' })
+      : await chromium.launch({ channel: 'chrome' })
+  try {
+    const pad = await browser.newPage({
+      hasTouch: true,
+      isMobile: true,
+      viewport: { width: 1024, height: 768 },
+    })
+    pad.on('pageerror', (e) => errors.push(e.message))
+    await pad.goto(link)
+    await btn(pad, 'Connect to Mac').tap()
+    await expect(btn(pad, 'Open Library')).toBeVisible({ timeout: 35000 })
+    const shot = async (name) => {
+      if (process.env.PAD_SHOTS)
+        await pad.screenshot({ path: process.env.PAD_SHOTS + '/' + browserName + '-' + name + '.png' })
+    }
+    const tap = async (name) => btn(pad, name).tap()
+    const ids = (p) =>
+      p.locator('.surface [data-id]:not([cursor])').evaluateAll((nodes) => nodes.map((n) => n.dataset.id))
+    const synced = async () => {
+      await expect(btn(pad, 'Disconnect')).toBeEnabled()
+      const expected = await ids(pad)
+      await expect.poll(() => ids(host)).toEqual(expected)
+      return expected
+    }
+    await shot('draw')
+    await tap('Open Library')
+    await expect(pad.locator('.library')).toBeVisible()
+    await shot('library')
+    await pad.getByPlaceholder('Search frames').fill('iphone duo 951x669')
+    await expect(pad.locator('.card small')).toHaveText('951 × 669 pt')
+    await pad.getByRole('switch', { name: 'Rotate frames' }).tap()
+    await pad.locator('.card').first().tap()
+    await expect(host.locator('.surface [data-frame-piece] [data-id]').first()).toBeVisible()
+    expect((await synced()).length).toBe(1)
+    await tap('Open Library')
+    await tap('Elements')
+    await pad.getByPlaceholder('Search elements').fill('wallet whop')
+    await expect(pad.locator('.library .card strong').first()).toHaveText('Virtual spending card')
+    await pad.locator('.library .card').first().tap()
+    await expect(host.locator('.surface').getByText('MIRA PATEL')).toBeVisible()
+    const before = await synced()
+    expect(before.length).toBeGreaterThan(3)
+    await shot('template')
+    await tap('Open Library')
+    await tap('Symbols')
+    await pad.getByPlaceholder('Search symbols').fill('home')
+    await pad.locator('.symbols button').first().tap()
+    const added = await synced()
+    expect(added.length).toBe(before.length + 1)
+    await tap('Layers')
+    await pad.locator('.layer-entry').first().locator('.layer-step').last().tap()
+    expect((await synced()).at(-2)).toBe(added.at(-1))
+    await tap('Undo')
+    await expect.poll(() => ids(host)).toEqual(added)
+    await expect.poll(() => ids(pad)).toEqual(added)
+    await tap('Redo')
+    await expect.poll(async () => (await ids(host)).at(-2)).toBe(added.at(-1))
+    await tap('Close panel')
+    await tap('Text')
+    await pad.locator('.board').tap({ position: { x: 720, y: 160 } })
+    await pad.locator('textarea').fill('Made on iPad')
+    await pad.locator('textarea').press('Enter')
+    await expect(host.locator('.surface').getByText('Made on iPad')).toBeVisible()
+    await tap('Pen')
+    await pen(pad, [
+      ['down', 520, 380],
+      ['move', 598, 410],
+      ['up', 641, 450, 0],
+    ])
+    const final = await synced()
+    expect(final.length).toBe(added.length + 2)
+    await tap('Preview')
+    await expect(pad.locator('.screen')).toBeVisible()
+    await tap('Close preview')
+    await pad.setViewportSize({ width: 768, height: 1024 })
+    await shot('portrait')
+    await tap('Quick Draw')
+    await expect(btn(pad, 'Studio')).toBeVisible()
+    await tap('Layers')
+    await expect(pad.locator('.layer-entry').first()).toBeVisible()
+    await tap('Quick Draw')
+    for (const width of [320, 390, 768, 820, 1024]) {
+      await pad.setViewportSize({ width, height: 790 })
+      for (const name of ['Studio', 'Open Library', 'Disconnect'])
+        await expect(btn(pad, name)).toBeInViewport({ ratio: 0.98 })
+      await tap('Studio')
+      for (const name of ['Quick Draw', 'Open Library', 'Disconnect', 'Layers'])
+        await expect(btn(pad, name)).toBeInViewport({ ratio: 0.98 })
+      await tap('Quick Draw')
+    }
+    await tap('Disconnect')
+    await expect(host.locator('.remote-ink')).toHaveCount(0)
+    await host.reload()
+    await expect.poll(() => ids(host)).toEqual(final)
+    expect(errors).toEqual([])
+  } finally {
+    await browser.close()
+  }
+})

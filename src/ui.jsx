@@ -42,6 +42,8 @@ import {
   Scan,
   RotateCcw,
   Tablet,
+  Unplug,
+  PenLine,
 } from 'lucide-react'
 import { center, box, purple, inFrame, penTools } from './model'
 import { Scene } from './art'
@@ -74,7 +76,13 @@ export function Header({ E: e }) {
   return (
     <header className="bar">
       <div className="sketch-controls">
-        <B name="Projects" icon={ChevronLeft} onClick={e.back} />
+        {e.guest ? (
+          <B name="Quick Draw" className="quick-draw" icon={PenLine} onClick={e.back}>
+            <span>Quick Draw</span>
+          </B>
+        ) : (
+          <B name="Projects" icon={ChevronLeft} onClick={e.back} />
+        )}
         <i />
         <B name="Sketch menu" className="title" onClick={toggle(e, 'menu')}>
           <span>{e.project.name}</span>
@@ -87,16 +95,20 @@ export function Header({ E: e }) {
           active={e.panel === 'layers'}
           aria-expanded={e.panel === 'layers'}
         />
-        <B
-          name={e.pad.phase === 'live' ? 'Connected iPad' : 'Pair iPad'}
-          className={'pad-open pad-' + e.pad.phase}
-          icon={Tablet}
-          active={e.panel === 'pad' || e.pad.phase === 'live'}
-          aria-expanded={e.panel === 'pad'}
-          onClick={toggle(e, 'pad')}
-        >
-          <span>{e.pad.phase === 'live' ? 'Connected' : 'Pair iPad'}</span>
-        </B>
+        {e.guest ? (
+          <B name="Disconnect" icon={Unplug} disabled={!!e.pending} onClick={() => e.guest.stop()} />
+        ) : (
+          <B
+            name={e.pad.phase === 'live' ? 'Connected iPad' : 'Pair iPad'}
+            className={'pad-open pad-' + e.pad.phase}
+            icon={Tablet}
+            active={e.panel === 'pad' || e.pad.phase === 'live'}
+            aria-expanded={e.panel === 'pad'}
+            onClick={toggle(e, 'pad')}
+          >
+            <span>{e.pad.phase === 'live' ? 'Connected' : 'Pair iPad'}</span>
+          </B>
+        )}
       </div>
       <SegmentedControl aria-label="Editor mode" className="modes" value={e.mode} onValueChange={switchMode}>
         {['Design', 'Prototype'].map((m) => (
@@ -106,8 +118,8 @@ export function Header({ E: e }) {
         ))}
       </SegmentedControl>
       <div className="commands">
-        <B name="Undo" icon={Undo2} disabled={!e.history.past.length} onClick={e.undo} />
-        <B name="Redo" icon={Redo2} disabled={!e.history.future.length} onClick={e.redo} />
+        <B name="Undo" icon={Undo2} disabled={!e.canUndo} onClick={e.undo} />
+        <B name="Redo" icon={Redo2} disabled={!e.canRedo} onClick={e.redo} />
         <i />
         <B
           name="Preview"
@@ -117,10 +129,12 @@ export function Header({ E: e }) {
         <B name="Export" icon={Share} onClick={toggle(e, 'export')} />
         <B
           name="Open Library"
-          className="plus"
+          className={e.guest ? 'plus guest-library' : 'plus'}
           icon={Plus}
           onClick={() => (e.panel === 'library' ? e.setPanel(null) : e.act('library'))}
-        />
+        >
+          {e.guest && <span>Library</span>}
+        </B>
       </div>
     </header>
   )
