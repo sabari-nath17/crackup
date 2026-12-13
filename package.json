@@ -11,6 +11,7 @@
     "test:browser": "playwright test --workers=2",
     "test:offline": "node tests/offline.mjs",
     "test:stress": "node tests/stress.mjs",
+    "test:soak": "node tests/soak.mjs",
     "test:zoom": "node tests/zoom.mjs"
   },
   "dependencies": {

@@ -1,5 +1,6 @@
 // Standalone stress workload in an ephemeral Playwright profile.
 // This does not contact the cloud API or touch an existing user's library.
+import { idleClock } from './cadence.mjs'
 import { chromium, webkit } from '@playwright/test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -64,6 +65,7 @@ try {
     b.evaluate(
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     )
+  const idle = await idleClock(b)
   await b.goto(origin)
   await click('Projects')
   const t0 = performance.now()
@@ -84,7 +86,7 @@ try {
   )
   const cycle = async (mode, n = 60) =>
     b.evaluate(
-      async ({ mode, n }) => {
+      async ({ mode, n, idle }) => {
         const svg = document.querySelector('.board')
         const g = svg.firstElementChild
         const cam = () => g.transform.baseVal.getItem(0).matrix
@@ -144,11 +146,11 @@ try {
           p50: Math.round(intervals[Math.floor(n * 0.5)]),
           p95: Math.round(intervals[Math.floor(n * 0.95)]),
           max: Math.round(intervals.at(-1)),
-          slow: intervals.filter((ms) => ms > 25).length,
+          overBudget: intervals.filter((ms) => ms > 1.5 * idle).length,
           drift: Math.round(Math.abs(cam().e - initial[0]) + Math.abs(cam().f - initial[1])),
         }
       },
-      { mode, n },
+      { mode, n, idle },
     )
   for (let mode of ['pan', 'zoom', 'drag']) {
     const result = await cycle(mode)
