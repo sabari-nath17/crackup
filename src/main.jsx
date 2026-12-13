@@ -915,7 +915,11 @@ async function start() {
     </FontProvider>,
   )
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Offline cache unavailable'))
+    // Let the initial document and its subresources finish before downloading the offline library.
+    const enableOffline = () =>
+      navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Offline cache unavailable'))
+    if (document.readyState === 'complete') enableOffline()
+    else window.addEventListener('load', enableOffline, { once: true })
   }
 }
 start()

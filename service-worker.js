@@ -5,7 +5,13 @@ const hostWidget = '/.netlify/scripts/hud?variant=public'
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(version).then(async (cache) => {
-      await cache.addAll(resources)
+      // Leave bandwidth for the editor and user actions during the first visit.
+      // A failed fetch rejects installation, leaving the current version active.
+      const pending = [...resources]
+      const fill = async () => {
+        while (pending.length) await cache.add(pending.shift())
+      }
+      await Promise.all(Array.from({ length: 4 }, fill))
       const html = await cache.match('/index.html')
       if ((await html.text()).includes(hostWidget)) await cache.add(hostWidget).catch(() => {})
     }),
