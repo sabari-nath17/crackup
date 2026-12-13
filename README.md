@@ -1,0 +1,53 @@
+# Crackup
+
+[Open the live editor](https://crackup-studio.netlify.app/) · [Product study](study/README.md) · [Rendering and input](study/architecture.md) · [Template inventory](study/evidence/inventory.json)
+
+Crackup is a browser-based wireframing and prototyping studio. It opens an editable three-screen hiking app called Trail Finder. All screenshots, projects and library controls are independent web designs. The supplied iOS archive is neither bundled nor needed at runtime.
+
+## Try it
+
+1. Press **Preview** and tap the first trail card. Use the back arrow or heart to navigate. Tap empty space to reveal hotspots. Return to **Design** to edit the artwork.
+2. Open **Projects** with the top-left arrow. Choose **New sketch** for a blank canvas or **New example sketch** for a fresh demo.
+3. Use **+** to insert frames, editable elements and symbols. Double-click to drill into a group or use **Style → Ungroup**. In **Prototype**, connect objects or draw a hotspot, choose a destination and test it in Preview.
+4. Select the pen, then tap it again to choose the ink profile, width and recognition behavior. On a phone, scroll the tool strip sideways and use the numbered frame navigator. The project title opens **Canvas & input**.
+5. For a resting palm, turn on **Ignore all touch on canvas** before drawing. This also disables touch pan and pinch, so use the zoom controls. With it off, pen input suppresses competing touches during a stroke and for 250 ms after lift. Try **Draw with Pencil in Select** to switch automatically between pen input and mouse selection.
+6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently.
+
+## Use two devices
+
+The app saves locally by default. The public URL opens a separate workspace for each browser. To sync drawings, folders and trash, open **Projects → Cloud sync → Create cloud library**. Store the 43-character key privately. On the second device open the same site, paste the key into **Cloud sync**, and select **Connect and merge**. Local projects join the library. The untouched initial sample is skipped on a fresh browser.
+
+The key grants read, edit and removal access. There is no email account, key recovery or read-only sharing. The browser saves the key with the local workspace. Disconnect before giving anyone access to that browser, and remember that disconnecting leaves local drawings intact. Do not put keys in tickets, screenshots, URLs or Git. Clearing site data removes the local copy and key.
+
+Changes upload after an idle period. Reopen Projects or choose **Sync now** to check for remote updates. After working offline, reconnect and confirm **Up to date** before leaving the device. If two copies diverge, **Keep both versions** preserves the remote project and adds the local version with a new ID. Resolve differences manually. **Remove cloud data** clears the remote snapshot after confirmation. It leaves device copies intact.
+
+Each encrypted snapshot can hold up to **4,000,000 bytes after compression**, with a 100 MiB uncompressed ceiling. Image-heavy libraries may exceed that limit. Local editing and file export still work. Personal element sets and device preferences stay local. The backend stores a current snapshot without revision history or live collaboration.
+
+## Develop and verify
+
+Use a recent supported Node.js with npm. Development and static preview support all local tools. The storage endpoint runs on Netlify Functions. For local backend work use `netlify dev` with a development site and test data.
+
+```sh
+npm ci
+npm run dev
+npm run build
+npm run preview -- --host 0.0.0.0 --port 4173 --strictPort
+```
+
+Use HTTPS for iPad testing. A plain LAN address may lack Web Crypto, service workers or additional input samples. To work offline, first open the production site while online and let the application cache finish. The hosted and localhost origins have separate storage. Use file export and import to transfer existing local projects.
+
+```sh
+npm test
+npx playwright install webkit
+npm run test:browser
+# With a production preview running on port 4173
+npm run test:offline
+```
+
+Browser tests use installed Google Chrome and Playwright WebKit. The default cloud test runs the real function handler against a temporary in-memory store. For an end-to-end test against a deployed site, set `CLOUD_TEST_URL` to its HTTPS origin and run `npx playwright test tests/cloud.spec.js`. It creates a random test library and removes its contents on success.
+
+## Release workflow
+
+Commit each major change separately after checking the relevant tests. Push the reviewed branch to GitHub. Production deploys are explicit. A push alone does not release changes. From a checkout linked to the correct Netlify project, run `npm run build`, then `netlify deploy --no-build` for a draft. Verify it before running `netlify deploy --prod --no-build` with the same output. The site uses the function and headers in [netlify.toml](netlify.toml). No storage credentials belong in the browser bundle.
+
+See [verification and known limits](study/verification.md) before claiming Apple hardware or native file parity.
