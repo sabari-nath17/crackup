@@ -1004,3 +1004,18 @@ body:has(script[data-nf-variant='public']) {
   transform-origin: 0 0;
   will-change: transform;
 }
+
+/* At high layer counts, ink and handles repaint independently of the layout. */
+.layout-plane {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  overflow: visible;
+}
+.ink-plane {
+  pointer-events: none;
+}
+.ink-plane > g {
+  pointer-events: visiblePainted;
+}

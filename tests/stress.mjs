@@ -176,14 +176,22 @@ try {
   assert.equal(output.items.length, items.length + workload)
   assert.equal(output.items.at(-1).type, 'ink')
   assert.deepEqual(output.items.slice(0, items.length), items)
+  await click('Layers')
+  const list = b.locator('.layers .picker-results')
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight
+  })
+  await b.locator('.layer-list [data-index="' + (output.items.length - 1) + '"]').waitFor()
+  const mounted = await b.locator('.layer-list button').count()
+  assert.ok(mounted < 45)
+  console.log('Mounted', mounted, 'rows at end of', output.items.length, 'layers')
+  await click('Close panel')
   await click('Projects')
-  await b
-    .locator('input[type=file]')
-    .setInputFiles({
-      name: 'Restored.crackup',
-      mimeType: 'application/json',
-      buffer: await fs.readFile(path),
-    })
+  await b.locator('input[type=file]').setInputFiles({
+    name: 'Restored.crackup',
+    mimeType: 'application/json',
+    buffer: await fs.readFile(path),
+  })
   await b.locator('.board [data-id=f0]').first().waitFor()
   const backup = b.waitForEvent('download')
   await b.keyboard.press('Control+s')

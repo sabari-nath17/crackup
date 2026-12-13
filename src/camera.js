@@ -41,6 +41,11 @@ export function useCamera(canvas, cam, setCam, step, locked, editing) {
       node.style.transform = ''
       node.firstElementChild.setAttribute('transform', matrix(c))
     }
+    const layout = node.previousElementSibling
+    if (layout) {
+      layout.style.transform = node.style.transform
+      if (!live.pending) layout.firstElementChild.setAttribute('transform', matrix(c))
+    }
     if (grid.current) Object.assign(grid.current.style, gridStyle(step, c))
     if (readout.current) readout.current.textContent = Math.round(c.z * 100) + '%'
   }

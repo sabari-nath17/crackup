@@ -19,7 +19,7 @@ import {
   purple,
   black,
 } from './model'
-import { Scene, Scenery, Item, lines, FontProvider } from './art'
+import { Scene, Scenery, Item, lines, FontProvider, Layout, InkLayer, ordered } from './art'
 import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
 import { Panel } from './panels'
 import '@fontsource-variable/caveat'
@@ -691,6 +691,7 @@ function Editor({ project, save, notify, back }) {
     }
   })
   const display = ghost?.items || items
+  const planes = useMemo(() => (display.length >= 2000 ? ordered(display) : null), [display])
   const bg = {
     ...gridStyle(settings.step, cam),
     backgroundImage:
@@ -722,8 +723,21 @@ function Editor({ project, save, notify, back }) {
       >
         <div ref={camera.grid} className="grid-paper" style={bg} aria-hidden="true" />
         <div className="surface" {...events}>
+          {planes && (
+            <svg className="layout-plane" width="100%" height="100%">
+              <g transform={matrix(cam)}>
+                <Layout
+                  frames={planes.frames}
+                  objects={planes.objects}
+                  scope="main"
+                  guides={settings}
+                  mask={settings.mask}
+                />
+              </g>
+            </svg>
+          )}
           <svg
-            className="board"
+            className={planes ? 'board ink-plane' : 'board'}
             aria-label="Wireframe canvas"
             ref={canvas}
             width="100%"
@@ -740,7 +754,11 @@ function Editor({ project, save, notify, back }) {
             }}
           >
             <g transform={matrix(cam)}>
-              <Scene items={display} mask={settings.mask} guides={settings} />
+              {planes ? (
+                <InkLayer ink={planes.ink} />
+              ) : (
+                <Scene items={display} mask={settings.mask} guides={settings} />
+              )}
               <Connections E={E} display={display} />
               <Selection E={E} display={display} />
               <g pointerEvents="none">

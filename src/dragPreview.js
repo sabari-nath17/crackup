@@ -41,7 +41,9 @@ export function previewDrag(svg, drag, to) {
           -from.y +
           ')'
         : 'translate(' + (r.x - from.x) + ' ' + (r.y - from.y) + ')'
-    drag.targets ??= targets(svg.firstElementChild, drag.moving)
+    drag.targets ??= Array.from(svg.parentElement.children).flatMap((plane) =>
+      targets(plane.firstElementChild, drag.moving),
+    )
     for (const [node, original] of drag.targets) node.setAttribute('transform', transform + (original ?? ''))
   })
 }

@@ -285,7 +285,10 @@ export const Scene = memo(function Scene({ items, mask, scope = 'main', guides }
     </>
   )
 })
-const Layout = memo(
+export const InkLayer = memo(function InkLayer({ ink }) {
+  return <>{batches(ink, 'main')}</>
+})
+export const Layout = memo(
   function Layout({ frames, objects, mask, scope, guides }) {
     return (
       <>
