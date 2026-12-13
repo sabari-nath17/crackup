@@ -1,0 +1,515 @@
+import { useEffect, useRef, useState } from 'react'
+import { uid, clamp, box, center, inside, inFrame, penTools, resize } from './model.js'
+import { strokePath, detectShape } from './ink.js'
+import { inkPoint, appendSamples, startPreview } from './liveInk.js'
+
+function vector(p, q, type) {
+  return {
+    type,
+    x: Math.min(p.x, q.x),
+    y: Math.min(p.y, q.y),
+    flipX: p.x > q.x,
+    flipY: p.y > q.y,
+    w: Math.max(0.001, Math.abs(p.x - q.x)),
+    h: Math.max(0.001, Math.abs(p.y - q.y)),
+  }
+}
+const length = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+function surrounded(p, points) {
+  let result = false
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[i],
+      b = points[j]
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) result = !result
+  }
+  return result
+}
+function snap(point, settings, objects, z) {
+  let out = { ...point }
+  for (let axis of ['x', 'y']) {
+    const dim = axis === 'x' ? 'w' : 'h',
+      count = axis === 'x' ? settings.columns : settings.rows
+    let best = Infinity
+    const consider = (v) => {
+      let d = Math.abs(v - point[axis])
+      if (d < best) {
+        best = d
+        out[axis] = v
+      }
+    }
+    if (settings.snap) {
+      consider(Math.round(point[axis] / settings.step) * settings.step)
+      for (let f of objects)
+        if (f.type === 'frame' && count > 0) {
+          const interval = (f[dim] - 2 * settings.margin + settings.gutter) / count
+          for (let i = 0; i < count; i++) {
+            const start = f[axis] + settings.margin + interval * i
+            consider(start)
+            consider(start + interval - settings.gutter)
+          }
+        }
+    }
+    if (settings.align)
+      for (let o of objects)
+        for (let v of [o[axis], o[axis] + o[dim] / 2, o[axis] + o[dim]])
+          if (Math.abs(v - point[axis]) <= 5 / z) consider(v)
+  }
+  return out
+}
+function toInk(points, tool, size, color, opacity) {
+  // Avoid spreading unbounded sample arrays into Math.min/max on long strokes.
+  let x = Infinity,
+    y = Infinity,
+    right = -Infinity,
+    bottom = -Infinity
+  for (const p of points) {
+    x = Math.min(x, p.x)
+    y = Math.min(y, p.y)
+    right = Math.max(right, p.x)
+    bottom = Math.max(bottom, p.y)
+  }
+  const b = { x: x - size, y: y - size, w: right - x + size * 2, h: bottom - y + size * 2 }
+  const d = strokePath(
+    points.map((p) => ({ ...p, x: p.x - b.x, y: p.y - b.y })),
+    tool,
+    size,
+  )
+  return { ...b, type: 'ink', vw: b.w, vh: b.h, d, fill: color, opacity, name: tool }
+}
+function recognized(d, points = d.points) {
+  const shape = detectShape(points)
+  return shape && { ...shape, stroke: d.color, fill: 'none', strokeWidth: d.size, opacity: d.opacity }
+}
+function erase(items, p, size, partial) {
+  const hit = items.filter(
+    (o) => o.type === 'ink' && !o.locked && !o.converted && !o.group && inside(p, o, size),
+  )
+  if (!hit.length) return items
+  const ctx = (erase.ctx ??= document.createElement('canvas').getContext('2d'))
+  return items.flatMap((o) => {
+    if (!hit.includes(o)) return [o]
+    let x = (p.x - o.x) / o.w,
+      y = (p.y - o.y) / o.h
+    const path = new Path2D(o.d)
+    ctx.lineWidth = (size * 2 * o.vw) / o.w
+    if (!ctx.isPointInPath(path, x * o.vw, y * o.vh) && !ctx.isPointInStroke(path, x * o.vw, y * o.vh))
+      return [o]
+    if (!partial) return []
+    return [{ ...o, cuts: [...(o.cuts || []), [x, y, size / o.w]] }]
+  })
+}
+export function useCanvas(E) {
+  const {
+    cam,
+    setCam,
+    locked,
+    tool,
+    select,
+    selectTool,
+    ids,
+    items,
+    project,
+    commit,
+    panel,
+    setPanel,
+    settings,
+    color,
+    style,
+    canvas,
+    undo,
+    redo,
+    mode,
+    world,
+    act,
+    focus,
+    setFocus,
+    protoTarget,
+  } = E
+  const [ghost, setGhost] = useState(null),
+    [hover, setHover] = useState(null)
+  const state = useRef({ touch: new Map(), lastPen: 'pen' }).current
+  const view = (e, r = canvas.current.getBoundingClientRect()) => ({
+    x: e.clientX - r.left,
+    y: e.clientY - r.top,
+  })
+  useEffect(() => {
+    if (penTools.includes(tool)) {
+      state.lastPen = tool
+      state.lastPenStyle = style
+    }
+  }, [tool, style, state])
+  useEffect(
+    () => () => {
+      clearTimeout(state.timer)
+      state.drag?.preview?.clear()
+    },
+    [state],
+  )
+  useEffect(() => {
+    const node = canvas.current
+    if (!node) return
+    const wheel = (e) => {
+      e.preventDefault()
+      if (locked) return
+      if (e.ctrlKey || e.metaKey || (!e.deltaX && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 50))
+        E.zoom(cam.z * Math.exp(-e.deltaY * 0.0035), view(e))
+      else setCam({ ...cam, x: cam.x - e.deltaX, y: cam.y - e.deltaY })
+    }
+    node.addEventListener('wheel', wheel, { passive: false })
+    return () => node.removeEventListener('wheel', wheel)
+  })
+  function cancel() {
+    clearTimeout(state.timer)
+    state.drag?.preview?.clear()
+    state.drag = null
+    setGhost(null)
+    setHover(null)
+  }
+  function releasePen(e) {
+    if (e.pointerId !== state.penId) return
+    state.penId = null
+    state.rejectTouchUntil = Date.now() + 250
+  }
+  function interrupted(e) {
+    releasePen(e)
+    if (state.touch.delete(e.pointerId)) state.moved = true
+    if (state.drag?.id === e.pointerId) cancel()
+  }
+  function down(e) {
+    if (e.button === 2 || (e.button > 2 && e.button !== 5)) return
+    const touch = e.pointerType === 'touch',
+      pen = e.pointerType === 'pen'
+    if (touch && (settings.penOnly || state.penId != null || Date.now() < state.rejectTouchUntil)) return
+    if (pen) {
+      state.penId = e.pointerId
+      state.touch.clear()
+      cancel()
+    }
+    canvas.current.setPointerCapture(e.pointerId)
+    const rect = canvas.current.getBoundingClientRect()
+    const v = view(e, rect),
+      p = inkPoint(e, rect, world)
+    if (touch) {
+      state.touch.set(e.pointerId, v)
+      if (state.touch.size === 1) {
+        state.started = Date.now()
+        state.moved = false
+      }
+      state.max = state.touch.size
+      if (state.max > 1) {
+        cancel()
+        const [a, b] = state.touch.values()
+        state.pinch = {
+          distance: length(a, b) || 1,
+          mid: world({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }),
+          z: cam.z,
+        }
+        return
+      }
+    }
+    const id = e.target.closest('[data-id]')?.dataset.id
+    let o = items.find((o) => String(o.id) === id)
+    let t = e.button === 1 || state.space ? 'pan' : e.button === 5 ? 'eraser' : tool
+    if (
+      panel &&
+      panel !== 'style' &&
+      panel !== 'layers' &&
+      panel !== 'library' &&
+      panel !== 'canvas' &&
+      panel !== 'prototype'
+    ) {
+      setPanel(null)
+      return
+    }
+    if (mode === 'Prototype' && t !== 'pan') {
+      if (protoTarget) {
+        let f = E.frames.find((f) => inside(p, f))
+        if (f) act('destination', f)
+        return
+      }
+      if (o) {
+        select(E.related(o))
+        setPanel('prototype')
+        return
+      }
+    }
+    if (touch && !settings.finger && [...penTools, 'eraser'].includes(t)) t = 'pan'
+    const handle = e.target.dataset.handle
+    if (handle && t === 'select') t = 'resize'
+    if (pen && t === 'select' && mode === 'Design' && settings.autoPen !== false) t = state.lastPen
+    const drag = (state.drag = { p, v, cam, tool: t, pen, id: e.pointerId, points: [p], ids, start: items })
+    if (t === 'pan') return
+    if (t === 'text') {
+      e.preventDefault()
+      cancel()
+      act('text', p)
+      return
+    }
+    if (t === 'select') {
+      if (o && !e.shiftKey && !E.multi && state.last?.id === o.id && Date.now() - state.last.time < 350) {
+        cancel()
+        state.last = null
+        select([o.id])
+        if (o.type === 'text') {
+          e.preventDefault()
+          act('edit', o)
+        } else setPanel('style')
+        return
+      }
+      state.last = { id: o?.id, time: Date.now() }
+      if (!o) {
+        select([])
+        if (panel === 'style') setPanel(null)
+        drag.tool = 'box'
+        return
+      }
+      const group = E.related(o)
+      drag.ids =
+        e.shiftKey || E.multi
+          ? ids.includes(o.id)
+            ? ids.filter((i) => !group.includes(i))
+            : [...new Set([...ids, ...group])]
+          : ids.includes(o.id)
+            ? ids
+            : group
+      select(drag.ids)
+      if (touch)
+        state.timer = setTimeout(() => {
+          if (!state.moved) {
+            cancel()
+            setPanel('style')
+          }
+        }, 520)
+    }
+    if (t === 'select' || t === 'resize') {
+      drag.handle = handle
+      const moved = items.filter((i) => drag.ids.includes(i.id))
+      if (moved.some((i) => i.locked)) {
+        cancel()
+        return
+      }
+      drag.bounds = box(moved)
+      const frames = moved.filter((o) => o.type === 'frame')
+      drag.moving = items.filter((i) => drag.ids.includes(i.id) || frames.some((f) => inFrame(i, f)))
+      drag.fixed = items.filter((i) => !drag.moving.includes(i))
+    } else if (t === 'eraser') {
+      drag.next = erase(items, p, style.size / 2, settings.partial)
+      setGhost({ items: drag.next })
+    } else if (t !== 'lasso') {
+      if (ids.length) select([])
+      if (penTools.includes(t)) {
+        // A pen can report zero pressure until its first move, even for a tap.
+        if (pen && p.pressure === 0) p.pressure = 0.5
+        const nib = (tool === 'select' && state.lastPenStyle) || style
+        Object.assign(drag, { size: nib.size, color, opacity: nib.opacity })
+        drag.preview = startPreview(E.live?.current, rect, drag)
+      }
+    }
+  }
+  function move(e) {
+    const d = state.drag
+    if (e.pointerType === 'touch' && !state.touch.has(e.pointerId)) return
+    const rect = canvas.current.getBoundingClientRect(),
+      v = view(e, rect)
+    if (e.pointerType === 'touch') {
+      state.touch.set(e.pointerId, v)
+      if (state.touch.size >= 2) {
+        const [a, b] = state.touch.values(),
+          { distance, mid, z } = state.pinch
+        if (
+          Math.abs(length(a, b) - distance) > 6 ||
+          length(world({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }), mid) * z > 6
+        )
+          state.moved = true
+        if (!locked && state.moved) {
+          let next = clamp((z * length(a, b)) / distance, 0.04, 6)
+          setCam({ z: next, x: (a.x + b.x) / 2 - mid.x * next, y: (a.y + b.y) / 2 - mid.y * next })
+        }
+        return
+      }
+    }
+    if (!d) {
+      if (e.pointerType === 'pen' || tool === 'eraser') setHover(inkPoint(e, rect, world))
+      return
+    }
+    if (d.id !== e.pointerId) return
+    const t = d.tool
+    if (length(d.v, v) > 3) state.moved = d.moved = true
+    if (t === 'pan') {
+      if (!locked) setCam({ ...cam, x: d.cam.x + v.x - d.v.x, y: d.cam.y + v.y - d.v.y })
+      return
+    }
+    if (penTools.includes(t)) {
+      appendSamples(d.points, e, rect, world)
+      d.preview?.schedule()
+      // Small contact jitter should neither reset a hold nor dismiss its preview.
+      if (d.anchor && length(v, d.anchor) <= 2) return
+      clearTimeout(state.timer)
+      if (d.detected) {
+        d.detected = null
+        d.preview?.hide(false)
+        setGhost(null)
+      }
+      if (settings.detect === 'hold') {
+        d.anchor = v
+        const count = d.points.length
+        state.timer = setTimeout(() => {
+          if (state.drag !== d) return
+          // Stationary stylus jitter during the hold is not part of the shape.
+          d.detected = recognized(d, d.points.slice(0, count))
+          if (d.detected) {
+            d.preview?.hide(true)
+            setGhost({ ink: d.detected })
+          }
+        }, 430)
+      }
+      return
+    }
+    const p = inkPoint(e, rect, world)
+    if (t === 'select' || t === 'resize') {
+      if (!d.moved) return
+      let b = d.bounds,
+        r = { ...b },
+        dx = p.x - d.p.x,
+        dy = p.y - d.p.y
+      if (t === 'select') {
+        const q = snap({ x: b.x + dx, y: b.y + dy }, settings, d.fixed, cam.z)
+        r.x = q.x
+        r.y = q.y
+      } else {
+        const h = d.handle,
+          q = snap(p, settings, d.fixed, cam.z)
+        if (h.includes('e')) r.w = Math.max(3, q.x - b.x)
+        if (h.includes('s')) r.h = Math.max(3, q.y - b.y)
+        if (h.includes('w')) r.w = Math.max(3, b.x + b.w - q.x)
+        if (h.includes('n')) r.h = Math.max(3, b.y + b.h - q.y)
+        if (h.length === 2 && !e.shiftKey && b.w > 1 && b.h > 1) {
+          let k = Math.max(r.w / b.w, r.h / b.h)
+          r.w = b.w * k
+          r.h = b.h * k
+        }
+        if (h.includes('w')) r.x = b.x + b.w - r.w
+        if (h.includes('n')) r.y = b.y + b.h - r.h
+      }
+      const changed =
+        t === 'resize'
+          ? resize(d.moving, b, r)
+          : d.moving.map((i) => ({ ...i, x: i.x + r.x - b.x, y: i.y + r.y - b.y }))
+      const map = new Map(changed.map((o) => [o.id, o]))
+      d.next = d.start.map((o) => map.get(o.id) || o)
+      setGhost({ items: d.next })
+      return
+    }
+    if (t === 'eraser') {
+      setHover(p)
+      const last = d.points.at(-1),
+        n = Math.min(100, Math.ceil(length(last, p) / Math.max(2, style.size * 0.4)))
+      for (let i = 1; i <= n; i++)
+        d.next = erase(
+          d.next,
+          { x: last.x + ((p.x - last.x) * i) / n, y: last.y + ((p.y - last.y) * i) / n },
+          style.size / 2,
+          settings.partial,
+        )
+      d.points.push(p)
+      setGhost({ items: d.next })
+      return
+    }
+    if (t === 'box') {
+      d.box = vector(d.p, p, 'rect')
+      setGhost({ box: d.box })
+      return
+    }
+    if (t === 'lasso') {
+      appendSamples(d.points, e, rect, world)
+      setGhost({ lasso: d.points.map((a) => a.x + ',' + a.y).join(' ') })
+      return
+    }
+    d.ink = {
+      ...vector(d.p, snap(p, settings, items, cam.z), t),
+      stroke: color,
+      strokeWidth: 2,
+      fill: 'none',
+    }
+    setGhost({ ink: d.ink })
+  }
+  function up(e) {
+    const d = state.drag
+    releasePen(e)
+    if (e.pointerType === 'touch') {
+      if (!state.touch.delete(e.pointerId)) return
+      if (!state.touch.size && !state.moved && Date.now() - state.started < 320) {
+        if (state.max === 2) undo()
+        if (state.max === 3) redo()
+        if (state.max === 4) setFocus(!focus)
+      }
+    }
+    if (d?.id !== e.pointerId) return
+    if (penTools.includes(d.tool)) {
+      try {
+        const end = inkPoint(e, canvas.current.getBoundingClientRect(), world)
+        if (length(end, d.points.at(-1)) > 0) d.points.push(end)
+        const shape = d.detected || (settings.detect === 'auto' && recognized(d))
+        const ink = shape || toInk(d.points, d.tool, d.size, d.color, d.opacity)
+        commit({ items: [...items, { ...ink, id: uid() }] })
+      } finally {
+        cancel()
+      }
+      return
+    }
+    cancel()
+    if (d.next) {
+      commit({ items: d.next })
+      return
+    }
+    let t = d.tool
+    if (t === 'lasso' || t === 'box') {
+      let sel = items.filter(
+        (o) =>
+          o.type !== 'frame' &&
+          !o.locked &&
+          !o.hidden &&
+          (t === 'lasso' ? surrounded(center(o), d.points) : d.box && inside(center(o), d.box)),
+      )
+      select([...new Set(sel.flatMap(E.related))])
+      selectTool('select')
+      return
+    }
+    if (t === 'pan' || t === 'select' || t === 'resize' || t === 'eraser') return
+    const ink = d.ink || {
+      type: t,
+      x: d.p.x,
+      y: d.p.y,
+      w: 135,
+      h: t === 'line' || t === 'arrow' ? 0.001 : 90,
+      stroke: color,
+      strokeWidth: 2,
+      fill: 'none',
+    }
+    const o = { ...ink, id: uid() }
+    commit({ items: [...items, o] })
+    selectTool('select')
+    select([o.id])
+  }
+  return {
+    ghost,
+    hover,
+    state,
+    events: {
+      onPointerDown: down,
+      onPointerMove: move,
+      onPointerUp: up,
+      onPointerCancel: interrupted,
+      onLostPointerCapture: interrupted,
+      onPointerLeave: () => setHover(null),
+      onContextMenu: (e) => {
+        e.preventDefault()
+        const o = items.find((o) => String(o.id) === e.target.closest('[data-id]')?.dataset.id)
+        if (o) {
+          select(E.related(o))
+          setPanel('style')
+        } else setPanel('canvas')
+      },
+    },
+  }
+}

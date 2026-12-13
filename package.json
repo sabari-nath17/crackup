@@ -1,0 +1,34 @@
+{
+  "name": "crackup",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "playwright test --workers=2",
+    "test:offline": "node tests/offline.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/caveat": "^5.3.1",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource/patrick-hand": "^5.3.1",
+    "@phosphor-icons/core": "^2.1.1",
+    "@tabler/icons": "^3.58.0",
+    "@ui-sdk/core": "^0.1.0-beta.25",
+    "@ui-sdk/react": "^0.1.0-beta.25",
+    "fflate": "^0.8.4",
+    "jspdf": "^4.2.1",
+    "lucide-react": "^1.91.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "prettier": "^3.10.2",
+    "vite": "^8.4.2"
+  }
+}

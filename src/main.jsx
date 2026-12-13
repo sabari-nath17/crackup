@@ -1,0 +1,834 @@
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
+import { createRoot } from 'react-dom/client'
+import { useCanvas } from './input'
+import { loadProjects, saveProjects, downloadProject, exportArt } from './io'
+import { trails } from './seed'
+import {
+  uid,
+  instantiate,
+  clamp,
+  box,
+  center,
+  inside,
+  inFrame,
+  resize,
+  duplicate,
+  penTools,
+  regular,
+  purple,
+  black,
+} from './model'
+import { Scene, Scenery, Item, lines } from './art'
+import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
+import { Panel } from './panels'
+import '@fontsource-variable/caveat'
+import '@fontsource-variable/inter'
+import '@fontsource/patrick-hand/latin.css'
+import './style.css'
+const Projects = lazy(() => import('./Projects'))
+const defaults = {
+  step: 20,
+  grid: 'Dots',
+  background: '#f9f9ff',
+  gridColor: '#b9afe3',
+  snap: false,
+  align: false,
+  autoPen: true,
+  detect: 'hold',
+  finger: false,
+  mask: false,
+  margin: 16,
+  gutter: 12,
+  columns: 0,
+  rows: 0,
+}
+const initialStyle = (t) => ({
+  size:
+    {
+      pencil: 2,
+      marker: 13,
+      eraser: 30,
+      highlighter: 24,
+      brush: 8,
+      watercolor: 23,
+      crayon: 10,
+      airbrush: 24,
+      technical: 1,
+    }[t] || 3,
+  opacity: { pencil: 0.76, marker: 0.72, highlighter: 0.3, watercolor: 0.32, airbrush: 0.2 }[t] || 1,
+})
+const read = (k) => {
+  try {
+    return JSON.parse(localStorage.getItem(k))
+  } catch {
+    return null
+  }
+}
+const write = (k, v) => {
+  try {
+    localStorage.setItem(k, JSON.stringify(v))
+    return true
+  } catch {
+    return false
+  }
+}
+const clipboard = { current: null }
+function App({ initial }) {
+  const [projects, setProjects] = useState(initial),
+    [pid, setPid] = useState(
+      initial.find((p) => p.id === read('active') && !p.deleted && !p.isFolder)?.id ||
+        initial.find((p) => !p.deleted && !p.isFolder)?.id,
+    )
+  const [browser, setBrowser] = useState(!pid),
+    [message, setMessage] = useState(''),
+    timer = useRef()
+  const notify = (s) => {
+    clearTimeout(timer.current)
+    setMessage(s)
+    timer.current = setTimeout(() => setMessage(''), 3400)
+  }
+  useEffect(() => {
+    let pending = true
+    const persist = () => {
+      if (!pending) return
+      pending = false
+      saveProjects(projects).catch((e) => notify(e.message))
+    }
+    const scheduled = setTimeout(persist, 85)
+    window.addEventListener('pagehide', persist)
+    return () => {
+      clearTimeout(scheduled)
+      window.removeEventListener('pagehide', persist)
+    }
+  }, [projects])
+  function open(p) {
+    setProjects((old) => [p, ...old.filter((x) => x.id !== p.id)])
+    setPid(p.id)
+    write('active', p.id)
+    setBrowser(false)
+  }
+  const current = projects.find((p) => p.id === pid)
+  return (
+    <>
+      <svg style={{ position: 'fixed', width: 0, height: 0 }}>
+        <Scenery />
+      </svg>
+      {browser || !current ? (
+        <Suspense>
+          <Projects {...{ projects, setProjects, open, notify }} />
+        </Suspense>
+      ) : (
+        <Editor
+          key={pid}
+          project={current}
+          back={() => setBrowser(true)}
+          save={(p) => setProjects((prev) => prev.map((o) => (o.id === p.id ? p : o)))}
+          notify={notify}
+        />
+      )}
+      {message && (
+        <div className="toast" role="status">
+          {message}
+        </div>
+      )}
+    </>
+  )
+}
+function Editor({ project, save, notify, back }) {
+  const canvas = useRef(),
+    live = useRef(),
+    exportNode = useRef(),
+    photo = useRef(),
+    history = useRef({ past: [], future: [] }).current
+  const [cam, setCam] = useState({ x: 0, y: 0, z: 1 }),
+    [locked, setLocked] = useState(false),
+    [focus, setFocus] = useState(false)
+  const [ids, select] = useState([]),
+    [multi, setMulti] = useState(false),
+    [mode, setMode] = useState('Design'),
+    [protoTarget, target] = useState(null)
+  const [tool, setTool] = useState('select'),
+    [panel, setPanel] = useState(null),
+    [tab, setTab] = useState('Frames')
+  const [styles, setStyles] = useState({}),
+    [color, setColor] = useState(purple),
+    [editor, edit] = useState(null),
+    [preview, play] = useState(false),
+    [busy, setBusy] = useState(false)
+  const [custom, setCustom] = useState(() => read('my-elements') || [])
+  const [settings, configure] = useState(() => ({ ...defaults, ...read('tools'), ...project.settings }))
+  const style = styles[tool] || initialStyle(tool),
+    items = project.items,
+    selected = items.filter((o) => ids.includes(o.id)),
+    first = selected[0],
+    frames = items.filter((o) => o.type === 'frame' && !o.hidden)
+  const world = (p) => ({ x: (p.x - cam.x) / cam.z, y: (p.y - cam.y) / cam.z })
+  const viewport = () => ({ x: canvas.current.clientWidth / 2, y: canvas.current.clientHeight / 2 })
+  function fit(list = items, opening = false) {
+    const { clientWidth: w, clientHeight: h } = canvas.current
+    const fs = list.filter((o) => o.type === 'frame' && !o.hidden),
+      b = box(fs.length ? (opening && w < 600 ? fs.slice(0, 1) : fs) : list)
+    const small = w <= 760,
+      top = small ? 58 : Math.min(86, h * 0.093),
+      bottom = small ? 142 : Math.min(139, h * 0.15)
+    const z = clamp(
+      Math.min((w - (small ? 30 : 100)) / (b.w || 1), (h - top - bottom) / (b.h || 1)),
+      0.04,
+      list.length ? 6 : 1,
+    )
+    setCam({ z, x: w / 2 - center(b).x * z, y: top + (h - top - bottom) / 2 - center(b).y * z })
+  }
+  useLayoutEffect(() => {
+    fit(items, true)
+  }, [])
+  useEffect(() => {
+    const onresize = () => {
+      if (!locked && !editor) fit(items, true)
+    }
+    window.addEventListener('resize', onresize)
+    return () => window.removeEventListener('resize', onresize)
+  }, [items, locked, editor])
+  function zoom(z, at = viewport()) {
+    if (locked) return
+    z = clamp(z, 0.04, 6)
+    let q = world(at)
+    setCam({ z, x: at.x - q.x * z, y: at.y - q.y * z })
+  }
+  function commit(changes) {
+    history.past.push(project)
+    if (history.past.length > 100) history.past.shift()
+    history.future = []
+    save({ ...project, ...changes, updated: Date.now() })
+  }
+  function travel(from, to) {
+    if (!from.length) return
+    to.push(project)
+    save({ ...from.pop(), settings, updated: Date.now() })
+    select([])
+    target(null)
+    setPanel(null)
+  }
+  const undo = () => travel(history.past, history.future),
+    redo = () => travel(history.future, history.past)
+  function prefs(changes) {
+    const data = { ...settings, ...changes }
+    configure(data)
+    write(
+      'tools',
+      Object.fromEntries(['finger', 'autoPen', 'detect', 'partial', 'penOnly'].map((k) => [k, data[k]])),
+    )
+    save({ ...project, settings: data })
+  }
+  function changeStyle(patch) {
+    setStyles({ ...styles, [tool]: { ...style, ...patch } })
+  }
+  function selectTool(t) {
+    if (t === tool && (penTools.includes(t) || t === 'eraser')) {
+      setPanel(panel === 'pen' ? null : 'pen')
+      return
+    }
+    setTool(t)
+    setPanel(null)
+    setMulti(false)
+    target(null)
+    if (t !== 'select') select([])
+    if (t !== 'select' && t !== 'pan' && mode === 'Prototype') setMode('Design')
+  }
+  function related(o) {
+    return o.group ? items.filter((i) => i.group === o.group).map((i) => i.id) : [o.id]
+  }
+  function members() {
+    const fs = selected.filter((o) => o.type === 'frame')
+    return items.filter((o) => ids.includes(o.id) || fs.some((f) => inFrame(o, f)))
+  }
+  function patch(changes, force = false) {
+    commit({
+      items: items.map((o) => {
+        if (!ids.includes(o.id) || (o.locked && !force)) return o
+        const next = { ...o, ...(typeof changes === 'function' ? changes(o) : changes) }
+        if (next.type === 'text') next.h = lines(next).length * next.fontSize * 1.18
+        return next
+      }),
+    })
+  }
+  function add(list, extra = {}) {
+    commit({ items: [...items, ...list], ...extra })
+    selectTool('select')
+    select(list.map((o) => o.id))
+    setPanel(null)
+  }
+  function insert(el, p) {
+    const mid = p || world(viewport())
+    if (el.kind) {
+      let x = mid.x - el.w / 2,
+        y = mid.y - el.h / 2
+      if (frames.length && !p) {
+        let b = box(frames)
+        x = b.x + b.w + 70
+        y = b.y
+      }
+      const [f] = instantiate(el, x, y)
+      add([f], !frames.length ? { start: f.id } : {})
+      fit([...items, f])
+      return
+    }
+    const list = instantiate(el, mid.x - el.w / 2, mid.y - el.h / 2)
+    add(list)
+  }
+  function textAt(p, text = '') {
+    const w = Math.min(280, (viewport().x * 1.5) / cam.z)
+    edit({
+      id: uid(),
+      type: 'text',
+      x: p.x,
+      y: p.y,
+      w,
+      h: 33,
+      font: regular,
+      fontSize: 24,
+      text,
+      fill: black,
+      new: true,
+    })
+  }
+  function finishEdit(value) {
+    if (!editor) return
+    const { new: isNew, ...item } = editor
+    edit(null)
+    selectTool('select')
+    if (!value.trim()) return
+    const next = { ...item, text: value }
+    next.h = lines(next).length * next.fontSize * 1.18
+    if (isNew) add([next])
+    else commit({ items: items.map((i) => (i.id === next.id ? next : i)) })
+  }
+  async function addImage(file, p) {
+    if (!file) return
+    if (!/^image\/(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.type) || file.size > 20e6) {
+      notify('Choose a PNG, JPEG, GIF, WebP, AVIF or BMP under 20 MB.')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = async () => {
+      try {
+        const image = new Image()
+        image.src = reader.result
+        await image.decode()
+        const w = Math.min(image.naturalWidth, 360),
+          h = (w * image.naturalHeight) / image.naturalWidth,
+          c = p || world(viewport())
+        add([
+          {
+            id: uid(),
+            name: file.name,
+            type: 'image',
+            src: reader.result,
+            x: c.x - w / 2,
+            y: c.y - h / 2,
+            w,
+            h,
+          },
+        ])
+      } catch {
+        notify('Image could not be opened')
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+  function act(action, arg) {
+    switch (action) {
+      case 'text':
+        textAt(arg)
+        break
+      case 'edit':
+        if (!arg.locked) edit(arg)
+        break
+      case 'image':
+        photo.current.click()
+        break
+      case 'library':
+        setTab(arg || 'Frames')
+        setPanel('library')
+        break
+      case 'destination':
+        if (protoTarget === 'start') commit({ start: arg.id })
+        else patch({ link: arg.id })
+        target(null)
+        setPanel('prototype')
+        break
+      case 'duplicate': {
+        let copied = members(),
+          f = copied.find((o) => o.type === 'frame')
+        let list = duplicate(copied, f ? box(frames).x + box(frames).w + 70 - f.x : 22, f ? 0 : 22)
+        add(list)
+        if (f) {
+          select(list.filter((o) => o.type === 'frame').map((o) => o.id))
+          fit([...items, ...list])
+        }
+        break
+      }
+      case 'delete': {
+        const removed = new Set(
+          members()
+            .filter((o) => !o.locked)
+            .map((o) => o.id),
+        )
+        commit({
+          items: items
+            .filter((o) => !removed.has(o.id))
+            .map((o) => (removed.has(o.link) ? { ...o, link: null } : o)),
+          start: removed.has(project.start) ? frames.find((f) => !removed.has(f.id))?.id : project.start,
+        })
+        select([])
+        setPanel(null)
+        break
+      }
+      case 'group':
+        patch({ group: arg ? uid() : null })
+        break
+      case 'front':
+      case 'back': {
+        const rest = items.filter((o) => !ids.includes(o.id))
+        commit({ items: action === 'front' ? [...rest, ...selected] : [...selected, ...rest] })
+        break
+      }
+      case 'align': {
+        let b = box(selected)
+        if (selected.length === 1) b = frames.find((f) => inFrame(first, f)) || b
+        patch(
+          (o) =>
+            [
+              { x: b.x },
+              { x: center(b).x - o.w / 2 },
+              { x: b.x + b.w - o.w },
+              { y: b.y },
+              { y: center(b).y - o.h / 2 },
+              { y: b.y + b.h - o.h },
+            ][arg],
+        )
+        break
+      }
+      case 'distribute': {
+        const dim = arg === 'x' ? 'w' : 'h'
+        const sorted = [...selected].sort((a, b) => a[arg] - b[arg])
+        const gap = (box(sorted)[dim] - sorted.reduce((n, o) => n + o[dim], 0)) / (sorted.length - 1)
+        const positions = new Map()
+        let cursor = sorted[0][arg]
+        for (let o of sorted) {
+          positions.set(o.id, cursor)
+          cursor += o[dim] + gap
+        }
+        patch((o) => ({ [arg]: positions.get(o.id) }))
+        break
+      }
+      case 'element': {
+        const name = prompt('Save selection as', first.name || 'My element')
+        if (!name) return
+        let b = box(selected)
+        const data = [
+          {
+            ...b,
+            name,
+            category: 'My elements',
+            items: duplicate(selected, -b.x, -b.y).map((o) => ({ ...o, link: null })),
+          },
+          ...custom,
+        ]
+        if (write('my-elements', data)) {
+          setCustom(data)
+          notify('Saved to My elements')
+        } else notify('Library storage is full')
+        break
+      }
+      case 'addRow':
+      case 'addColumn': {
+        if (!frames.length) return act('library', 'Frames')
+        const row = action === 'addRow',
+          bounds = box(frames)
+        const axis = row ? 'x' : 'y',
+          unique = [...new Map(frames.map((f) => [f[axis], f])).values()]
+        const list = unique.map((f) => ({
+          ...f,
+          id: uid(),
+          name: f.device || f.name,
+          [row ? 'y' : 'x']: row ? bounds.y + bounds.h + 90 : bounds.x + bounds.w + 70,
+        }))
+        add(list)
+        select([])
+        fit([...items, ...list])
+        break
+      }
+    }
+  }
+  function chooseColor(c) {
+    setColor(c)
+    if (selected.length)
+      patch((o) =>
+        ['icon', 'line', 'arrow', 'frame'].includes(o.type) || o.fill === 'none'
+          ? { stroke: c }
+          : { fill: c },
+      )
+  }
+  async function output(format, region, scale) {
+    if (format === 'project') {
+      downloadProject(project)
+      setPanel(null)
+      return
+    }
+    setBusy(true)
+    try {
+      const regions =
+        region === 'each'
+          ? frames
+          : region === 'selected'
+            ? [box(selected)]
+            : region === 'screen'
+              ? [
+                  {
+                    ...world({ x: 0, y: 0 }),
+                    w: canvas.current.clientWidth / cam.z,
+                    h: canvas.current.clientHeight / cam.z,
+                  },
+                ]
+              : [box(items.filter((o) => !o.hidden))]
+      const img = exportNode.current.querySelector('#scenery')
+      if (img && items.some((o) => o.art != null)) {
+        const blob = await (await fetch(img.getAttribute('href'))).blob()
+        const data = await new Promise((ok, fail) => {
+          const reader = new FileReader()
+          reader.onload = () => ok(reader.result)
+          reader.onerror = fail
+          reader.readAsDataURL(blob)
+        })
+        img.setAttribute('href', data)
+      } else img?.remove()
+      await exportArt(exportNode.current, regions, format, scale, project.name)
+      setPanel(null)
+      notify('Export ready')
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const E = {
+    cam,
+    setCam,
+    zoom,
+    fit: () => fit(),
+    jump: (f) => fit([f]),
+    locked,
+    setLocked,
+    focus,
+    setFocus,
+    canvas,
+    live,
+    history,
+    undo,
+    redo,
+    select,
+    ids,
+    first,
+    items,
+    selected,
+    related,
+    project,
+    frames,
+    settings,
+    prefs,
+    patch,
+    act,
+    insert,
+    commit,
+    notify,
+    back,
+    tool,
+    selectTool,
+    panel,
+    setPanel,
+    tab,
+    setTab,
+    mode,
+    setMode,
+    protoTarget,
+    target,
+    style,
+    changeStyle,
+    color,
+    chooseColor,
+    world,
+    multi,
+    setMulti,
+    custom,
+    setCustom,
+    play,
+    output,
+    busy,
+  }
+  const { state, ghost, hover, events } = useCanvas(E)
+
+  useEffect(() => {
+    function key(e) {
+      if (e.target.matches('input,textarea,select,[contenteditable]') || e.defaultPrevented) return
+      if (
+        e.target.closest('button,[role=radio],[role=switch]') &&
+        (e.key === ' ' || e.key.startsWith('Arrow'))
+      )
+        return
+      const k = e.key.toLowerCase(),
+        mod = e.ctrlKey || e.metaKey
+      if (k === 'escape') {
+        if (preview) play(false)
+        else if (focus) setFocus(false)
+        else {
+          setPanel(null)
+          target(null)
+          select([])
+          selectTool('select')
+        }
+        return
+      }
+      if (preview || editor) return
+      if (k === ' ') {
+        e.preventDefault()
+        state.space = true
+        return
+      }
+      if (mod) {
+        if (k === 'v') return
+        if (k === 'z') {
+          e.preventDefault()
+          e.shiftKey ? redo() : undo()
+        } else if (k === 'd' || k === 'e' || k === 'a' || k === 's') {
+          e.preventDefault()
+          if (k === 'd' && ids.length) act('duplicate')
+          if (k === 'e') setPanel('export')
+          if (k === 's') downloadProject(project)
+          if (k === 'a') select(items.filter((i) => !i.locked && i.type !== 'frame').map((i) => i.id))
+        } else if (k === 'g' && ids.length) {
+          e.preventDefault()
+          act('group', !e.shiftKey)
+        } else if (k >= '1' && k <= '6') {
+          e.preventDefault()
+          selectTool(['pen', 'pencil', 'marker', 'brush', 'eraser', 'lasso'][Number(k) - 1])
+        }
+        return
+      }
+      if (['delete', 'backspace'].includes(k) && ids.length) {
+        e.preventDefault()
+        act('delete')
+      }
+      if (k.startsWith('arrow') && ids.length) {
+        e.preventDefault()
+        let d = e.shiftKey ? 10 : 1
+        const move = new Set(members())
+        if (selected.some((o) => o.locked)) return
+        commit({
+          items: items.map((o) =>
+            move.has(o)
+              ? {
+                  ...o,
+                  x: o.x + (k === 'arrowright' ? d : k === 'arrowleft' ? -d : 0),
+                  y: o.y + (k === 'arrowdown' ? d : k === 'arrowup' ? -d : 0),
+                }
+              : o,
+          ),
+        })
+      }
+      let t = {
+        v: 'select',
+        h: 'pan',
+        p: 'pen',
+        e: 'eraser',
+        l: 'lasso',
+        r: 'rect',
+        o: 'ellipse',
+        t: 'text',
+        a: 'arrow',
+      }[k]
+      if (t) selectTool(t)
+      if (k === 'f') setFocus(!focus)
+      if (k === '0' && !locked) fit()
+      if (k === '+' || k === '=') zoom(cam.z * 1.2)
+      if (k === '-') zoom(cam.z / 1.2)
+    }
+    function release(e) {
+      if (e.key === ' ') state.space = false
+    }
+    function copy(e) {
+      if (ids.length && !editor && !e.target.matches('input,textarea')) {
+        e.preventDefault()
+        clipboard.current = members()
+        e.clipboardData.setData('text/plain', selected.map((o) => o.text || o.name || o.type).join('\n'))
+        e.clipboardData.setData('application/x-crackup', 'copy')
+        if (e.type === 'cut') act('delete')
+      }
+    }
+    function paste(e) {
+      if (editor || e.target.matches('textarea,input')) return
+      const data = e.clipboardData
+      if (data.files.length) addImage(data.files[0])
+      else if (data.getData('application/x-crackup') && clipboard.current) add(duplicate(clipboard.current))
+      else if (data.getData('text/plain')) textAt(world(viewport()), data.getData('text/plain'))
+    }
+    const all = { keydown: key, keyup: release, copy, cut: copy, paste }
+    for (let k in all) window.addEventListener(k, all[k])
+    return () => {
+      for (let k in all) window.removeEventListener(k, all[k])
+    }
+  })
+  const display = ghost?.items || items,
+    gap = settings.step * cam.z * Math.pow(2, Math.max(0, Math.ceil(Math.log2(12 / (settings.step * cam.z)))))
+  const bg = {
+    backgroundColor: settings.background,
+    backgroundImage:
+      settings.grid === 'Dots'
+        ? 'radial-gradient(' + settings.gridColor + 'bb 0.9px,transparent 1.2px)'
+        : settings.grid === 'Lines'
+          ? 'linear-gradient(' +
+            settings.gridColor +
+            '55 1px,transparent 1px),linear-gradient(90deg,' +
+            settings.gridColor +
+            '55 1px,transparent 1px)'
+          : 'none',
+    backgroundSize: Math.max(5, gap) + 'px ' + Math.max(5, gap) + 'px',
+    backgroundPosition: cam.x + 'px ' + cam.y + 'px',
+  }
+  return (
+    <main className={'studio ' + (focus ? 'focus' : '')}>
+      {!focus && <Header E={E} />}
+      <section
+        className="stage"
+        style={bg}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault()
+          let r = canvas.current.getBoundingClientRect(),
+            p = world({ x: e.clientX - r.left, y: e.clientY - r.top })
+          if (e.dataTransfer.files.length) addImage(e.dataTransfer.files[0], p)
+          else if (e.dataTransfer.getData('crackup')) insert(JSON.parse(e.dataTransfer.getData('crackup')), p)
+          else if (e.dataTransfer.getData('text/plain')) textAt(p, e.dataTransfer.getData('text/plain'))
+        }}
+      >
+        <svg
+          className="board"
+          aria-label="Wireframe canvas"
+          ref={canvas}
+          width="100%"
+          height="100%"
+          {...events}
+          style={{
+            cursor:
+              tool === 'pan'
+                ? 'grab'
+                : tool === 'select'
+                  ? 'default'
+                  : tool === 'text'
+                    ? 'text'
+                    : 'crosshair',
+          }}
+        >
+          <g transform={`translate(${cam.x} ${cam.y}) scale(${cam.z})`}>
+            <Scene items={display} mask={settings.mask} guides={settings} />
+            <Connections E={E} display={display} />
+            <Selection E={E} display={display} />
+            <g pointerEvents="none">
+              {ghost?.ink && <Item o={ghost.ink} />}
+              {ghost?.box && (
+                <rect
+                  x={ghost.box.x}
+                  y={ghost.box.y}
+                  width={ghost.box.w}
+                  height={ghost.box.h}
+                  fill="#9052fc22"
+                  stroke={purple}
+                />
+              )}
+              {ghost?.lasso && (
+                <polygon points={ghost.lasso} stroke={purple} strokeDasharray="6 5" fill="#9052fc22" />
+              )}
+              {hover &&
+                (penTools.includes(tool) ||
+                  tool === 'eraser' ||
+                  (tool === 'select' && settings.autoPen && hover.pointerType === 'pen')) && (
+                  <circle
+                    cx={hover.x}
+                    cy={hover.y}
+                    r={Math.max(3 / cam.z, style.size / 2)}
+                    fill={tool === 'eraser' ? '#ffffffbb' : color + '77'}
+                    stroke={black}
+                    strokeWidth={1 / cam.z}
+                  />
+                )}
+            </g>
+          </g>
+        </svg>
+        <canvas className="live" ref={live} />
+        {editor && (
+          <textarea
+            key={editor.id}
+            autoFocus
+            className="editor"
+            aria-label="Text content"
+            placeholder="Write or type"
+            style={{
+              left: cam.x + editor.x * cam.z,
+              top: cam.y + editor.y * cam.z,
+              width: Math.max(130, editor.w * cam.z),
+              fontSize: Math.max(16, editor.fontSize * cam.z),
+              fontFamily: editor.font,
+              minHeight: Math.max(editor.h * cam.z, 56),
+              fontWeight: editor.bold ? 700 : 400,
+            }}
+            defaultValue={editor.text}
+            onBlur={(e) => finishEdit(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') edit(null)
+              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                e.preventDefault()
+                e.currentTarget.blur()
+              }
+            }}
+          />
+        )}
+        {!focus && <Toolbar E={E} />}
+        <Overlays E={E} />
+        {panel && !focus && <Panel E={E} key={panel} />}
+      </section>
+      <input
+        hidden
+        ref={photo}
+        type="file"
+        accept="image/*"
+        onChange={(e) => {
+          addImage(e.target.files[0])
+          e.target.value = ''
+        }}
+      />
+      {preview && <Preview E={E} />}
+      {panel === 'export' && (
+        <svg ref={exportNode} className="exportArt" xmlns="http://www.w3.org/2000/svg">
+          <Scenery />
+          <Scene items={items} mask={settings.mask} scope="exp" />
+        </svg>
+      )}
+    </main>
+  )
+}
+if (import.meta.env.DEV && location.search === '?ui-test') {
+  import('@ui-sdk/react/agent').then(({ createAgent }) => {
+    window.testAgent = createAgent()
+  })
+}
+async function start() {
+  const projects = await loadProjects()
+  await Promise.all([
+    document.fonts.load('700 32px "Caveat Variable"'),
+    document.fonts.load('450 14px "Inter Variable"'),
+  ]).catch(() => {})
+  createRoot(document.getElementById('root')).render(<App initial={projects ?? [trails()]} />)
+  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Offline cache unavailable'))
+  }
+}
+start()
