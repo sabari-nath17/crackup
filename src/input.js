@@ -81,23 +81,57 @@ function recognized(d, points = d.points) {
   const shape = detectShape(points)
   return shape && { ...shape, stroke: d.color, fill: 'none', strokeWidth: d.size, opacity: d.opacity }
 }
-function erase(items, p, size, partial) {
-  const hit = items.filter(
-    (o) => o.type === 'ink' && !o.locked && !o.converted && !o.group && inside(p, o, size),
-  )
-  if (!hit.length) return items
+// Test only ink in the swept area. Build the resulting layer list once per
+// refresh, even when several coalesced eraser samples cross the same strokes.
+function erase(d, p, size, partial, setGhost) {
   const ctx = (erase.ctx ??= document.createElement('canvas').getContext('2d'))
-  return items.flatMap((o) => {
-    if (!hit.includes(o)) return [o]
-    let x = (p.x - o.x) / o.w,
-      y = (p.y - o.y) / o.h
-    const path = new Path2D(o.d)
+  const last = d.points.at(-1)
+  const count = Math.max(1, Math.ceil(length(last, p) / Math.max(2, size * 0.8)))
+  const minX = Math.min(last.x, p.x) - size,
+    maxX = Math.max(last.x, p.x) + size
+  const minY = Math.min(last.y, p.y) - size,
+    maxY = Math.max(last.y, p.y) + size
+  for (const o of d.eligible) {
+    if (d.changes.get(o) === null || o.x > maxX || o.y > maxY || o.x + o.w < minX || o.y + o.h < minY)
+      continue
+    let path = d.paths.get(o)
+    if (!path) {
+      path = new Path2D(o.d)
+      d.paths.set(o, path)
+    }
     ctx.lineWidth = (size * 2 * o.vw) / o.w
-    if (!ctx.isPointInPath(path, x * o.vw, y * o.vh) && !ctx.isPointInStroke(path, x * o.vw, y * o.vh))
-      return [o]
-    if (!partial) return []
-    return [{ ...o, cuts: [...(o.cuts || []), [x, y, size / o.w]] }]
-  })
+    const samples = Math.min(128, count)
+    for (let i = 1; i <= samples; i++) {
+      const x = (last.x + ((p.x - last.x) * i) / samples - o.x) / o.w
+      const y = (last.y + ((p.y - last.y) * i) / samples - o.y) / o.h
+      if (!ctx.isPointInPath(path, x * o.vw, y * o.vh) && !ctx.isPointInStroke(path, x * o.vw, y * o.vh))
+        continue
+      d.rebuild = true
+      if (!partial) {
+        d.changes.set(o, null)
+        break
+      }
+      const cuts = d.changes.get(o) ?? []
+      cuts.push([x, y, size / o.w])
+      d.changes.set(o, cuts)
+    }
+  }
+  d.points.push(p)
+  if (d.rebuild && d.raf == null)
+    d.raf = requestAnimationFrame(() => {
+      d.raf = null
+      setGhost({ items: erasedItems(d) })
+    })
+}
+function erasedItems(d) {
+  if (!d.rebuild) return d.next
+  d.rebuild = false
+  const result = []
+  for (const o of d.start) {
+    const edits = d.changes.get(o)
+    if (edits !== null) result.push(edits ? { ...o, cuts: [...(o.cuts || []), ...edits] } : o)
+  }
+  return (d.next = result)
 }
 export function useCanvas(E) {
   const {
@@ -313,8 +347,12 @@ export function useCanvas(E) {
       drag.members = new Set(drag.moving)
       drag.fixed = items.filter((i) => !drag.members.has(i))
     } else if (t === 'eraser') {
-      drag.next = erase(items, p, style.size / 2, settings.partial)
-      setGhost({ items: drag.next })
+      drag.eligible = items.filter(
+        (o) => o.type === 'ink' && !o.locked && !o.hidden && !o.converted && !o.group,
+      )
+      drag.paths = new Map()
+      drag.changes = new Map()
+      erase(drag, p, style.size / 2, settings.partial, setGhost)
     } else if (t !== 'lasso') {
       if (ids.length) select([])
       if (penTools.includes(t)) {
@@ -418,17 +456,7 @@ export function useCanvas(E) {
     }
     if (t === 'eraser') {
       setHover(p)
-      const last = d.points.at(-1),
-        n = Math.min(100, Math.ceil(length(last, p) / Math.max(2, style.size * 0.4)))
-      for (let i = 1; i <= n; i++)
-        d.next = erase(
-          d.next,
-          { x: last.x + ((p.x - last.x) * i) / n, y: last.y + ((p.y - last.y) * i) / n },
-          style.size / 2,
-          settings.partial,
-        )
-      d.points.push(p)
-      setGhost({ items: d.next })
+      erase(d, p, style.size / 2, settings.partial, setGhost)
       return
     }
     if (t === 'box') {
@@ -480,8 +508,8 @@ export function useCanvas(E) {
       commit({ items: commitDrag(d) })
       return
     }
-    if (d.next) {
-      commit({ items: d.next })
+    if (d.changes?.size) {
+      commit({ items: erasedItems(d) })
       return
     }
     let t = d.tool
@@ -493,7 +521,9 @@ export function useCanvas(E) {
           !o.hidden &&
           (t === 'lasso' ? surrounded(center(o), d.points) : d.box && inside(center(o), d.box)),
       )
-      select([...new Set(sel.flatMap(E.related))])
+      const groups = new Set(sel.filter((o) => o.group).map((o) => o.group))
+      const picked = new Set(sel)
+      select(items.filter((o) => picked.has(o) || groups.has(o.group)).map((o) => o.id))
       selectTool('select')
       return
     }
