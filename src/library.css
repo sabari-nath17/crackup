@@ -1,0 +1,203 @@
+/* The controls stay outside the scrollport, including on short displays. */
+.studio .panel.library {
+  height: min(750px, calc(100% - 110px));
+  background: white;
+}
+.library .panelhead {
+  flex: none;
+}
+.library .body {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px 10px;
+  height: 100%;
+}
+.library .body > * {
+  flex: none;
+}
+.library .tabs {
+  margin: 2px 0 10px;
+}
+.library .picker-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 42%);
+  gap: 8px;
+}
+.library .picker-filters select,
+.library .picker-filters .search {
+  margin: 0;
+  min-height: 40px;
+  width: 100%;
+  max-width: none;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 13px;
+  gap: 5px;
+}
+.library .picker-filters .search input {
+  max-width: none;
+  padding: 0;
+  background: transparent;
+  font-size: 14px;
+}
+.library .search button {
+  padding: 0;
+  min-width: 22px;
+  min-height: 32px;
+}
+.library .search:focus-within {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.library .picker-frame {
+  display: flex;
+  gap: 6px;
+  font-size: 13px;
+  align-items: start;
+  justify-content: space-between;
+  position: relative;
+  margin-top: 6px;
+}
+.library .picker-frame > label,
+.library .picker-frame summary {
+  width: auto;
+  gap: 6px;
+}
+.library .picker-frame details[open] {
+  padding-bottom: 136px;
+}
+.library .picker-frame details > div {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.library .picker-frame .primary {
+  margin-top: 4px;
+}
+.library .body > small {
+  margin: 6px 2px 8px;
+}
+.library .body > .picker-results {
+  --pitch: 148px;
+  --space: 8px;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  min-height: 92px;
+  contain: strict;
+  overflow-anchor: none;
+}
+.library .picker-results.glyphs {
+  --pitch: 50px;
+}
+.library .picker-results .cards,
+.library .picker-results .symbols {
+  margin: 0;
+  gap: var(--space);
+  grid-auto-rows: calc(var(--pitch) - var(--space));
+}
+.library .picker-results .symbols {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.library .picker-results button {
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+}
+.library .picker-results button:focus-visible {
+  outline-offset: -2px;
+}
+.library .picker-results .card {
+  padding: 6px;
+  gap: 3px;
+}
+.library .card > div,
+.library .card > svg {
+  height: 74px;
+  margin: 0;
+}
+.library .card strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 15px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.library .card small {
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (max-height: 540px) {
+  .studio .panel.library {
+    top: 4px;
+    height: calc(100% - 8px);
+    max-height: calc(100% - 8px);
+  }
+  .library .panelhead {
+    position: absolute;
+    right: 6px;
+    top: 4px;
+    padding: 0;
+    border: 0;
+    z-index: 1;
+  }
+  .library .panelhead b {
+    display: none;
+  }
+  .library .tabs {
+    margin: 0 41px 4px 0;
+  }
+  .library .body {
+    padding: 4px 10px;
+  }
+  .library .picker-filters .search,
+  .library .picker-filters select {
+    min-height: 34px;
+  }
+  .library .picker-frame {
+    margin: 0;
+  }
+  .library .picker-frame > label,
+  .library .picker-frame summary {
+    min-height: 30px;
+  }
+  .library .body > small {
+    margin: 3px 2px;
+    font-size: 11px;
+  }
+  .library .body > .picker-results:not(.glyphs) {
+    --pitch: 100px;
+  }
+  .library .card > div,
+  .library .card > svg {
+    height: 38px;
+  }
+  .library .card > div {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .library .card > div span {
+    scale: 0.64;
+  }
+}
+@media (max-width: 370px) {
+  .library .picker-frame {
+    font-size: 12px;
+  }
+  .library .search > svg {
+    display: none;
+  }
+  .library .picker-results.glyphs {
+    --space: 4px;
+  }
+}
+@media (pointer: coarse) {
+  .library .picker-filters .search input,
+  .library .picker-filters select {
+    font-size: 16px;
+  }
+}

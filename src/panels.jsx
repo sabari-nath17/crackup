@@ -1,6 +1,7 @@
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Button } from '@ui-sdk/react/button'
-import React, { useState, useEffect } from 'react'
+import React, { memo, useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react'
+import './library.css'
 import {
   X,
   Search,
@@ -197,191 +198,317 @@ function Palette({ E: e }) {
 }
 export const orient = (device, rotate) => (rotate ? { ...device, w: device.h, h: device.w } : device)
 const symbolCache = {}
+const weights = {
+  'tabler-outline': 'Tabler outline',
+  'tabler-filled': 'Tabler filled',
+  thin: 'Phosphor thin',
+  light: 'Phosphor light',
+  regular: 'Phosphor regular',
+  bold: 'Phosphor bold',
+  fill: 'Phosphor filled',
+}
+
+// Keep the latest insertion coordinates and document without making every
+// thumbnail depend on the editor's camera, pointer, or selection updates.
 function Library({ E: e }) {
+  const current = useRef(e)
+  useLayoutEffect(() => {
+    current.current = e
+  })
+  return <Picker editor={current} tab={e.tab} custom={e.custom} color={e.color} />
+}
+
+const Tile = memo(function Tile({ entry, index, frame, rot, data, weight, color, editor }) {
+  const tabler = weight.startsWith('tabler')
+  const solid = weight === 'tabler-filled'
+  function payload() {
+    if (!data) return frame ? orient(entry, rot) : entry
+    return {
+      name: entry,
+      w: 48,
+      h: 48,
+      items: [{ type: 'icon', symbol: data[entry], tabler, solid, x: 0, y: 0, w: 48, h: 48, stroke: color }],
+    }
+  }
+  const attrs = {
+    draggable: true,
+    'data-index': index,
+    onDragStart: (ev) => ev.dataTransfer.setData('crackup', JSON.stringify(payload())),
+    onClick: () => editor.current.insert(payload()),
+  }
+  if (data)
+    return (
+      <button title={entry} aria-label={'Insert ' + entry} {...attrs}>
+        <svg viewBox={tabler ? '0 0 24 24' : '0 0 256 256'}>
+          <path
+            d={data[entry]}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+            stroke={tabler && !solid ? 'currentColor' : 'none'}
+            fill={tabler && !solid ? 'none' : 'currentColor'}
+          />
+        </svg>
+      </button>
+    )
+  const el = payload()
+  return (
+    <button className="card" title={el.name} {...attrs}>
+      {frame ? (
+        <div>
+          <span
+            style={{
+              width: Math.min(85, (62 * el.w) / el.h),
+              height: Math.min(62, (85 * el.h) / el.w),
+              borderRadius: el.radius ? Math.min(12, (el.radius / Math.min(el.w, el.h)) * 80) : 1,
+            }}
+          />
+        </div>
+      ) : (
+        <svg viewBox={[-4, -4, el.w + 8, el.h + 8].join(' ')}>
+          <Scene items={el.items.map((v, j) => ({ ...v, id: j }))} scope={'lib' + index + '-'} />
+        </svg>
+      )}
+      <strong>{el.name}</strong>
+      <small>{frame ? el.w + ' × ' + el.h : el.category}</small>
+    </button>
+  )
+})
+
+// One scrolling surface, one spacer and a small overscan on either side.
+// A new search mounts a fresh viewport, always positioned at its first row.
+function Results({ entries, ...tile }) {
+  const scroller = useRef(null)
+  const [layout, setLayout] = useState({ row: 0, size: 400, step: tile.data ? 50 : 150 })
+  const pending = useRef(null)
+  const { row, size, step } = layout
+  const columns = tile.data ? 6 : 2
+  const rows = Math.ceil(entries.length / columns)
+  const first = Math.max(0, row - 2)
+  const last = Math.min(rows, row + Math.ceil(size / step) + 3)
+  useLayoutEffect(() => {
+    const node = scroller.current
+    const resize = () => {
+      const step = parseFloat(getComputedStyle(node).getPropertyValue('--pitch'))
+      setLayout({ step, size: node.clientHeight, row: Math.floor(node.scrollTop / step) })
+    }
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    if (pending.current === null) return
+    const button = scroller.current.querySelector('[data-index="' + pending.current + '"]')
+    if (button) {
+      button.focus({ preventScroll: true })
+      pending.current = null
+    }
+  })
+  function move(ev) {
+    const index = Number(ev.target.dataset.index)
+    if (!Number.isInteger(index)) return
+    const next = {
+      ArrowLeft: index - 1,
+      ArrowRight: index + 1,
+      ArrowUp: index - columns,
+      ArrowDown: index + columns,
+      Home: 0,
+      End: entries.length - 1,
+    }[ev.key]
+    if (next === undefined) return
+    ev.preventDefault()
+    const target = clamp(next, 0, entries.length - 1)
+    const node = scroller.current
+    const top = Math.floor(target / columns) * step
+    if (top < node.scrollTop) node.scrollTop = top
+    else if (top + step > node.scrollTop + size) node.scrollTop = top + step - size
+    pending.current = target
+    setLayout({ ...layout, row: Math.floor(node.scrollTop / step) })
+  }
+  return (
+    <div
+      className={'picker-results' + (tile.data ? ' glyphs' : '')}
+      ref={scroller}
+      onKeyDown={move}
+      onScroll={(ev) => {
+        const next = Math.floor(ev.currentTarget.scrollTop / step)
+        if (next !== row) setLayout({ ...layout, row: next })
+      }}
+    >
+      <div style={{ height: rows * step }}>
+        <div
+          className={tile.data ? 'symbols' : 'cards'}
+          style={{ transform: 'translateY(' + first * step + 'px)' }}
+        >
+          {entries.slice(first * columns, last * columns).map((entry, i) => {
+            const index = first * columns + i
+            return <Tile key={index} entry={entry} index={index} {...tile} />
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const Picker = memo(function Picker({ tab, editor, custom, color }) {
   const [query, search] = useState(''),
     [cat, category] = useState('All'),
     [weight, setWeight] = useState('tabler-outline'),
-    [data, dataSet] = useState(null),
-    [limit, show] = useState(48),
+    [retry, setRetry] = useState(0),
+    [symbols, setSymbols] = useState(null),
     [rot, rotate] = useState(false)
   const [w, setW] = useState(390),
     [h, setH] = useState(844)
-  const isFrame = e.tab === 'Frames',
-    sym = e.tab === 'Symbols'
+  const isFrame = tab === 'Frames',
+    sym = tab === 'Symbols'
+  const data = sym && symbols?.weight === weight ? symbols.data : null
+  const failed = sym && symbols?.weight === weight && symbols.failed
   useEffect(() => {
     if (!sym) return
     let obsolete = false
-    dataSet(null)
-    const request = (symbolCache[weight] ??= fetch('/symbols-' + weight + '.json').then((r) => r.json()))
+    const request = (symbolCache[weight] ??= fetch('/symbols-' + weight + '.json').then((r) => {
+      if (!r.ok) throw Error()
+      return r.json()
+    }))
     request
-      .then((obj) => {
-        if (!obsolete) dataSet(obj)
+      .then((data) => {
+        if (!obsolete) setSymbols({ weight, data })
       })
       .catch(() => {
-        delete symbolCache[weight]
-        e.notify('Could not load symbols')
+        if (symbolCache[weight] === request) delete symbolCache[weight]
+        if (!obsolete) setSymbols({ weight, failed: true })
       })
     return () => {
       obsolete = true
     }
-  }, [sym, weight])
-  const list = isFrame ? devices : [...e.custom, ...all],
-    q = query.toLowerCase()
-  const filtered = sym
-    ? Object.keys(data || {}).filter((s) => s.includes(q.replaceAll(' ', '-')))
-    : list.filter(
+  }, [sym, weight, retry])
+  const list = useMemo(() => (isFrame ? devices : [...custom, ...all]), [custom, isFrame])
+  const q = query.trim().toLowerCase()
+  const filtered = useMemo(() => {
+    if (!sym)
+      return list.filter(
         (o) => (cat === 'All' || o.category === cat) && (o.name + ' ' + o.category).toLowerCase().includes(q),
       )
-  if (q && sym) {
-    const match = q.trim().replaceAll(' ', '-')
-    const rank = (s) => (s === match ? 0 : s.startsWith(match) ? 1 : 2)
-    filtered.sort((a, b) => rank(a) - rank(b) || a.length - b.length)
-  }
-  function attrs(el) {
-    return {
-      draggable: true,
-      onDragStart: (ev) => ev.dataTransfer.setData('crackup', JSON.stringify(el)),
-      onClick: () => e.insert(el),
+    if (!data) return []
+    const names = Object.keys(data)
+    if (!q) return names
+    const match = q.replace(/\s+/g, '-')
+    const exact = [],
+      prefix = [],
+      other = []
+    for (const n of names) {
+      if (n === match) exact.push(n)
+      else if (n.startsWith(match)) prefix.push(n)
+      else if (n.includes(match)) other.push(n)
     }
-  }
+    const short = (a, b) => a.length - b.length
+    return [...exact, ...prefix.sort(short), ...other.sort(short)]
+  }, [list, cat, q, sym, data])
   return (
     <>
       <div className="tabs">
         {['Frames', 'Elements', 'Symbols'].map((t) => (
           <button
             key={t}
-            className={t === e.tab ? 'on' : ''}
+            aria-pressed={t === tab}
+            className={t === tab ? 'on' : ''}
             onClick={() => {
-              e.setTab(t)
+              if (t === tab) return
+              editor.current.setTab(t)
               search('')
               category('All')
-              show(48)
             }}
           >
             {t}
           </button>
         ))}
       </div>
-      <label className="search">
-        <Search size={18} />
-        <input
-          placeholder={'Search ' + e.tab.toLowerCase()}
-          value={query}
-          onChange={(ev) => {
-            search(ev.target.value)
-            show(48)
-          }}
-        />
-      </label>
-      {sym ? (
-        <Pick
-          label="Symbol set"
-          values={['tabler-outline', 'tabler-filled', 'thin', 'light', 'regular', 'bold', 'fill']}
-          value={weight}
-          change={setWeight}
-        />
-      ) : (
-        <Pick
-          label="Collection"
-          values={['All', ...new Set(list.map((o) => o.category))]}
-          value={cat}
-          change={(v) => {
-            category(v)
-            show(48)
-          }}
-        />
-      )}
+      <div className="picker-filters">
+        <label className="search">
+          <Search size={17} />
+          <input
+            aria-label={'Search ' + tab.toLowerCase()}
+            placeholder={'Search ' + tab.toLowerCase()}
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+          {query && (
+            <button aria-label="Clear search" onClick={() => search('')}>
+              <X size={15} />
+            </button>
+          )}
+        </label>
+        {sym ? (
+          <select aria-label="Symbol set" value={weight} onChange={(event) => setWeight(event.target.value)}>
+            {Object.entries(weights).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <select aria-label="Collection" value={cat} onChange={(event) => category(event.target.value)}>
+            {['All', ...new Set(list.map((o) => o.category))].map((v) => (
+              <option key={v} value={v}>
+                {v === 'All' ? 'All collections' : v}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
       {isFrame && (
-        <>
+        <div className="picker-frame">
           <Toggle label="Rotate frames" value={rot} change={rotate} />
           <details>
             <summary>Custom frame</summary>
-            <Field label="Width" min={10} value={w} change={setW} />
-            <Field label="Height" min={10} value={h} change={setH} />
-            <button
-              className="primary"
-              onClick={() => e.insert({ kind: 'plain', w, h, name: 'Custom', radius: 0 })}
-            >
-              Add frame
-            </button>
-          </details>
-        </>
-      )}
-      <small>{sym && !data ? 'Loading symbols…' : filtered.length + ' ' + e.tab.toLowerCase()}</small>
-      <div className={sym ? 'symbols' : 'cards'}>
-        {filtered.slice(0, limit).map((o, i) => {
-          if (sym) {
-            const tabler = weight.startsWith('tabler'),
-              solid = weight === 'tabler-filled'
-            return (
+            <div>
+              <Field label="Width" min={10} value={w} change={setW} />
+              <Field label="Height" min={10} value={h} change={setH} />
               <button
-                key={o}
-                aria-label={'Insert ' + o}
-                title={o}
-                {...attrs({
-                  name: o,
-                  w: 48,
-                  h: 48,
-                  items: [
-                    {
-                      type: 'icon',
-                      symbol: data[o],
-                      tabler,
-                      solid,
-                      x: 0,
-                      y: 0,
-                      w: 48,
-                      h: 48,
-                      stroke: e.color,
-                    },
-                  ],
-                })}
+                className="primary"
+                onClick={() => editor.current.insert({ kind: 'plain', w, h, name: 'Custom', radius: 0 })}
               >
-                <svg viewBox={tabler ? '0 0 24 24' : '0 0 256 256'}>
-                  <path
-                    d={data[o]}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="1.7"
-                    stroke={tabler && !solid ? 'currentColor' : 'none'}
-                    fill={tabler && !solid ? 'none' : 'currentColor'}
-                  />
-                </svg>
+                Add frame
               </button>
-            )
-          }
-          let el = isFrame ? orient(o, rot) : o
-          return (
-            <button key={o.category + o.name} className="card" {...attrs(el)}>
-              {isFrame ? (
-                <div>
-                  <span
-                    style={{
-                      width: Math.min(85, (62 * el.w) / el.h),
-                      height: Math.min(62, (85 * el.h) / el.w),
-                      borderRadius: el.radius ? Math.min(12, (el.radius / Math.min(el.w, el.h)) * 80) : 1,
-                    }}
-                  />
-                </div>
-              ) : (
-                <svg viewBox={[-4, -4, o.w + 8, o.h + 8].join(' ')}>
-                  <Scene items={o.items.map((v, j) => ({ ...v, id: j }))} scope={'lib' + i + '-'} />
-                </svg>
-              )}
-              <strong>{o.name}</strong>
-              <small>{isFrame ? el.w + ' × ' + el.h : o.category}</small>
-            </button>
-          )
-        })}
-      </div>
-      {filtered.length > limit && (
-        <button className="more" onClick={() => show(limit + 72)}>
-          Show more
+            </div>
+          </details>
+        </div>
+      )}
+      <small aria-live="polite">
+        {sym && !data
+          ? failed
+            ? 'Could not load symbols'
+            : 'Loading symbols…'
+          : filtered.length + ' ' + tab.toLowerCase()}
+      </small>
+      {failed ? (
+        <button
+          className="primary"
+          onClick={() => {
+            setSymbols(null)
+            setRetry((n) => n + 1)
+          }}
+        >
+          Retry
         </button>
+      ) : filtered.length ? (
+        <Results
+          key={JSON.stringify([tab, weight, q, cat])}
+          entries={filtered}
+          editor={editor}
+          data={data}
+          weight={weight}
+          frame={isFrame}
+          rot={rot}
+          color={color}
+        />
+      ) : (
+        !(sym && !data) && <p>No results. Try another search or collection.</p>
       )}
     </>
   )
-}
+})
 function Style({ E: e }) {
   const o = e.first
   if (!o) return <p>Select an object to edit its style.</p>
