@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test'
 
 test('a large project browser keeps thumbnail scenes near the viewport', async ({ page }) => {
-  await page.goto('/')
-  await page.locator('.board').waitFor()
+  // Seed before mounting the app so the initial sample autosave cannot
+  // replace the fixture on pagehide while the database is being populated.
+  await page.goto('/tests/mount.js')
   const count = 300
   await page.evaluate(async (count) => {
     const { saveProjects } = await import('/src/io.js')
@@ -16,7 +17,7 @@ test('a large project browser keeps thumbnail scenes near the viewport', async (
       })),
     )
   }, count)
-  await page.reload()
+  await page.goto('/')
   await page.getByRole('button', { name: 'Projects', exact: true }).click()
   const cards = page.locator('.pr-open')
   const previews = cards.locator('.pr-preview > svg')
