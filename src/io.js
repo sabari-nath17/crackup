@@ -1,7 +1,28 @@
 const backupKey = 'crackup.projects.v1'
 
-// Save the entire ordered library in one transaction. A successful put can still
-// be rolled back (e.g. storage quota), so only resolve after commit.
+// The editor replaces each changed project immutably. Keep identity checks scoped
+// to the last committed generation so another tab cannot invalidate our cache.
+let committed
+const projectKey = (id) => ['project', id]
+
+function writeLibrary(store, previous, snapshot) {
+  const { projects, savedAt, cloud } = snapshot
+  const records = new Map(projects.map((p) => [p.id, p]))
+  if (records.size !== projects.length) throw new Error('Duplicate project ID.')
+  const known = previous?.generation && committed?.generation === previous.generation
+  for (const id of previous?.ids ?? []) {
+    if (!records.has(id)) store.delete(projectKey(id))
+  }
+  for (const [id, project] of records) {
+    if (!known || committed.records.get(id) !== project) store.put(project, projectKey(id))
+  }
+  const generation = (previous?.generation ?? 0) + 1
+  store.put({ savedAt, cloud, generation, ids: [...records.keys()] }, 'projects')
+  return { generation, records }
+}
+
+// Keep the original DB version and metadata key. Old single-record snapshots
+// migrate on the first successful save. All records and their order commit together.
 function libraryTransaction(snapshot) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('crackup', 1)
@@ -18,8 +39,34 @@ function libraryTransaction(snapshot) {
         if (blocked) return
         const tx = db.transaction('library', snapshot ? 'readwrite' : 'readonly')
         const store = tx.objectStore('library')
-        const request = snapshot ? store.put(snapshot, 'projects') : store.get('projects')
-        tx.oncomplete = () => resolve(request.result)
+        const request = store.get('projects')
+        let next, rows
+        if (snapshot) {
+          request.onsuccess = () => {
+            try {
+              next = writeLibrary(store, request.result, snapshot)
+            } catch (error) {
+              tx.abort()
+              reject(error)
+            }
+          }
+        } else {
+          // String and numeric project IDs sort below the array upper bound.
+          rows = store.getAll(IDBKeyRange.bound(['project'], ['project', []]))
+        }
+        tx.oncomplete = () => {
+          if (snapshot) {
+            committed = next
+            return resolve()
+          }
+          const meta = request.result
+          if (!Array.isArray(meta?.ids)) return resolve(meta)
+          const records = new Map(rows.result.map((p) => [p.id, p]))
+          const projects = meta.ids.map((id) => records.get(id))
+          if (projects.includes(undefined)) return reject(new Error('Incomplete project library.'))
+          committed = { generation: meta.generation, records }
+          resolve({ projects, savedAt: meta.savedAt, cloud: meta.cloud })
+        }
         tx.onabort = () => reject(tx.error)
       } catch (error) {
         reject(error)
