@@ -14,7 +14,7 @@ import {
   Library,
   PanelsTopLeft,
 } from 'lucide-react'
-import { studioQueue } from './padEdits'
+import { restoreImage, studioQueue } from './padEdits'
 import { connectPad } from './padLink'
 import { validateProject } from './io'
 import { Scene, Scenery, Item } from './art'
@@ -120,8 +120,8 @@ function Session({ secret, Editor }) {
             if (!previous[o]) throw Error()
             items[i] = previous[o]
           } else {
-            items[i] = o
-            changed.push(o)
+            items[i] = restoreImage(previous, o)
+            changed.push(items[i])
           }
         }
         validateProject({

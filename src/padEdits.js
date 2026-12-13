@@ -19,7 +19,12 @@ export function editDelta(before, after) {
       if (i < before.items.length) {
         old ??= new Map(before.items.map((o, index) => [o, index]))
       }
-      patch.push([i, old?.get(item) ?? item])
+      // A photo can dwarf the rest of a sketch. Moving, resizing, locking
+      // or styling it must not send all those bytes over the channel again.
+      const prior = before.items[i]
+      if (item.type === 'image' && prior?.id === item.id && prior.src === item.src)
+        patch.push([i, { ...item, src: i }])
+      else patch.push([i, old?.get(item) ?? item])
     })
     if (patch.length || before.items.length !== after.items.length) {
       delta.patch = patch
@@ -27,6 +32,13 @@ export function editDelta(before, after) {
     }
   }
   return Object.keys(delta).length ? delta : null
+}
+
+export function restoreImage(previous, item) {
+  if (item?.type !== 'image' || !Number.isInteger(item.src)) return item
+  const prior = previous[item.src]
+  check(prior?.type === 'image' && prior.id === item.id)
+  return { ...item, src: prior.src }
 }
 
 export function applyDelta(project, delta) {
@@ -45,8 +57,8 @@ export function applyDelta(project, delta) {
         check(value >= 0 && value < project.items.length)
         next[i] = project.items[value]
       } else {
-        next[i] = value
-        changed.push(value)
+        next[i] = restoreImage(project.items, value)
+        changed.push(next[i])
       }
     }
     check(next.length === delta.count)

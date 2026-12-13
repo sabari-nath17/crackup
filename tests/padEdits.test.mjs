@@ -91,3 +91,17 @@ test('a stale edit cancels dependent changes and restores the newer host sketch'
   q.commit({ name: 'later' })
   assert.equal(sent.at(-1).revision, 2)
 })
+test('moving a photo sends geometry only while replacing its content includes new bytes', () => {
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAAN' + 'AAAA'.repeat(262144)
+  const image = { ...rect('photo'), type: 'image', src }
+  const doc = { ...base, items: [image] }
+  const moved = { ...doc, items: [{ ...image, x: 80, w: 900 }] }
+  const message = JSON.stringify(editDelta(doc, moved))
+  assert.ok(message.length < 200)
+  const delta = JSON.parse(message)
+  assert.deepEqual(applyDelta(doc, delta).items, moved.items)
+  assert.throws(() => applyDelta({ ...doc, items: [{ ...image, id: 'other' }] }, delta))
+  const replacement = { ...image, src: src.slice(0, -4) }
+  const patch = editDelta(doc, { items: [replacement] })
+  assert.equal(patch.patch[0][1].src, replacement.src)
+})
