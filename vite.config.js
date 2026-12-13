@@ -74,4 +74,14 @@ function symbols() {
     },
   }
 }
-export default defineConfig({ plugins: [react(), symbols(), offline()] })
+export default defineConfig({
+  plugins: [react(), symbols(), offline()],
+  // Keep the stable runtime cacheable when the editable catalog changes.
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: { groups: [{ name: 'react', test: /\/node_modules\/(react|react-dom|scheduler)\// }] },
+      },
+    },
+  },
+})

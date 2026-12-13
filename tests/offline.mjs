@@ -10,8 +10,10 @@ for (const engine of [chromium, webkit]) {
     p.on('console', (m) => {
       if (m.type() === 'error') errors.push(m.text())
     })
-    await p.goto('http://localhost:4173/')
-    await p.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 12500 })
+    await p.goto(process.env.STRESS_URL || 'http://localhost:4173/')
+    await p.waitForFunction(() => navigator.serviceWorker.controller !== null, null, {
+      timeout: process.env.STRESS_URL ? 90000 : 12500,
+    })
     await p.getByRole('button', { name: 'Text', exact: true }).click()
     await p.mouse.click(90, 230)
     await p.locator('textarea').fill('Offline sketch')
@@ -23,6 +25,11 @@ for (const engine of [chromium, webkit]) {
     await p.getByRole('button', { name: 'Open Library' }).click()
     await p.getByRole('button', { name: 'Symbols', exact: true }).click()
     await p.locator('.symbols button').first().waitFor({ timeout: 4500 })
+    await p.keyboard.press('/')
+    const search = p.getByPlaceholder('Search elements')
+    await search.fill('wallet whop')
+    await search.press('Enter')
+    await p.locator('.board').getByText('MIRA PATEL').waitFor({ timeout: 5000 })
     assert.deepEqual(errors, [])
     console.log(engine.name(), 'offline project, symbols and console checks passed')
   } finally {

@@ -73,7 +73,12 @@ export function PencilTest() {
     message.current.textContent = 'Last pen contact'
   }
   return (
-    <details className="pencil-test">
+    <details
+      className="pencil-test"
+      onToggle={(ev) => {
+        if (ev.currentTarget.open) ev.currentTarget.scrollIntoView({ block: 'nearest' })
+      }}
+    >
       <summary>Test Pencil input</summary>
       <div>
         <span ref={message}>Draw here with Pencil</span>
