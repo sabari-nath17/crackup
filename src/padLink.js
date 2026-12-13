@@ -89,6 +89,8 @@ export function packets(channel, receive, fail) {
     }
   }
   return (value) => {
+    // Intermediate camera positions are obsolete when traffic catches up.
+    if (value.type === 'view' && value.preview && (queued || channel.bufferedAmount > 32768)) return
     const text = JSON.stringify(value)
     if (queued + text.length > max) return fail('This transfer is too large. Try a smaller sketch.')
     for (let start = 0; start < text.length;) {

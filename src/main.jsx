@@ -211,6 +211,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     first = selected[0],
     frames = useMemo(() => items.filter((o) => o.type === 'frame' && !o.hidden), [items])
   const camera = useCamera(canvas, cam, setCam, settings.step, locked, !!editor)
+  camera.live.preview = guest?.send
   const world = (p) => {
     const c = camera.live.cam
     return { x: (p.x - c.x) / c.z, y: (p.y - c.y) / c.z }

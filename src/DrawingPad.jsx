@@ -97,6 +97,7 @@ function Session({ secret, Editor }) {
       },
       ready: (send) => {
         link.send = send
+        send({ type: 'studio' })
       },
       receive(m) {
         if (m.type === 'rejected') return link.queue.reject(m)
@@ -110,12 +111,18 @@ function Session({ secret, Editor }) {
           return
         }
         if (m.type !== 'scene' || !Number.isInteger(m.count) || m.count > 20000 || m.count < 0) throw Error()
-        if (m.patch.length || m.count !== items.length) items = items.slice(0, m.count)
+        const previous = items
+        if (!m.receipt && (m.patch.length || m.count !== items.length)) items = items.slice(0, m.count)
         const changed = []
         for (const [i, o] of m.patch) {
           if (!Number.isInteger(i) || i < 0 || i >= m.count) throw Error()
-          items[i] = o
-          changed.push(o)
+          if (Number.isInteger(o)) {
+            if (!previous[o]) throw Error()
+            items[i] = previous[o]
+          } else {
+            items[i] = o
+            changed.push(o)
+          }
         }
         validateProject({
           id: 'pad',
@@ -126,7 +133,7 @@ function Session({ secret, Editor }) {
           textStyles: m.textStyles,
           items: changed,
         })
-        if (items.length !== m.count || items.includes(undefined)) throw Error()
+        if (!m.receipt && (items.length !== m.count || items.includes(undefined))) throw Error()
         items = link.queue.scene({
           items,
           name: m.name,
@@ -241,6 +248,7 @@ function Surface({ link, scene, view, ack, switchMode }) {
     scene.locked,
     false,
   )
+  camera.live.preview = link.send
   const action = (type) => () => send({ type })
   function stream(type, d, shape) {
     if (type === 'cancel') {

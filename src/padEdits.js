@@ -89,19 +89,24 @@ export const canvasPrefs = (settings) =>
     Object.entries(settings).filter(([key, v]) => Object.hasOwn(sharedPrefs, key) && sharedPrefs[key](v)),
   )
 
-// Keep one edit in flight. Local previews can advance while the Mac validates
+// Pipeline up to eight edits on the ordered channel while the Mac validates
 // the first change. If another writer wins the revision, abandon the dependent
 // edits together instead of applying their indexes to a different document.
 export function studioQueue(send, display, notify) {
   const edits = []
   let confirmed,
     current,
-    seq = 0
+    seq = 0,
+    flight = 0
   const pump = () => {
-    if (edits.length) send({ type: 'edit', revision: confirmed.revision, ...edits[0] })
+    while (flight < 8 && flight < edits.length) {
+      const { request } = edits[flight++]
+      send(request)
+    }
   }
   function reset(reason) {
     edits.length = 0
+    flight = 0
     current = confirmed
     display(confirmed)
     notify(reason)
@@ -109,11 +114,11 @@ export function studioQueue(send, display, notify) {
   return {
     scene(incoming) {
       confirmed = incoming
-      if (edits.length && incoming.receipt === edits[0].seq) {
-        edits.shift()
+      if (edits.length && incoming.receipt === edits[0].request.seq) {
+        incoming.items = edits.shift().items
+        flight--
         // Accepted changes are applied as sent. Preserve reference identity so an
         // acknowledgement cannot interrupt the next stroke or object drag.
-        if (!edits.length) incoming.items = current.items
         pump()
       }
       if (!edits.length) {
@@ -123,7 +128,7 @@ export function studioQueue(send, display, notify) {
       return confirmed.items
     },
     reject(m) {
-      if (edits.length && m.seq === edits[0].seq)
+      if (edits.length && m.seq === edits[0].request.seq)
         reset(m.busy ? 'Mac is editing. Please try again.' : 'Edit not applied. The Mac copy was restored.')
     },
     commit(changes, baseItems = current.items) {
@@ -141,10 +146,15 @@ export function studioQueue(send, display, notify) {
       if (next.items.length > 20000) return notify('This sketch is limited to 20,000 layers.')
       const delta = editDelta(current, next)
       if (!delta) return
-      edits.push({ seq: ++seq, delta })
+      const previous = edits.at(-1)?.request
+      const revision = previous ? previous.revision + 1 : confirmed.revision
+      edits.push({
+        items: next.items,
+        request: { type: 'edit', revision, parent: previous?.seq, seq: ++seq, delta },
+      })
       current = { ...next, pending: true, undo: true, redo: false }
       display(current)
-      if (edits.length === 1) pump()
+      pump()
     },
     get pending() {
       return edits.length > 0

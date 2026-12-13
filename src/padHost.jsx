@@ -6,7 +6,7 @@ import { recognized, toInk } from './input'
 import { startPreview } from './liveInk'
 import { startErase, erase, erasedItems } from './eraser'
 import { connectPad, invite } from './padLink'
-import { applyDelta, canvasPrefs } from './padEdits'
+import { applyDelta, canvasPrefs, editDelta } from './padEdits'
 import './pad.css'
 
 const finite = (v, max = 1e7) => Number.isFinite(v) && Math.abs(v) <= max
@@ -22,17 +22,27 @@ function clear(s) {
 
 function receive(s, m) {
   const e = s.editor
+  if (m.type === 'studio') {
+    s.compact = true
+    return
+  }
   if (m.type === 'edit') {
     const busy = e.camera.live.dragging() || !!e.textInput.current || !!e.busy
     const refuse = () => s.send({ type: 'rejected', seq: m.seq, busy })
-    if (busy || m.revision !== s.revision || !Number.isSafeInteger(m.seq)) return refuse()
+    if (
+      busy ||
+      (m.parent != null && m.parent !== s.previous) ||
+      m.revision !== s.revision ||
+      !Number.isSafeInteger(m.seq)
+    )
+      return refuse()
     let changes
     try {
       changes = applyDelta(e.project, m.delta)
     } catch {
       return refuse()
     }
-    s.receipt = m.seq
+    s.previous = s.receipt = m.seq
     try {
       flushSync(() => {
         if (changes.items && e.ids.length) {
@@ -66,7 +76,10 @@ function receive(s, m) {
     const { clientWidth: w, clientHeight: h } = e.canvas.current
     const z = clamp(scale * Math.min(w, h), 0.04, 6)
     e.setCam({ x: w / 2 - x * z, y: h / 2 - y * z, z })
-    e.camera.settle()
+    if (m.preview) {
+      clearTimeout(e.camera.live.timer)
+      e.camera.live.timer = setTimeout(e.camera.settle, 150)
+    } else e.camera.settle()
     return
   }
   if (['undo', 'redo', 'fit'].includes(m.type)) {
@@ -154,10 +167,16 @@ function share(s) {
   if (edited || settings !== s.settings || s.locked !== locked) {
     if (edited) s.revision = (s.revision || 0) + 1
     // Send only changed layers. Unchanged image data stays on the tablet.
-    const patch = []
-    items.forEach((item, i) => {
-      if (item !== before[i]) patch.push([i, item])
-    })
+    // The sender already owns all accepted bytes. Acknowledgements contain
+    // no layers. Host-side moves reference the previous array by index.
+    let patch = []
+    if (s.receipt == null && before !== items) {
+      if (s.compact) patch = editDelta({ items: before }, { items })?.patch || []
+      else
+        items.forEach((item, i) => {
+          if (item !== before[i]) patch.push([i, item])
+        })
+    }
     s.send({
       type: 'scene',
       revision: s.revision,
@@ -222,7 +241,8 @@ export function usePadHost(editor) {
       status(phase, error) {
         if (phase !== 'live') {
           clear(s)
-          s.send = s.items = s.cam = null
+          s.send = s.items = s.cam = s.previous = null
+          s.compact = false
         }
         if (!s.mounted) return
         set({ phase, error, url: phase === 'waiting' ? url : null })

@@ -56,11 +56,11 @@ test('100 edits under latency retain all appended layers, ordered history and cu
   for (let i = 0; i < 100; i++) q.commit({ items: [rect(i)] }, base.items)
   const optimistic = local.items
   for (let i = 0; i < 100; i++) {
-    assert.equal(pending.length, 1)
+    assert.equal(pending.length, Math.min(8, 100 - i))
     const { revision, seq, delta } = pending.shift()
     assert.equal(revision, host.revision)
     host = { ...host, ...applyDelta(host, delta), revision: revision + 1, receipt: seq }
-    q.scene({ ...host })
+    q.scene({ ...host, items: [] })
   }
   assert.equal(q.pending, false)
   assert.equal(local.items, optimistic)
@@ -84,7 +84,9 @@ test('a stale edit cancels dependent changes and restores the newer host sketch'
   q.scene(host)
   q.reject({ seq: 1 })
   assert.equal(display, host)
-  assert.equal(sent.length, 1)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].parent, 1)
+  q.reject({ seq: 2 })
   assert.match(msg, /restored/)
   q.commit({ name: 'later' })
   assert.equal(sent.at(-1).revision, 2)

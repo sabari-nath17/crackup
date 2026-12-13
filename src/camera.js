@@ -34,6 +34,17 @@ export function useCamera(canvas, cam, setCam, step, locked, editing) {
     const c = live.cam
     const node = canvas.current
     if (live.pending) {
+      if (live.preview) {
+        const { clientWidth: w, clientHeight: h } = node
+        if (w && h)
+          live.preview({
+            type: 'view',
+            preview: true,
+            x: (w / 2 - c.x) / c.z,
+            y: (h / 2 - c.y) / c.z,
+            scale: c.z / Math.min(w, h),
+          })
+      }
       const ratio = c.z / cam.z
       node.style.transform =
         'translate3d(' + (c.x - cam.x * ratio) + 'px,' + (c.y - cam.y * ratio) + 'px,0) scale(' + ratio + ')'
