@@ -1,4 +1,4 @@
-// Standalone destructive workload in an ephemeral Playwright profile.
+// Standalone stress workload in an ephemeral Playwright profile.
 // This does not contact the cloud API or touch an existing user's library.
 import { chromium, webkit } from '@playwright/test'
 import assert from 'node:assert/strict'
@@ -6,7 +6,7 @@ import fs from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
 const origin = process.env.STRESS_URL || 'http://localhost:4173'
 const pages = Number(process.env.STRESS_FRAMES || 120)
-const workload = Number(process.env.STRESS_STROKES || 60)
+const workload = Number(process.env.STRESS_STROKES || 800)
 const items = []
 for (let i = 0; i < pages; i++) {
   const x = (i % 15) * 480,
@@ -171,15 +171,29 @@ try {
   await b.locator('.board [data-id=f0]').first().waitFor()
   const download = b.waitForEvent('download')
   await b.keyboard.press('Control+s')
-  const output = JSON.parse(await fs.readFile(await (await download).path(), 'utf8'))
+  const path = await (await download).path()
+  const output = JSON.parse(await fs.readFile(path, 'utf8'))
   assert.equal(output.items.length, items.length + workload)
   assert.equal(output.items.at(-1).type, 'ink')
   assert.deepEqual(output.items.slice(0, items.length), items)
+  await click('Projects')
+  await b
+    .locator('input[type=file]')
+    .setInputFiles({
+      name: 'Restored.crackup',
+      mimeType: 'application/json',
+      buffer: await fs.readFile(path),
+    })
+  await b.locator('.board [data-id=f0]').first().waitFor()
+  const backup = b.waitForEvent('download')
+  await b.keyboard.press('Control+s')
+  const restored = JSON.parse(await fs.readFile(await (await backup).path(), 'utf8'))
+  assert.deepEqual(restored.items, output.items)
   assert.deepEqual(errors, [])
   console.log(
     'Validated',
     output.items.length,
-    'layers, navigation, drag history, pen and palm, autosave, reload and editable export',
+    'layers, navigation, drag history, pen and palm, autosave, reload, export and reimport',
   )
 } finally {
   await browser.close()

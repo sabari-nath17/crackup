@@ -3,25 +3,26 @@ import { test, expect } from '@playwright/test'
 test('a large project browser keeps thumbnail scenes near the viewport', async ({ page }) => {
   await page.goto('/')
   await page.locator('.board').waitFor()
-  await page.evaluate(async () => {
+  const count = 300
+  await page.evaluate(async (count) => {
     const { saveProjects } = await import('/src/io.js')
     const { trails } = await import('/src/seed.js')
     const now = Date.now()
     await saveProjects(
-      Array.from({ length: 100 }, (_, i) => ({
+      Array.from({ length: count }, (_, i) => ({
         ...trails(),
         name: 'Sketch ' + (i + 1),
         updated: now - i * 86400000,
       })),
     )
-  })
+  }, count)
   await page.reload()
   await page.getByRole('button', { name: 'Projects', exact: true }).click()
   const cards = page.locator('.pr-open')
   const previews = cards.locator('.pr-preview > svg')
   const first = cards.first().locator('.pr-preview > svg')
   const last = cards.last().locator('.pr-preview > svg')
-  await expect(cards).toHaveCount(100)
+  await expect(cards).toHaveCount(count)
   await expect(first).toBeVisible()
   await expect(last).toHaveCount(0)
   await expect.poll(() => previews.count()).toBeLessThan(25)

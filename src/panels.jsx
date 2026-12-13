@@ -123,9 +123,14 @@ const more = [
   sizes.map(([name, w, h]) => ({ name, w, h, radius, kind, category })),
 )
 export const devices = [...more, ...frames]
-function Row({ children, icon: Icon, onClick, active, disabled }) {
+function Row({ children, icon: Icon, onClick, active, disabled, index }) {
   return (
-    <Button className={'row' + (active ? ' on' : '')} onClick={onClick} disabled={disabled}>
+    <Button
+      data-index={index}
+      className={'row' + (active ? ' on' : '')}
+      onClick={onClick}
+      disabled={disabled}
+    >
       {Icon && <Icon size={18} />}
       <span>{children}</span>
       {active && <Check size={17} />}
@@ -277,12 +282,12 @@ const Tile = memo(function Tile({ entry, index, frame, rot, data, weight, color,
 
 // One scrolling surface, one spacer and a small overscan on either side.
 // A new search mounts a fresh viewport, always positioned at its first row.
-function Results({ entries, ...tile }) {
+function Results({ entries, renderLayer, ...tile }) {
   const scroller = useRef(null)
   const [layout, setLayout] = useState({ row: 0, size: 400, step: tile.data ? 50 : 150 })
   const pending = useRef(null)
   const { row, size, step } = layout
-  const columns = tile.data ? 6 : 2
+  const columns = renderLayer ? 1 : tile.data ? 6 : 2
   const rows = Math.ceil(entries.length / columns)
   const first = Math.max(0, row - 2)
   const last = Math.min(rows, row + Math.ceil(size / step) + 3)
@@ -338,11 +343,12 @@ function Results({ entries, ...tile }) {
     >
       <div style={{ height: rows * step }}>
         <div
-          className={tile.data ? 'symbols' : 'cards'}
+          className={renderLayer ? 'layer-list' : tile.data ? 'symbols' : 'cards'}
           style={{ transform: 'translateY(' + first * step + 'px)' }}
         >
           {entries.slice(first * columns, last * columns).map((entry, i) => {
             const index = first * columns + i
+            if (renderLayer) return renderLayer(entry, index)
             return <Tile key={index} entry={entry} index={index} {...tile} />
           })}
         </div>
@@ -1059,20 +1065,24 @@ export function Panel({ E: e }) {
             <Row icon={Settings2} onClick={() => go('canvas')}>
               Canvas & input
             </Row>
-            {[...e.items].reverse().map((v, i) => (
-              <Row
-                key={v.id}
-                active={e.ids.includes(v.id)}
-                icon={v.locked ? Lock : v.type === 'text' ? Type : v.type === 'ink' ? PenTool : Square}
-                onClick={() => {
-                  e.selectTool('select')
-                  e.select([v.id])
-                  go('style')
-                }}
-              >
-                {v.text || v.name || v.icon || v.type}
-              </Row>
-            ))}
+            <Results
+              entries={[...e.items].reverse()}
+              renderLayer={(v, i) => (
+                <Row
+                  key={v.id}
+                  index={i}
+                  active={e.selectedIds.has(v.id)}
+                  icon={v.locked ? Lock : v.type === 'text' ? Type : v.type === 'ink' ? PenTool : Square}
+                  onClick={() => {
+                    e.selectTool('select')
+                    e.select([v.id])
+                    go('style')
+                  }}
+                >
+                  {v.text || v.name || v.icon || v.type}
+                </Row>
+              )}
+            />
           </>
         )}
         {k === 'prototype' && (

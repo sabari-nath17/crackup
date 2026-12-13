@@ -201,3 +201,30 @@
     font-size: 16px;
   }
 }
+
+.layers .body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 10px 8px;
+}
+.layers .panelhead,
+.layers .body > .row {
+  flex: none;
+}
+.layers .picker-results {
+  --pitch: 42px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  min-height: 42px;
+  overflow-anchor: none;
+}
+.layers .layer-list .row {
+  height: var(--pitch);
+}
+@media (max-height: 490px) {
+  .studio .panel.layers {
+    max-height: calc(100% - 24px);
+  }
+}
