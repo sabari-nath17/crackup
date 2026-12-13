@@ -961,3 +961,28 @@ pre {
     font-synthesis: none;
   }
 }
+
+/* Leave room for the host toolbar on the public deployment. */
+body:has(script[data-nf-variant='public']) {
+  .pr-scroll {
+    padding-bottom: max(82px, env(safe-area-inset-bottom));
+  }
+  @media (min-width: 1560px) {
+    .locks {
+      right: 198px;
+    }
+  }
+  @media (1010px < width < 1560px) {
+    .locks {
+      bottom: max(69px, calc(var(--bottom) + 12px));
+    }
+  }
+  @media (max-width: 1010px) {
+    .studio {
+      height: calc(100dvh - 62px);
+    }
+    .preview {
+      bottom: 62px;
+    }
+  }
+}
