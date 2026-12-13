@@ -30,7 +30,7 @@ function profile(p, nib, size) {
   // The reported tilts are projections, not components of an angle vector.
   const sx = Math.tan(tiltX * degrees)
   const sy = Math.tan(tiltY * degrees)
-  const tilt = nib.tilt * Math.atan(Math.hypot(sx, sy)) / (Math.PI / 2)
+  const tilt = (nib.tilt * Math.atan(Math.hypot(sx, sy))) / (Math.PI / 2)
   const twist = stylus && Number.isFinite(p.twist) ? p.twist : 0
   const angle = ((nib.angle || 0) + twist) * degrees + (tilt && !nib.aspect ? Math.atan2(sy, sx) : 0)
   const a = radius * (1 + tilt)

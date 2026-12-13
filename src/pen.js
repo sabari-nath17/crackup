@@ -6,7 +6,6 @@ export function broadContact(event) {
 }
 
 const degrees = 180 / Math.PI
-const finite = (value, fallback) => Number.isFinite(value) ? value : fallback
 
 // Pointer Events 3, §4.1.5. React can omit the two angles even when the
 // underlying event exposes them. At grazing incidence a cardinal axis has
@@ -18,13 +17,24 @@ function axisTilt(component, slope) {
 export function penReading(event, source = event) {
   const native = event.nativeEvent ?? event
   const parent = source.nativeEvent ?? source
-  const read = (key, fallback) =>
-    finite(event[key], finite(native[key], finite(source[key], finite(parent[key], fallback))))
-  const tilt = Number.isFinite(native.tiltX) || Number.isFinite(native.tiltY)
-  let tiltX = read('tiltX', 0)
-  let tiltY = read('tiltY', 0)
-  const altitude = tilt ? native.altitudeAngle : read('altitudeAngle')
-  if ((!tilt || (!tiltX && !tiltY)) && altitude >= 0 && altitude < Math.PI / 2) {
+  function read(key, fallback) {
+    const value = event[key] ?? native[key]
+    if (Number.isFinite(value)) return value
+    const inherited = source[key] ?? parent[key]
+    return Number.isFinite(inherited) ? inherited : fallback
+  }
+  // Inherit orientation only if the sample has none. Mixing a new altitude
+  // with the dispatched event's projected tilt gives the wrong nib direction.
+  const hasOrientation =
+    Number.isFinite(native.tiltX) || Number.isFinite(native.tiltY) || Number.isFinite(native.altitudeAngle)
+  const orientation =
+    hasOrientation && source !== event
+      ? (key, fallback) => (Number.isFinite(native[key]) ? native[key] : fallback)
+      : read
+  let tiltX = orientation('tiltX', 0)
+  let tiltY = orientation('tiltY', 0)
+  const altitude = orientation('altitudeAngle')
+  if (!tiltX && !tiltY && altitude >= 0 && altitude < Math.PI / 2) {
     const azimuth = read('azimuthAngle', 0)
     const slope = Math.tan(altitude)
     tiltX = axisTilt(Math.cos(azimuth), slope)

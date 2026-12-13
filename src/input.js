@@ -187,11 +187,15 @@ export function useCanvas(E) {
     function key(e) {
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) abort()
     }
-    window.addEventListener('blur', abort)
+    function blur() {
+      state.space = false
+      abort()
+    }
+    window.addEventListener('blur', blur)
     window.addEventListener('resize', abort)
     window.addEventListener('keydown', key, true)
     return () => {
-      window.removeEventListener('blur', abort)
+      window.removeEventListener('blur', blur)
       window.removeEventListener('resize', abort)
       window.removeEventListener('keydown', key, true)
     }
@@ -211,8 +215,10 @@ export function useCanvas(E) {
       const { a, b, angle } = nibProfile({ ...p, pressure: 0.5 }, nib, size)
       const minimum = 3 / (E.camera?.live.cam ?? E.cam).z
       dot.setAttribute('r', Math.max(a, minimum))
-      dot.setAttribute('transform',
-        `translate(${p.x} ${p.y}) rotate(${angle * 180 / Math.PI}) scale(1 ${b / a}) translate(${-p.x} ${-p.y})`)
+      dot.setAttribute(
+        'transform',
+        `translate(${p.x} ${p.y}) rotate(${(angle * 180) / Math.PI}) scale(1 ${b / a}) translate(${-p.x} ${-p.y})`,
+      )
     } else {
       dot.removeAttribute('transform')
       dot.setAttribute('r', Math.max(3 / (E.camera?.live.cam ?? E.cam).z, style.size / 2))
@@ -234,11 +240,13 @@ export function useCanvas(E) {
   }
   function rebasePinch() {
     const [a, b] = state.touch.values()
-    state.pinch = b ? {
-      distance: length(a, b) || 1,
-      mid: world({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }),
-      z: (E.camera?.live.cam ?? E.cam).z,
-    } : null
+    state.pinch = b
+      ? {
+          distance: length(a, b) || 1,
+          mid: world({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }),
+          z: (E.camera?.live.cam ?? E.cam).z,
+        }
+      : null
     if (!a) state.touchBounds = null
   }
   function abort() {
@@ -247,7 +255,6 @@ export function useCanvas(E) {
     state.touch.clear()
     rebasePinch()
     state.hoverRect = state.last = null
-    state.space = false
     cancel()
   }
   function rejectPalm() {
@@ -279,13 +286,23 @@ export function useCanvas(E) {
     if (e.button === 2 || (e.button > 2 && e.button !== 5)) return
     const touch = e.pointerType === 'touch',
       pen = e.pointerType === 'pen'
-    if (state.penId != null && state.penId !== e.pointerId) {
+    if (
+      (state.penId != null && state.penId !== e.pointerId) ||
+      (!pen && state.drag && state.drag.touch !== touch)
+    ) {
       e.preventDefault?.()
       return
     }
     if (touch && rejectTouch(e)) {
       e.preventDefault?.()
       return
+    }
+    // A pointer can already have been cancelled when capture is requested.
+    try {
+      if (e.isTrusted !== false) canvas.current.setPointerCapture(e.pointerId)
+    } catch (error) {
+      if (error.name === 'NotFoundError') return
+      throw error
     }
     if (pen) {
       if (state.touch.size) {
@@ -295,7 +312,6 @@ export function useCanvas(E) {
       state.penId = e.pointerId
     }
     const cam = E.camera?.live.cam ?? E.cam
-    canvas.current.setPointerCapture(e.pointerId)
     const rect = canvas.current.getBoundingClientRect()
     const v = view(e, rect),
       p = inkPoint(e, rect, world)
@@ -523,6 +539,11 @@ export function useCanvas(E) {
       }
       return
     }
+    if (t === 'eraser') {
+      eachSample(e, rect, world, (sample) => erase(d, sample, style.size / 2, settings.partial, setGhost))
+      setHover(d.points.at(-1))
+      return
+    }
     const p = inkPoint(e, rect, world)
     if (t === 'select' || t === 'resize') {
       if (!d.moved) return
@@ -550,11 +571,6 @@ export function useCanvas(E) {
         if (h.includes('n')) r.y = b.y + b.h - r.h
       }
       previewDrag(canvas.current, d, r)
-      return
-    }
-    if (t === 'eraser') {
-      setHover(p)
-      eachSample(e, rect, world, (sample) => erase(d, sample, style.size / 2, settings.partial, setGhost))
       return
     }
     if (t === 'box') {

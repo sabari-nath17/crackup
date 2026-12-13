@@ -4,10 +4,9 @@ import { penReading } from './pen.js'
 export function inkPoint(event, rect, world, source = event) {
   const native = source.nativeEvent ?? source
   const pointerType = event.pointerType || source.pointerType || native.pointerType
-  const point = world({ x: event.clientX - rect.left, y: event.clientY - rect.top })
-  point.pointerType = pointerType
-  if (pointerType === 'pen') Object.assign(point, penReading(event, source))
-  return point
+  const { x, y } = world({ x: event.clientX - rect.left, y: event.clientY - rect.top })
+  if (pointerType === 'pen') return { x, y, pointerType, ...penReading(event, source) }
+  return { x, y, pointerType }
 }
 
 // A coalesced list normally includes the dispatched endpoint. Some wrappers
@@ -73,9 +72,19 @@ export function startPreview(canvas, rect, { points, tool, size, color, opacity,
   canvas.style.opacity = String(opacity ?? 1)
   let frame = null
   let painted = 0
+  let initialPressure = points[0].pressure
   function paint() {
     frame = null
     if (painted === points.length) return
+    // The first positive pressure can arrive a frame after contact. Remove
+    // the provisional half-pressure dot before painting a lighter stroke.
+    if (initialPressure !== points[0].pressure) {
+      initialPressure = points[0].pressure
+      if (painted) {
+        ctx.clearRect(-cam.x / cam.z, -cam.y / cam.z, rect.width / cam.z, rect.height / cam.z)
+        painted = 0
+      }
+    }
     const d = strokePath(previewBatch(points, painted), tool, size)
     if (d) ctx.fill(new Path2D(d))
     painted = points.length
