@@ -571,6 +571,7 @@ function Editor({ project, save, notify, back }) {
     protoTarget,
     target,
     style,
+    eraserSize: styles.eraser?.size ?? initialStyle('eraser').size,
     changeStyle,
     color,
     chooseColor,

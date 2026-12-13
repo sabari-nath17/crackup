@@ -1072,11 +1072,26 @@ export function Panel({ E: e }) {
               />
             </label>
             {e.tool === 'eraser' ? (
-              <Toggle
-                label="Partial eraser"
-                value={e.settings.partial}
-                change={(partial) => e.prefs({ partial })}
-              />
+              <>
+                <Toggle
+                  label="Partial eraser"
+                  value={e.settings.partial}
+                  change={(partial) => e.prefs({ partial })}
+                />
+                <Toggle
+                  label="Include objects"
+                  value={e.settings.eraseObjects}
+                  change={(eraseObjects) => e.prefs({ eraseObjects })}
+                />
+                <p>
+                  {e.settings.partial
+                    ? 'Cut only along the eraser path.'
+                    : 'Remove whole strokes and drawn shapes.'}{' '}
+                  {e.settings.eraseObjects
+                    ? 'All unlocked layers under the eraser are affected, including template parts. Frames are protected.'
+                    : 'Turn on Include objects for text, images and template parts.'}
+                </p>
+              </>
             ) : (
               <>
                 <label>

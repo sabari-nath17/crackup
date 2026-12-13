@@ -278,7 +278,12 @@ export function validateProject(project) {
     if (item.cuts != null) {
       requireValid(Array.isArray(item.cuts) && item.cuts.length <= 100000)
       for (const cut of item.cuts) {
-        requireValid(Array.isArray(cut) && cut.length === 3 && cut.every(Number.isFinite) && cut[2] >= 0)
+        requireValid(
+          Array.isArray(cut) &&
+            (cut.length === 3 || (cut.length === 6 && cut[3] > 0)) &&
+            cut.every(Number.isFinite) &&
+            cut[2] >= 0,
+        )
       }
     }
     if (item.type === 'ink') {

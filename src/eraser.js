@@ -1,0 +1,161 @@
+// Test in each layer's local display units. Rotation is undone on the pointer,
+// while non-uniform resizing is applied to the original ink outline only once.
+const shapes = new Set(['line', 'arrow', 'rect', 'ellipse'])
+export function eligibleForErase(o, objects) {
+  if (o.type === 'frame' || o.locked || o.hidden || o.opacity === 0) return false
+  if (objects) return true
+  if (o.converted) return false
+  return o.type === 'ink' || (shapes.has(o.type) && (o.drawn || (!o.group && !o.name && o.fill === 'none')))
+}
+function target(o) {
+  const a = ((o.rotation || 0) * Math.PI) / 180
+  const c = Math.cos(a),
+    s = Math.sin(a),
+    x = o.x + o.w / 2,
+    y = o.y + o.h / 2
+  const width = o.strokeWidth ?? 1.6
+  const pad = o.type === 'arrow' ? 12 + 3 * width : o.type === 'ink' ? 0 : width / 2
+  const hw = (Math.abs(o.w * c) + Math.abs(o.h * s)) / 2 + pad
+  const hh = (Math.abs(o.h * c) + Math.abs(o.w * s)) / 2 + pad
+  return { o, x, y, c, s, left: x - hw, right: x + hw, top: y - hh, bottom: y + hh, width }
+}
+function outline(t) {
+  const { o, width } = t,
+    { w, h } = o,
+    path = new Path2D()
+  t.filled = true
+  t.stroke = 0
+  if (o.type === 'ink') {
+    path.addPath(new Path2D(o.d), new DOMMatrix().scale(w / o.vw, h / o.vh))
+  } else if (shapes.has(o.type)) {
+    t.filled = o.fill && o.fill !== 'none' && !['arrow', 'line'].includes(o.type)
+    t.stroke = o.stroke && o.stroke !== 'none' ? width : 0
+    if (o.type === 'ellipse') path.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, 2 * Math.PI)
+    else if (o.type === 'rect') {
+      if (o.radius && path.roundRect) path.roundRect(0, 0, w, h, Math.min(w / 2, h / 2, o.radius))
+      else path.rect(0, 0, w, h)
+    } else {
+      const x = o.flipX ? w : 0,
+        y = o.flipY ? h : 0
+      path.moveTo(x, y)
+      path.lineTo(w - x, h - y)
+      if (o.type === 'arrow') {
+        const angle = Math.atan2(h - 2 * y, w - 2 * x),
+          size = 10 + width * 2
+        for (const sign of [-0.6, 0.6]) {
+          path.moveTo(w - x, h - y)
+          path.lineTo(
+            w - x - size * (Math.cos(angle) + sign * Math.sin(angle)),
+            h - y - size * (Math.sin(angle) - sign * Math.cos(angle)),
+          )
+        }
+      }
+    }
+  } else path.rect(0, 0, w, h)
+  return path
+}
+function local(t, p) {
+  const dx = p.x - t.x,
+    dy = p.y - t.y
+  return { x: t.o.w / 2 + t.c * dx + t.s * dy, y: t.o.h / 2 + t.c * dy - t.s * dx }
+}
+// A mask stores endpoints and separate radii relative to the layer. Older
+// projects used three-value circular dabs with a width-relative radius.
+export function cutGeometry([x, y, rx, ry, x2 = x, y2 = y], w, h) {
+  return [x * w, y * h, rx * w, ry == null ? rx * w : ry * h, x2 * w, y2 * h]
+}
+function masked(o, x, y, r) {
+  if (!o.cuts?.length) return false
+  for (const cut of o.cuts) {
+    const [a, b, rx, ry, a2, b2] = cutGeometry(cut, o.w, o.h)
+    if (rx < r || ry < r) continue
+    const dx = a2 - a,
+      dy = b2 - b
+    const t = Math.max(0, Math.min(1, ((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy || 1)))
+    if (Math.hypot(x - a - t * dx, y - b - t * dy) + r <= Math.min(rx, ry) + 0.00001) return true
+  }
+  return false
+}
+export function startErase(d, items, radius, settings) {
+  d.radius = radius
+  d.partial = !!settings.partial
+  d.objects = !!settings.eraseObjects
+  d.eligible = items.filter((o) => eligibleForErase(o, d.objects)).map(target)
+  d.changes = new Map()
+  d.ctx = document.createElement('canvas').getContext('2d')
+  d.ctx.lineJoin = d.ctx.lineCap = 'round'
+}
+function intersects(d, t, a, b) {
+  const path = (t.path ??= outline(t))
+  const dx = b.x - a.x,
+    dy = b.y - a.y
+  const { ctx, radius: r } = d
+  ctx.lineWidth = r * 2 + t.stroke
+  // Limit samples to the part of the sweep near this object, even at 4% zoom.
+  let start = 0,
+    end = 1
+  const pad = r + t.width / 2 + (t.o.type === 'arrow' ? 12 + t.width * 2 : 0)
+  for (const [v, delta, size] of [
+    [a.x, dx, t.o.w],
+    [a.y, dy, t.o.h],
+  ]) {
+    if (!delta) continue
+    const i = (-pad - v) / delta,
+      j = (size + pad - v) / delta
+    start = Math.max(start, Math.min(i, j))
+    end = Math.min(end, Math.max(i, j))
+  }
+  if (end < start) return false
+  const n = Math.max(1, Math.min(4096, Math.ceil((Math.hypot(dx, dy) * (end - start)) / (0.65 * r))))
+  for (let i = 0; i <= n; i++) {
+    const u = start + ((end - start) * i) / n
+    const x = a.x + u * dx,
+      y = a.y + u * dy
+    if (
+      ((t.filled && ctx.isPointInPath(path, x, y)) || ctx.isPointInStroke(path, x, y)) &&
+      !masked(t.o, x, y, r)
+    )
+      return true
+  }
+  return false
+}
+export function erase(d, p, setGhost) {
+  const last = d.points.at(-1),
+    r = d.radius
+  const minX = Math.min(last.x, p.x) - r,
+    maxX = Math.max(last.x, p.x) + r
+  const minY = Math.min(last.y, p.y) - r,
+    maxY = Math.max(last.y, p.y) + r
+  for (const t of d.eligible) {
+    if (t.left > maxX || t.top > maxY || t.right < minX || t.bottom < minY) continue
+    const o = t.o
+    if (d.changes.get(o) === null) continue
+    const a = local(t, last),
+      b = local(t, p)
+    if (!intersects(d, t, a, b)) continue
+    d.rebuild = true
+    if (!d.partial) {
+      d.changes.set(o, null)
+      continue
+    }
+    const cuts = d.changes.get(o) ?? []
+    cuts.push([a.x / o.w, a.y / o.h, r / o.w, r / o.h, b.x / o.w, b.y / o.h])
+    d.changes.set(o, cuts)
+  }
+  d.points.push(p)
+  if (d.rebuild && d.raf == null)
+    d.raf = requestAnimationFrame(() => {
+      d.raf = null
+      setGhost({ items: erasedItems(d) })
+    })
+}
+export function erasedItems(d) {
+  if (!d.rebuild) return d.next
+  d.rebuild = false
+  const result = []
+  for (const o of d.start) {
+    const edits = d.changes.get(o)
+    if (edits !== null) result.push(edits ? { ...o, cuts: [...(o.cuts || []), ...edits] } : o)
+  }
+  return (d.next = result)
+}

@@ -4,6 +4,7 @@ import { previewDrag, resetDrag, commitDrag } from './dragPreview.js'
 import { strokePath, detectShape, nibProfile } from './ink.js'
 import { inkPoint, appendSamples, eachSample, startPreview } from './liveInk.js'
 import { broadContact } from './pen.js'
+import { startErase, erase, erasedItems } from './eraser.js'
 
 function vector(p, q, type) {
   return {
@@ -80,59 +81,9 @@ function toInk(points, tool, size, color, opacity) {
 }
 function recognized(d, points = d.points) {
   const shape = detectShape(points)
-  return shape && { ...shape, stroke: d.color, fill: 'none', strokeWidth: d.size, opacity: d.opacity }
-}
-// Test only ink in the swept area. Build the resulting layer list once per
-// refresh, even when several coalesced eraser samples cross the same strokes.
-function erase(d, p, size, partial, setGhost) {
-  const ctx = (erase.ctx ??= document.createElement('canvas').getContext('2d'))
-  const last = d.points.at(-1)
-  const count = Math.max(1, Math.ceil(length(last, p) / Math.max(2, size * 0.8)))
-  const minX = Math.min(last.x, p.x) - size,
-    maxX = Math.max(last.x, p.x) + size
-  const minY = Math.min(last.y, p.y) - size,
-    maxY = Math.max(last.y, p.y) + size
-  for (const o of d.eligible) {
-    if (d.changes.get(o) === null || o.x > maxX || o.y > maxY || o.x + o.w < minX || o.y + o.h < minY)
-      continue
-    let path = d.paths.get(o)
-    if (!path) {
-      path = new Path2D(o.d)
-      d.paths.set(o, path)
-    }
-    ctx.lineWidth = (size * 2 * o.vw) / o.w
-    const samples = Math.min(128, count)
-    for (let i = 1; i <= samples; i++) {
-      const x = (last.x + ((p.x - last.x) * i) / samples - o.x) / o.w
-      const y = (last.y + ((p.y - last.y) * i) / samples - o.y) / o.h
-      if (!ctx.isPointInPath(path, x * o.vw, y * o.vh) && !ctx.isPointInStroke(path, x * o.vw, y * o.vh))
-        continue
-      d.rebuild = true
-      if (!partial) {
-        d.changes.set(o, null)
-        break
-      }
-      const cuts = d.changes.get(o) ?? []
-      cuts.push([x, y, size / o.w])
-      d.changes.set(o, cuts)
-    }
-  }
-  d.points.push(p)
-  if (d.rebuild && d.raf == null)
-    d.raf = requestAnimationFrame(() => {
-      d.raf = null
-      setGhost({ items: erasedItems(d) })
-    })
-}
-function erasedItems(d) {
-  if (!d.rebuild) return d.next
-  d.rebuild = false
-  const result = []
-  for (const o of d.start) {
-    const edits = d.changes.get(o)
-    if (edits !== null) result.push(edits ? { ...o, cuts: [...(o.cuts || []), ...edits] } : o)
-  }
-  return (d.next = result)
+  return (
+    shape && { ...shape, drawn: true, stroke: d.color, fill: 'none', strokeWidth: d.size, opacity: d.opacity }
+  )
 }
 export function useCanvas(E) {
   const {
@@ -221,7 +172,13 @@ export function useCanvas(E) {
       )
     } else {
       dot.removeAttribute('transform')
-      dot.setAttribute('r', Math.max(3 / (E.camera?.live.cam ?? E.cam).z, style.size / 2))
+      dot.setAttribute(
+        'r',
+        state.drag?.radius ??
+          (tool === 'eraser'
+            ? style.size / 2
+            : Math.max(3 / (E.camera?.live.cam ?? E.cam).z, style.size / 2)),
+      )
     }
     dot.setAttribute('visibility', 'visible')
   }
@@ -343,7 +300,7 @@ export function useCanvas(E) {
       panel !== 'prototype'
     ) {
       setPanel(null)
-      return
+      if (!['pen', 'colors', 'shapes', 'zoom'].includes(panel)) return
     }
     if (mode === 'Prototype' && t !== 'pan') {
       if (protoTarget) {
@@ -432,12 +389,9 @@ export function useCanvas(E) {
       drag.members = new Set(drag.moving)
       drag.fixed = items.filter((i) => !drag.members.has(i))
     } else if (t === 'eraser') {
-      drag.eligible = items.filter(
-        (o) => o.type === 'ink' && !o.locked && !o.hidden && !o.converted && !o.group,
-      )
-      drag.paths = new Map()
-      drag.changes = new Map()
-      erase(drag, p, style.size / 2, settings.partial, setGhost)
+      startErase(drag, items, (E.eraserSize ?? (tool === 'eraser' ? style.size : 30)) / 2, settings)
+      erase(drag, p, setGhost)
+      setHover(p)
     } else if (t !== 'lasso') {
       if (ids.length) select([])
       if (penTools.includes(t)) {
@@ -494,6 +448,7 @@ export function useCanvas(E) {
       return
     }
     if (d.id !== e.pointerId) return
+    d.lastMove = v
     const t = d.tool
     if (length(d.v, v) > 3) state.moved = d.moved = true
     if (t === 'pan') {
@@ -540,7 +495,7 @@ export function useCanvas(E) {
       return
     }
     if (t === 'eraser') {
-      eachSample(e, rect, world, (sample) => erase(d, sample, style.size / 2, settings.partial, setGhost))
+      eachSample(e, rect, world, (sample) => erase(d, sample, setGhost))
       setHover(d.points.at(-1))
       return
     }
@@ -593,6 +548,11 @@ export function useCanvas(E) {
   }
   function up(e) {
     const d = state.drag
+    if (d?.id === e.pointerId && !penTools.includes(d.tool)) {
+      const v = view(e, d.rect)
+      if (length(v, d.lastMove ?? d.v) > 0 && (d.moved || length(v, d.v) > 3 || d.tool === 'eraser')) move(e)
+      if (state.drag !== d) return
+    }
     releasePen(e.pointerId)
     if (e.pointerType === 'touch') {
       if (!validTouch(e)) return
@@ -630,6 +590,8 @@ export function useCanvas(E) {
       return
     }
     let t = d.tool
+    if (t === 'eraser' && !d.objects && !d.eligible.length)
+      E.notify?.('No drawing strokes here. Tap Eraser again to include objects.')
     if (t === 'lasso' || t === 'box') {
       let sel = items.filter(
         (o) =>
@@ -655,7 +617,7 @@ export function useCanvas(E) {
       strokeWidth: 2,
       fill: 'none',
     }
-    const o = { ...ink, id: uid() }
+    const o = { ...ink, drawn: true, id: uid() }
     commit({ items: [...items, o] })
     selectTool('select')
     select([o.id])

@@ -1,6 +1,7 @@
 import React, { memo } from 'react'
 import * as icons from './icons'
 import { regular, black, purple, inFrame } from './model'
+import { cutGeometry } from './eraser.js'
 import art from './trails.webp'
 export function lines(o) {
   if (o.noWrap) return [o.text]
@@ -135,6 +136,38 @@ function Content({ o, id }) {
     }
   }
 }
+function EraseMask({ o, id }) {
+  const paths = new Map()
+  // Batch same-width cuts into one SVG path, including legacy single dabs.
+  for (const cut of o.cuts) {
+    const [x, y, rx, ry, x2, y2] = cutGeometry(cut, o.w, o.h)
+    if (!(rx > 0 && ry > 0)) continue
+    const key = rx + ',' + ry
+    let batch = paths.get(key)
+    if (!batch) paths.set(key, (batch = { rx, ry, parts: [] }))
+    batch.parts.push(
+      'M' + x / rx + ' ' + y / ry + 'L' + (x2 / rx + (x === x2 && y === y2 ? 0.00001 : 0)) + ' ' + y2 / ry,
+    )
+  }
+  const pad = Math.max(32, (o.strokeWidth || 0) * 4)
+  const region = { x: -pad, y: -pad, width: o.w + 2 * pad, height: o.h + 2 * pad }
+  return (
+    <mask id={'cut' + id} maskUnits="userSpaceOnUse" {...region}>
+      <rect {...region} fill="white" />
+      {[...paths].map(([key, { rx, ry, parts }]) => (
+        <path
+          key={key}
+          d={parts.join('')}
+          transform={'scale(' + rx + ' ' + ry + ')'}
+          fill="none"
+          stroke="black"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      ))}
+    </mask>
+  )
+}
 export const Item = memo(function Item({ o, clip, scope = 'main' }) {
   const id = scope + o.id
   const round = o.radius > 0 && (o.type === 'image' || o.type === 'icon')
@@ -190,14 +223,7 @@ export const Item = memo(function Item({ o, clip, scope = 'main' }) {
             <rect width={o.w} height={o.h} rx={o.radius} />
           </clipPath>
         )}
-        {o.cuts && (
-          <mask id={'cut' + id}>
-            <rect width={o.w} height={o.h} fill="white" />
-            {o.cuts.map(([x, y, r], i) => (
-              <circle key={i} cx={x * o.w} cy={y * o.h} r={r * o.w} fill="black" />
-            ))}
-          </mask>
-        )}
+        {o.cuts && <EraseMask o={o} id={id} />}
         <g
           filter={o.shadow ? 'url(#sh' + id + ')' : undefined}
           mask={o.cuts ? 'url(#cut' + id + ')' : undefined}
