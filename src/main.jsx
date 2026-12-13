@@ -19,7 +19,7 @@ import {
   purple,
   black,
 } from './model'
-import { Scene, Scenery, Item, lines } from './art'
+import { Scene, Scenery, Item, lines, FontProvider } from './art'
 import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
 import { Panel } from './panels'
 import '@fontsource-variable/caveat'
@@ -834,12 +834,10 @@ if (import.meta.env.DEV && location.search === '?ui-test') {
 async function start() {
   const library = await loadLibrary()
   const example = library ? null : trails()
-  await Promise.all([
-    document.fonts.load('700 32px "Caveat Variable"'),
-    document.fonts.load('450 14px "Inter Variable"'),
-  ]).catch(() => {})
   createRoot(document.getElementById('root')).render(
-    <App initial={library?.projects ?? [example]} savedCloud={library?.cloud} example={example} />,
+    <FontProvider>
+      <App initial={library?.projects ?? [example]} savedCloud={library?.cloud} example={example} />
+    </FontProvider>,
   )
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Offline cache unavailable'))

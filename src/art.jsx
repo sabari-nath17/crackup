@@ -20,6 +20,31 @@ export function lines(o) {
       return [...out, line]
     })
 }
+const FontMetrics = React.createContext(false)
+export function FontProvider({ children }) {
+  const [ready, setReady] = React.useState(false)
+  React.useEffect(() => {
+    let active = true
+    Promise.allSettled([
+      document.fonts.load('700 32px "Caveat Variable"'),
+      document.fonts.load('450 14px "Inter Variable"'),
+    ]).then(() => {
+      if (active) setReady(true)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+  return <FontMetrics.Provider value={ready}>{children}</FontMetrics.Provider>
+}
+function WrappedText({ o, x, size }) {
+  React.useContext(FontMetrics)
+  return lines(o).map((line, i) => (
+    <tspan key={i} x={x} y={size * (0.93 + i * 1.18)}>
+      {line}
+    </tspan>
+  ))
+}
 function Content({ o, id }) {
   let { w, h, fill = 'none', stroke = 'none', strokeWidth = 1.6, radius = 0 } = o
   const paint = {
@@ -69,11 +94,7 @@ function Content({ o, id }) {
           textAnchor={o.align === 'center' ? 'middle' : o.align === 'right' ? 'end' : 'start'}
           fill={o.fill || black}
         >
-          {lines(o).map((line, i) => (
-            <tspan key={i} x={x} y={size * (0.93 + i * 1.18)}>
-              {line}
-            </tspan>
-          ))}
+          <WrappedText o={o} x={x} size={size} />
         </text>
       )
     }
