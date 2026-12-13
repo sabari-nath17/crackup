@@ -1,0 +1,58 @@
+# Rendering and input decisions
+
+## Recommended architecture for the web build
+
+Use an imperative 2D canvas for the mark in progress, an SVG scene for committed artwork and React for document commands and panels. This fits modest wireframes whose text must remain editable and whose shapes need pointer targets. The chosen design is tested here. I did not benchmark every renderer or establish an absolute optimum.
+
+```text
+Pen, touch or mouse
+  └─ Pointer capture and arbitration            src/input.js
+      ├─ Pen samples and device metadata       src/liveInk.js
+      │   ├─ requestAnimationFrame → Canvas2D  transient preview
+      │   └─ Lift → outline or detected shape  src/ink.js
+      ├─ Touch tracking → camera or commands
+      └─ Object manipulation → transient edit
+                       ↓
+         Commit once to ordered document       src/main.jsx
+            ├─ Undo history and redo branch
+            ├─ SVG frame, object, ink layers   src/art.jsx
+            ├─ Prototype graph and preview     src/ui.jsx
+            ├─ Batched IndexedDB snapshot      src/io.js
+            └─ PNG, ZIP, PDF or editable JSON
+```
+
+### The hot path
+
+1. Capture the pointer on the stable SVG root. Subtract its client bounds, then invert the camera translation and divide by zoom. Keep the camera fixed during a pen stroke. Touch starts are rejected while the pen owns the canvas and for 250 ms after lift. Pen down cancels an earlier touch gesture and clears its tracking. Cancellation or lost capture discards the preview. A contact that moved the canvas *before* detection can still cause drift. For that case enable **Ignore all touch on canvas** or lock the camera.
+2. Use coalesced samples if supplied, otherwise use the dispatched event. Pen pressure changes the major radius relative to half pressure. Tilt changes footprint and angle. Rotating asymmetric nibs can use twist. Missing channels degrade to a normal stroke. A generic pen event cannot identify an Apple Pencil model. [PointerEvent properties](https://developer.mozilla.org/en-US/docs/Web/API/PointerEvent)
+3. Request a desynchronized canvas context with ordinary 2D fallback. Cap backing resolution at 4,096 on the longest side. At most one scheduled paint is pending. Collapse a backlog to 64 samples per preview batch and include the previous tip. Composite translucent strokes at the canvas level so joins do not darken. Keep the trace for the final outline, which filters duplicates and very close samples.
+4. The 430 ms hold timer ignores small jitter and can show a recognized outline. At release a closed nonzero winding path, rectangle, ellipse, line or arrow becomes a single edit. The path uses a local coordinate system so later scaling does not retrace a stroke. The eraser can remove a stroke or add local cutouts. There is no per-sample network request, React document update or IndexedDB write in the normal pen movement path.
+5. The zoomed SVG and overlay share the same camera. Frame masks spatially assign content by center. The ordered object list drives painter's order. Free strokes render last, while converted or grouped strokes join the object layer. A group ID ties children together. Duplicating a frame remaps IDs and internal links. Preview maintains a history of frame destinations and groups hit regions by object or group.
+
+### Trade-offs and scale
+
+| Alternative | Benefit | Cost and decision |
+|---|---|---|
+| One SVG node per pointer sample | Immediate retained objects | Expensive reconciliation and excessive node count. Keep only finished strokes as paths. |
+| Single bitmap for all artwork | Cheap incremental drawing | Restyling and selecting text require a parallel object system. Keep editable semantics in the scene. |
+| Hybrid Canvas2D and SVG | Native text, pointer targeting and bounded preview work | Retained nodes still scale with document complexity. Chosen for this release. |
+| Tiled renderer with OffscreenCanvas or GPU | Can cull many off-screen objects and cache static tiles | Extra hit testing, fonts, texture memory and export complexity. Consider it after profiling large boards on actual iPads. |
+
+The hot path is bounded per preview batch. Final path generation still scales with sample count. Selection scans objects, the eraser examines nearby paths, and saving currently snapshots the library after an 85 ms quiet period with a page-hide flush attempt. The 100-entry undo history shares unchanged items. Saved projects and personal elements are local to a browser origin. Storage limits, sudden process termination and concurrent tabs can lose recent work. For large imported images, a separate blob store keyed by content digest and revision-aware per-document writes are the next changes to benchmark. For thousands of objects, test viewport culling and a spatial index first. Do not move the pointer event loop onto a network service.
+
+### Apple Pencil parity
+
+| Action | Implemented browser route | What still requires a device |
+|---|---|---|
+| Pen contact | Pointer type pen draws in Select by default. Disable in Canvas & input to manipulate items with the tip. | Which Pencil and browser combinations identify as pen |
+| Pressure, tilt, roll | Values passed to the geometric nib when reported | Physical ranges, actual roll and tilt delivery |
+| Hover | On-canvas footprint where a hovering pen event arrives | Hover availability and latency |
+| Palm rejection | Active pen priority, post-lift grace, finger drawing off by default, strict touch exclusion | Palm-first sequences, long rests and edge contact |
+| Scribble | Text tool opens a system-editable text area | Whether OS handwriting entry is enabled and offered |
+| Double tap or squeeze | Tap a tool twice for properties, choose eraser or lasso in the dock, or open the title menu for canvas commands | No native barrel double-tap, squeeze or Pencil haptic callback is claimed. See [Apple Pencil interactions](https://developer.apple.com/documentation/uikit/uipencilinteraction) and [Scribble](https://developer.apple.com/design/human-interface-guidelines/apple-pencil-and-scribble). |
+
+### Performance evidence and acceptance gates
+
+The repeatable stylus fixture dispatches 960 synthetic move events in 120 frame intervals over 85 rendered items with interleaved touch. It checks a single committed outline and an unchanged camera. An isolated desktop run measured p95 synchronous event dispatch at about 0.3 ms in Chrome and 1 ms in Playwright WebKit. Clock granularity, load and batching affect those numbers. They exclude the digitizer, OS delivery, frame wait, compositing and display. The 10,000-point burst test verifies a bounded preview and a complete final trace. No real Apple Pencil, touch hardware, mobile Safari or native app was instrumented.
+
+For a hardware release compare a 60 Hz and a 120 Hz iPad on a secure origin. Target under one display interval of application work per frame (16.7 or 8.3 ms), with no main-thread tasks above 50 ms during a five-minute sketch. Record pointer-to-next-paint percentiles separately from high-speed video measuring pen-to-pixel delay. Repeat on a blank file, the sample, 1,000 strokes and a 10,000-object board. Measure the final commit and export independently. Verify no accidental ink, zoom, selection or undo for palm-first, pen-first, pen-lift and resumed touch. Check landscape rotation, keyboard appearance, backgrounding, interrupted taps, PDF memory pressure, offline restart and restoration on a second device from an exported copy. These are release criteria, not measured outcomes.
