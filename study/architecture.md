@@ -17,7 +17,7 @@ Pen, touch or mouse
             ├─ Undo history and redo branch
             ├─ SVG frame, object, ink layers   src/art.jsx
             ├─ Prototype graph and preview     src/ui.jsx
-            ├─ Batched IndexedDB snapshot      src/io.js
+            ├─ Per-project IndexedDB writes      src/io.js
             ├─ Optional encrypted cloud copy   src/useCloud.js + src/cloud.js
             └─ PNG, ZIP, PDF or editable JSON
 ```
@@ -30,6 +30,13 @@ Pen, touch or mouse
 4. The 430 ms hold timer ignores small jitter and can show a recognized outline. At release a closed nonzero winding path, rectangle, ellipse, line or arrow becomes a single edit. The path uses a local coordinate system so later scaling does not retrace a stroke. The eraser can remove a stroke or add local cutouts. There is no per-sample network request, React document update or IndexedDB write in the normal pen movement path.
 5. The zoomed SVG and overlay share the same camera. Frame masks spatially assign content by center. The ordered object list drives painter's order. Free strokes render last, while converted or grouped strokes join the object layer. A group ID ties children together. Duplicating a frame remaps IDs and internal links. Preview maintains a history of frame destinations and groups hit regions by object or group.
 
+### Keeping interaction work small
+
+- [Camera](../src/camera.js) accumulates every wheel delta into a live camera. Ordinary scrolling pans. Pinch and Ctrl/⌘ + wheel zoom about the pointer. A single animation callback moves both the surface and its repeating grid. The editor commits the SVG matrix after 110 ms of wheel inactivity or when another interaction begins. This follows [web.dev’s input handling guidance](https://web.dev/articles/debounce-your-input-handlers).
+- [Artwork](../src/art.jsx) groups longer runs into blocks of 64 objects. Identity checks skip unchanged blocks using [React memo](https://react.dev/reference/react/memo). At 2,000 layers, layout and free ink use separate SVGs so committing a stroke can leave the underlying layout intact. Dragging a selection transforms whole runs where possible, then writes one history entry on release. The eraser caches candidate paths and batches changes per animation frame.
+- The library and Layers panel render a window of rows. Projects retains the card names and buttons for keyboard navigation but mounts previews near the viewport. The editor opens while fonts download and updates text metrics when they arrive.
+- IndexedDB keeps one record per project and a metadata record for order and cloud settings. After an 85 ms quiet period, it saves changed projects and removes deleted records in one transaction. The first save of an older single-record library migrates it. Page hide attempts to flush a pending edit. The emergency localStorage fallback and optional encrypted cloud upload still serialize a full snapshot.
+
 ### Trade-offs and scale
 
 | Alternative | Benefit | Cost and decision |
@@ -39,7 +46,7 @@ Pen, touch or mouse
 | Hybrid Canvas2D and SVG | Native text, pointer targeting and bounded preview work | Retained nodes still scale with document complexity. Chosen for this release. |
 | Tiled renderer with OffscreenCanvas or GPU | Can cull many off-screen objects and cache static tiles | Extra hit testing, fonts, texture memory and export complexity. Consider it after profiling large boards on actual iPads. |
 
-The hot path is bounded per preview batch. Final path generation still scales with sample count. Selection scans objects, the eraser examines nearby paths, and saving currently snapshots the library after an 85 ms quiet period with a page-hide flush attempt. The 100-entry undo history shares unchanged items. Saved projects default to browser storage. Cloud sync is opt-in. Personal elements remain local. Storage limits, sudden process termination and concurrent tabs can lose recent work. For large imported images, a separate blob store keyed by content digest and revision-aware per-document writes are the next changes to benchmark. For thousands of objects, test viewport culling and a spatial index first. Do not move the pointer event loop onto a network service.
+The hot path is bounded per preview batch. Final path generation still scales with sample count. Selection scans objects, the eraser examines nearby paths, and a large active project still has to be cloned for storage. The 100-entry undo history shares unchanged items. Saved projects default to browser storage. Cloud sync is opt-in. Personal elements remain local. Storage limits, sudden process termination and concurrent tabs can lose recent work. For large imported images, a separate blob store keyed by content digest would reduce repeated serialization. For thousands of objects, test viewport culling and a spatial index first. Do not move the pointer event loop onto a network service.
 
 ### Apple Pencil parity
 
@@ -54,7 +61,7 @@ The hot path is bounded per preview batch. Final path generation still scales wi
 
 ### Performance evidence and acceptance gates
 
-The repeatable stylus fixture dispatches 960 synthetic move events in 120 frame intervals over 85 rendered items with interleaved touch. It checks a single committed outline and an unchanged camera. An isolated desktop run measured p95 synchronous event dispatch at about 0.3 ms in Chrome and 1 ms in Playwright WebKit. Clock granularity, load and batching affect those numbers. They exclude the digitizer, OS delivery, frame wait, compositing and display. The 10,000-point burst test verifies a bounded preview and a complete final trace. No real Apple Pencil, touch hardware, mobile Safari or native app was instrumented.
+The [20,000-layer exercise](verification.md#large-project-stress-test) measures frame intervals for a layout with 120 screens and 800 added strokes. The repeatable stylus fixture dispatches 960 synthetic move events in 120 frame intervals over 85 rendered items with interleaved touch. It checks a single committed outline and an unchanged camera. An isolated desktop run measured p95 synchronous event dispatch at about 0.3 ms in Chrome and 1 ms in Playwright WebKit. Clock granularity, load and batching affect those numbers. They exclude the digitizer, OS delivery, frame wait, compositing and display. The 10,000-point burst test verifies a bounded preview and a complete final trace. No real Apple Pencil, touch hardware, mobile Safari or native app was instrumented.
 
 For a hardware release compare a 60 Hz and a 120 Hz iPad on a secure origin. Target under one display interval of application work per frame (16.7 or 8.3 ms), with no main-thread tasks above 50 ms during a five-minute sketch. Record pointer-to-next-paint percentiles separately from high-speed video measuring pen-to-pixel delay. Repeat on a blank file, the sample, 1,000 strokes and a 10,000-object board. Measure the final commit and export independently. Verify no accidental ink, zoom, selection or undo for palm-first, pen-first, pen-lift and resumed touch. Check landscape rotation, keyboard appearance, backgrounding, interrupted taps, PDF memory pressure, offline restart and restoration on a second device from an exported copy. These are release criteria, not measured outcomes.
 

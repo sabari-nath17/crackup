@@ -9,9 +9,9 @@ Crackup is a browser-based wireframing and prototyping studio. It opens an edita
 1. Press **Preview** and tap the first trail card. Use the back arrow or heart to navigate. Tap empty space to reveal hotspots. Return to **Design** to edit the artwork.
 2. Open **Projects** with the top-left arrow. Choose **New sketch** for a blank canvas or **New example sketch** for a fresh demo.
 3. Use **+** to insert frames, editable elements and symbols. Double-click to drill into a group or use **Style → Ungroup**. In **Prototype**, connect objects or draw a hotspot, choose a destination and test it in Preview.
-4. Select the pen, then tap it again to choose the ink profile, width and recognition behavior. On a phone, scroll the tool strip sideways and use the numbered frame navigator. The project title opens **Canvas & input**.
+4. Select the pen, then tap it again to choose the ink profile, width and recognition behavior. On a phone, scroll the tool strip sideways and use the numbered frame navigator. Scroll to pan, or pinch or hold Ctrl/⌘ while scrolling to zoom. The project title opens **Canvas & input**.
 5. For a resting palm, turn on **Ignore all touch on canvas** before drawing. This also disables touch pan and pinch, so use the zoom controls. With it off, pen input suppresses competing touches during a stroke and for 250 ms after lift. Try **Draw with Pencil in Select** to switch automatically between pen input and mouse selection.
-6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently.
+6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently. Keep each editable backup within the import limits of 20,000 layers and 100 MiB. Split larger projects before relying on a file backup.
 
 ## Use two devices
 
@@ -42,7 +42,11 @@ npx playwright install webkit
 npm run test:browser
 # With a production preview running on port 4173
 npm run test:offline
+npm run test:stress
+ENGINE=webkit npm run test:stress
 ```
+
+For a manual stress test, [download Solar network](study/examples/solar-network.crackup) and use **Projects → Import sketch**. Its 120 linked screens contain 19,200 editable layers. Each automated stress run starts with an isolated browser profile, generates this layout, adds 800 strokes, checks navigation and history, and verifies the project after autosave, reload, download and reimport. Set `STRESS_URL` to change the target origin. The test uses local storage on that origin and leaves cloud sync off. See the [performance results](study/verification.md#large-project-stress-test).
 
 Browser tests use installed Google Chrome and Playwright WebKit. The default cloud test runs the real function handler against a temporary in-memory store. For an end-to-end test against a deployed site, set `CLOUD_TEST_URL` to its HTTPS origin and run `npx playwright test tests/cloud.spec.js`. It creates a random test library and removes its contents on success.
 
