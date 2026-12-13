@@ -13,6 +13,10 @@ Crackup is a browser-based wireframing and prototyping studio. It opens an edita
 5. For a resting palm, turn on **Ignore all touch on canvas** before drawing. This also disables touch pan and pinch, so use the zoom controls. With it off, pen input suppresses competing touches during a stroke and for 250 ms after lift. Try **Draw with Pencil in Select** to switch automatically between pen input and mouse selection.
 6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently. Keep each editable backup within the import limits of 20,000 layers and 100 MiB. Split larger projects before relying on a file backup.
 
+## Draw on a phone or tablet
+
+Choose Pen, Pencil or Marker, then drag one finger. Two fingers move the canvas or pinch to zoom. Select Pan to navigate with one finger. If an older device preference blocks touch, tap **Enable touch** or **Enable finger drawing** on the canvas. Tap the active pen again to change this setting. Touch preferences follow the device when you open a synced project.
+
 ## Erase and edit
 
 Select **Eraser** and drag a Pencil, mouse or finger across a mark. The default removes the entire stroke or drawn shape, including recognized shapes. Tap the size label or tap the tool again to change the width. Turn on **Partial eraser** to cut through only part of a stroke. Two fingers move the canvas unless strict touch exclusion is enabled.

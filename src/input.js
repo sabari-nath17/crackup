@@ -85,6 +85,14 @@ function recognized(d, points = d.points) {
     shape && { ...shape, drawn: true, stroke: d.color, fill: 'none', strokeWidth: d.size, opacity: d.opacity }
   )
 }
+// WebKit can expose a coarse touch pointer while reporting zero maxTouchPoints.
+export function touchViewport() {
+  return (
+    navigator.maxTouchPoints > 0 ||
+    window.matchMedia('(any-pointer: coarse)').matches ||
+    'ontouchstart' in window
+  )
+}
 export function useCanvas(E) {
   const {
     setCam,
@@ -143,11 +151,15 @@ export function useCanvas(E) {
       abort()
     }
     window.addEventListener('blur', blur)
-    window.addEventListener('resize', abort)
+    const width = canvas.current?.clientWidth
+    function resize() {
+      if (!touchViewport() || canvas.current?.clientWidth !== width) abort()
+    }
+    window.addEventListener('resize', resize)
     window.addEventListener('keydown', key, true)
     return () => {
       window.removeEventListener('blur', blur)
-      window.removeEventListener('resize', abort)
+      window.removeEventListener('resize', resize)
       window.removeEventListener('keydown', key, true)
     }
   })
@@ -279,7 +291,7 @@ export function useCanvas(E) {
       p = inkPoint(e, rect, world)
     if (touch) {
       state.touchBounds = rect
-      state.touch.set(e.pointerId, { ...v, origin: v })
+      state.touch.set(e.pointerId, { ...v, origin: v, wide: broadContact(e) })
       if (state.touch.size === 1) {
         state.started = Date.now()
         state.max = 1
@@ -418,12 +430,26 @@ export function useCanvas(E) {
       }
     }
   }
+  function palm(e) {
+    if (!broadContact(e)) return false
+    // Some touch screens report a stable, wide circular fingertip. Preserve the
+    // stricter guard for a growing contact, recent stylus use and wide palms.
+    const { width = 1, height = 1 } = e.nativeEvent ?? e
+    const endGuard = state.rejectTouchUntil
+    const existing = state.touch.get(e.pointerId)
+    return (
+      !settings.finger ||
+      Math.max(width, height) >= 48 ||
+      (endGuard && Date.now() < endGuard + 700) ||
+      (existing && !existing.wide)
+    )
+  }
   function rejectTouch(e) {
-    return settings.penOnly || (guard && (broadContact(e) || Date.now() < state.rejectTouchUntil))
+    return settings.penOnly || (guard && (palm(e) || Date.now() < state.rejectTouchUntil))
   }
   function validTouch(e) {
     if (!state.touch.has(e.pointerId)) return false
-    if (!settings.penOnly && !(guard && broadContact(e))) return true
+    if (!settings.penOnly && !(guard && palm(e))) return true
     if (state.touch.size === 1) rejectPalm()
     else interrupted(e)
     return false

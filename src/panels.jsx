@@ -912,14 +912,19 @@ function Settings({ E: e }) {
         change={(palmGuard) => e.prefs({ palmGuard })}
       />
       {check('penOnly', 'Ignore all touch on canvas')}
-      {check('finger', 'Finger drawing')}
+      <Toggle
+        label="Finger drawing"
+        value={s.finger && !s.penOnly}
+        change={(finger) => e.prefs(finger ? { finger, penOnly: false } : { finger })}
+      />
       <p>
         Palm rejection filters broad touches and contact near pen use. If the canvas still moves under your
         hand, turn on Ignore all touch and navigate with the zoom controls.
       </p>
       <p>
-        With finger drawing off, use one finger to pan while drawing. Pinch to zoom. Tap with two fingers to
-        undo or three to redo.
+        Select an ink tool to draw with one finger. Use Pan or two fingers to move the canvas. Pinch to zoom.
+        Tap with two fingers to undo or three to redo. Turn off Finger drawing to pan with one finger while
+        the Pencil draws.
       </p>
       <Row icon={Plus} onClick={() => e.act('addColumn')}>
         Add frame column
@@ -1071,6 +1076,13 @@ export function Panel({ E: e }) {
                 onChange={(ev) => e.changeStyle({ size: +ev.target.value })}
               />
             </label>
+            {penTools.includes(e.tool) && (
+              <Toggle
+                label="Finger drawing"
+                value={e.settings.finger && !e.settings.penOnly}
+                change={(finger) => e.prefs(finger ? { finger, penOnly: false } : { finger })}
+              />
+            )}
             {e.tool === 'eraser' ? (
               <>
                 <Toggle

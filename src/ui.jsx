@@ -232,7 +232,17 @@ export function Overlays({ E: e }) {
           onClick={() => e.setLocked(!e.locked)}
         />
       </div>
-      {!e.panel && e.tool === 'eraser' && (
+      {!e.panel && !hint && (!e.selected.length || e.mode !== 'Design') && e.settings.penOnly && (
+        <button className="hint float" onClick={() => e.prefs({ penOnly: false, finger: true })}>
+          Enable touch
+        </button>
+      )}
+      {!e.panel && !e.settings.penOnly && !e.settings.finger && penTools.includes(e.tool) && (
+        <button className="hint float" onClick={() => e.prefs({ finger: true })}>
+          Enable finger drawing
+        </button>
+      )}
+      {!e.panel && !e.settings.penOnly && e.tool === 'eraser' && (
         <button className="hint float" onClick={() => e.setPanel('pen')}>
           {e.settings.partial ? 'Partial eraser' : 'Stroke eraser'} · {e.style.size}{' '}
           <SlidersHorizontal size={16} />

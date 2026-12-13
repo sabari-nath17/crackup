@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { createRoot } from 'react-dom/client'
-import { useCanvas } from './input'
+import { useCanvas, touchViewport } from './input'
 import { useCloud } from './useCloud'
 import { checkpoint, loadLibrary, saveProjects, downloadProject, exportArt } from './io'
 import { trails } from './seed'
@@ -38,7 +38,7 @@ const defaults = {
   autoPen: true,
   palmGuard: true,
   detect: 'hold',
-  finger: false,
+  finger: true,
   mask: false,
   margin: 16,
   gutter: 12,
@@ -174,7 +174,17 @@ function Editor({ project, save, notify, back }) {
     [preview, play] = useState(false),
     [busy, setBusy] = useState(false)
   const [custom, setCustom] = useState(() => read('my-elements') || [])
-  const [settings, configure] = useState(() => ({ ...defaults, ...read('tools'), ...project.settings }))
+  const [settings, configure] = useState(() => {
+    // A project synced from a Pencil-only iPad must still work on a phone.
+    const tools = read('tools') || {}
+    return {
+      ...defaults,
+      ...tools,
+      ...project.settings,
+      finger: tools.finger ?? defaults.finger,
+      penOnly: tools.penOnly ?? false,
+    }
+  })
   const style = styles[tool] || initialStyle(tool),
     items = project.items,
     selectedIds = useMemo(() => new Set(ids), [ids]),
@@ -209,7 +219,12 @@ function Editor({ project, save, notify, back }) {
     fit(items, true)
   }, [])
   useEffect(() => {
+    let width = canvas.current.clientWidth
     const onresize = () => {
+      const next = canvas.current.clientWidth
+      // Safari's controls and software keyboard change height while editing.
+      if (touchViewport() && next === width) return
+      width = next
       if (!locked && !editor) fit(items, true)
     }
     window.addEventListener('resize', onresize)
@@ -307,7 +322,7 @@ function Editor({ project, save, notify, back }) {
       }
       const [f] = instantiate(el, x, y)
       add([f], !frames.length ? { start: f.id } : {})
-      fit([...items, f])
+      fit(canvas.current.clientWidth < 600 ? [f] : [...items, f])
       return
     }
     const list = instantiate(el, mid.x - el.w / 2, mid.y - el.h / 2)

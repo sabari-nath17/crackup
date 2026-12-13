@@ -91,7 +91,11 @@ test('viewport lock, zoom, frames and image file', async ({ page: p }) => {
 test('iPad-sized finger strokes, pinch zoom, undo gesture and locked pan', async ({ browser }) => {
   const p = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true })
   await p.goto('/')
+  // Opt out explicitly to test Pencil-first navigation, then switch back below.
   await btn(p, 'Pen').tap()
+  await btn(p, 'Pen').tap()
+  await p.getByRole('switch', { name: 'Finger drawing' }).tap()
+  await btn(p, 'Close panel').tap()
   const emit = (points) =>
     p.evaluate((pts) => {
       const el = document.querySelector('.board')
