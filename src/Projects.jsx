@@ -1,4 +1,4 @@
-import React, { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, startTransition, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpFromLine,
   ChevronRight,
@@ -31,7 +31,8 @@ import { trails } from './seed'
 import { downloadProject, readProject } from './io'
 import './projects.css'
 
-const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })
+const nameOrder = new Intl.Collator(undefined, { numeric: true })
+const byName = (a, b) => nameOrder.compare(a.name, b.name)
 const locationOf = (p) => p.folderId ?? null
 const activity = (p) => Math.max(p.updated, p.openedAt || 0)
 const sections = [
@@ -75,15 +76,60 @@ function indexLibrary(projects) {
   return { active, folders, byId, pathOf, pathName, counts }
 }
 
-const Preview = memo(function Preview({ items, id, isFolder }) {
-  if (isFolder) return <Folder className="pr-folder-icon" strokeWidth={1.2} />
-  if (!items.length) return <FilePenLine className="pr-blank" strokeWidth={1.3} />
+// Keep all project names and actions focusable, but mount full SVG scenes only
+// for nearby cards. A single observer handles scrolling, filtering and reflow.
+function createPreviewWatcher() {
+  const listeners = new Map()
+  let observer
+  return (node, setVisible) => {
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    observer ??= new IntersectionObserver(
+      (entries) => {
+        startTransition(() => {
+          for (const entry of entries) listeners.get(entry.target)?.(entry.isIntersecting)
+        })
+      },
+      { root: node.closest('.pr-scroll'), rootMargin: '150px 0px' },
+    )
+    listeners.set(node, setVisible)
+    observer.observe(node)
+    return () => {
+      listeners.delete(node)
+      observer.unobserve(node)
+    }
+  }
+}
+
+function Artwork({ items, id }) {
   const { x, y, w, h } = box(items)
   const pad = Math.max(6, Math.max(w, h) * 0.06)
   return (
     <svg aria-hidden="true" viewBox={[x - pad, y - pad, w + pad * 2, h + pad * 2].join(' ')}>
       <Scene items={items} scope={id} />
     </svg>
+  )
+}
+
+const Preview = memo(function Preview({ items, id, isFolder, watch }) {
+  const ref = useRef(null)
+  const [visible, setVisible] = useState(false)
+  const hasArtwork = !isFolder && items.length > 0
+  useLayoutEffect(() => {
+    if (hasArtwork) return watch(ref.current, setVisible)
+  }, [hasArtwork, watch])
+  return (
+    <span className="pr-preview" ref={ref}>
+      {isFolder ? (
+        <Folder className="pr-folder-icon" strokeWidth={1.2} />
+      ) : !items.length ? (
+        <FilePenLine className="pr-blank" strokeWidth={1.3} />
+      ) : visible ? (
+        <Artwork items={items} id={id} />
+      ) : null}
+    </span>
   )
 })
 
@@ -149,12 +195,14 @@ function NameForm({ initial, save, close, creating }) {
   )
 }
 
+const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 function modified(time) {
+  if (!Number.isFinite(time) || Math.abs(time) > 8.64e15) return 'Unknown date'
   const age = Date.now() - time
   if (age >= 0 && age < 60000) return 'Just now'
   if (age >= 0 && age < 3600000) return Math.floor(age / 60000) + ' min ago'
   if (age >= 0 && age < 86400000) return Math.floor(age / 3600000) + ' hr ago'
-  return new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+  return dateFormat.format(time)
 }
 
 function SyncButton({ cloud }) {
@@ -311,6 +359,7 @@ export default function Projects({ projects, setProjects, open, notify, cloud })
   const [dialog, setDialog] = useState(null)
   const input = useRef(null)
   const scroll = useRef(null)
+  const watch = useMemo(createPreviewWatcher, [])
   const { active, folders, byId, pathOf, pathName, counts } = useMemo(
     () => indexLibrary(projects),
     [projects],
@@ -587,7 +636,7 @@ export default function Projects({ projects, setProjects, open, notify, cloud })
               <input
                 type="search"
                 aria-label="Search"
-                placeholder={trash ? 'Search Trash' : 'Search sketches and folders'}
+                placeholder={trash ? 'Search Trash' : 'Search projects'}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value)
@@ -650,9 +699,7 @@ export default function Projects({ projects, setProjects, open, notify, cloud })
                           : open({ ...p, openedAt: Date.now() })
                     }
                   >
-                    <span className="pr-preview">
-                      <Preview id={p.id} isFolder={p.isFolder} items={p.items} />
-                    </span>
+                    <Preview id={p.id} isFolder={p.isFolder} items={p.items} watch={watch} />
                     <span className="pr-info">
                       <strong>{p.name}</strong>
                       <small>{subtitle(p)}</small>

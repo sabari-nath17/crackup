@@ -334,6 +334,8 @@
   display: grid;
   place-items: center;
   overflow: hidden;
+  width: 100%;
+  contain: strict;
   aspect-ratio: 1.52;
   background:
     radial-gradient(#dbd6f6 0.75px, transparent 1px) center / 12px 12px,
