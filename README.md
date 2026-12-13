@@ -13,6 +13,24 @@ Crackup is a browser-based wireframing and prototyping studio. It opens an edita
 5. For a resting palm, turn on **Ignore all touch on canvas** before drawing. This also disables touch pan and pinch, so use the zoom controls. With it off, pen input suppresses competing touches during a stroke and for 250 ms after lift. Try **Draw with Pencil in Select** to switch automatically between pen input and mouse selection.
 6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently. Keep each editable backup within the import limits of 20,000 layers and 100 MiB. Split larger projects before relying on a file backup.
 
+## Erase and edit
+
+Select **Eraser** and drag a Pencil, mouse or finger across a mark. The default removes the entire stroke or drawn shape, including recognized shapes. Tap the size label or tap the tool again to change the width. Turn on **Partial eraser** to cut through only part of a stroke. Two fingers move the canvas unless strict touch exclusion is enabled.
+
+**Include objects** also affects unlocked template parts, converted ink, text, icons and images under the eraser. A sweep can affect several overlapping layers. Text, icons and images use rectangular bounds. Frames, locked layers and prototype hotspots are protected. One Undo restores the whole gesture.
+
+After **Lasso**, drag the selection with a Pencil to move it. With automatic Pencil drawing enabled, drawing outside the selection starts a new stroke. In **Prototype**, choose **Draw hotspot** and drag inside a frame, then select a destination. Hotspots stay invisible in the artwork.
+
+## Find and insert components
+
+Press **/** or **⌘/Ctrl + K** to open Elements with the search field focused. Try `wallet whop`, `meta slider`, `vercel prompt` or `shadcn pricing`. Press Enter to place the first match. On a touch screen, use **+ → Elements**, choose one of the four kit filters and tap a card. Select **Style → Ungroup** to edit the parts. Style includes a reference link on kit designs.
+
+The [48 kit designs](study/kits.md) bring the total to 375 editable elements. They are wireframes. Prototype links supply interactivity. The [97 frame presets](study/dimensions.md) show logical points or pixels. Search Frames by model generation or dimensions such as `951x669`. Rotate before inserting.
+
+## Check a Pencil
+
+Open the sketch title, then **Canvas & input → Test Pencil input**. Try a light stroke, a hard stroke and the side of the nib. The scratchpad shows the last reading and never adds marks to the sketch. Sensor support varies by device and browser. A zero roll reading can mean the browser omitted it. Keep **Palm rejection** enabled to filter large contacts, pen proximity and recent lift. Use **Ignore all touch on canvas** for a stricter mode.
+
 ## Use two devices
 
 The app saves locally by default. The public URL opens a separate workspace for each browser. To sync drawings, folders and trash, open **Projects → Cloud sync → Create cloud library**. Store the 43-character key privately. On the second device open the same site, paste the key into **Cloud sync**, and select **Connect and merge**. Local projects join the library. The untouched initial sample is skipped on a fresh browser.
@@ -44,6 +62,12 @@ npm run test:browser
 npm run test:offline
 npm run test:stress
 ENGINE=webkit npm run test:stress
+node tests/eraser-stress.mjs
+npm run test:zoom
+npm run test:soak
+ENGINE=chromium npm run test:zoom
+ENGINE=chromium npm run test:soak
+CLOUD_STRESS=1 npx playwright test tests/cloud.spec.js
 ```
 
 For a manual stress test, [download Solar network](study/examples/solar-network.crackup) and use **Projects → Import sketch**. Its 120 linked screens contain 19,200 editable layers. Each automated stress run starts with an isolated browser profile, generates this layout, adds 800 strokes, checks navigation and history, and verifies the project after autosave, reload, download and reimport. Set `STRESS_URL` to change the target origin. The test uses local storage on that origin and leaves cloud sync off. See the [performance results](study/verification.md#large-project-stress-test).

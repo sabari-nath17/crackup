@@ -921,7 +921,7 @@ pre {
     bottom: 7px;
   }
   .dock {
-    max-width: 58vw;
+    max-width: min(58vw, max(130px, calc(100vw - 280px)));
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -938,10 +938,10 @@ pre {
 @media (max-width: 600px) {
   .frameJump {
     display: flex;
-    max-width: 28vw;
+    max-width: min(32vw, calc(100vw - 228px));
     overflow: auto;
     scrollbar-width: none;
-    left: 51%;
+    left: calc(50% + 18px);
     transform: translateX(-50%);
     bottom: calc(var(--bottom) + var(--unit) * 1.45 + 10px);
   }

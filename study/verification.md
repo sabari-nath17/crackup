@@ -6,9 +6,9 @@ Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The 
 
 | Check | Observed result |
 |---|---|
-| Production build and unit suite | `npm run build` and `npm test` exited 0. All 37 tests passed, covering geometry, shape detection, stroke rendering, library validation, imports, storage and the backend. |
-| Desktop and simulated touch | `npm run test:browser` exited 0. All 44 cases passed, 22 in each engine. The WebKit fixture initially seeded the database while the editor was saving its starter document. It now prepares the data before opening the editor. |
-| Template coverage | Every one of the 93 viewport and 327 element cards was inserted and undone through the picker. A second exercise loaded 93 original and 93 rotated frames plus 327 components. Each engine rendered 2,982 layers across 513 cases, with resizing, JSON round trips and IndexedDB restore. |
+| Production build and unit suite | `npm run build` and `npm test` exited 0. All 58 tests passed, covering geometry, shape detection, stroke rendering, library validation, imports, storage and the backend. |
+| Desktop and simulated touch | The full Playwright suite passed 106 cases, 53 in each engine. A separate phone layout check covers portrait and short landscape screens. The WebKit fixture initially seeded the database while the editor was saving its starter document. It now prepares the data before opening the editor. |
+| Template coverage | Every one of the 97 viewport and 375 element cards was inserted and undone through the picker. A second exercise loaded 97 original and 97 rotated frames plus 375 components. Each engine rendered 3,656 layers across 569 cases, with resizing, JSON round trips and IndexedDB restore. SVG frame dimensions matched the document and no text exceeded its tested width or line budget. |
 | Icons | Both engines checked all 14,512 style variants for nonempty SVG bounds. This counts variants, and cannot establish the semantic accuracy of every icon. |
 | Input | All 12 profiles drew visible marks. The 960-move synthetic pen test included competing touch and committed one stroke with no camera drift. The burst test checks 10,000 samples. Neither measures physical input latency. |
 | Projects and handoff | Create, import, rename, restore, delete, reload, frame navigation, grouping, prototype links, PDF, PNG archive and editable project download were exercised. The 37 SwiftUI examples were syntax parsed without an iOS SDK. |
@@ -16,11 +16,43 @@ Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The 
 | Production storage | Separate browser contexts created a library, connected by key, made divergent edits with one offline, preserved both copies, reloaded and removed the remote data while retaining local copies. Chrome and WebKit passed. The first WebKit navigation immediately after launch received a Netlify 404. A new session passed after the production URL propagated. |
 | Layout | Checked toolbar hit targets at 320 × 660, 390 × 844, 844 × 390, 820 × 1180, 1024 × 768, 1280 × 800 and 1536 × 1024. The public host adds a lower-right badge. The app reserves space for it. |
 
+## Tool workflow audit
+
+The test files exercise user-visible results in both engines.
+
+| Area | Regression checks |
+|---|---|
+| [Drawing and typography](../tests/toolflows.spec.js) | All twelve profiles, color, width, opacity, hold and automatic shape recognition. Text edits, formatting, image import, undo, keyboard panning and prototype transitions. |
+| [Erasing](../tests/eraser.spec.js) | Fast sweeps including a pen release without a move, touch, simulated hardware eraser button, resize, rotation, grouped ink, separate object mode, locks, cancellation, legacy rules with zero height and recognized shapes. PNG pixel samples check both ends and the gap before and after reimport. |
+| [Selection](../tests/manipulation.spec.js) | Lasso, group resize, layer order, multi-selection, alignment as units, both snapping modes, canvas lock, ruler, arrows and undo. |
+| [Touch workflows](../tests/repairs.spec.js) | Tap away from an editable label, edit again, undo and immediately reload. Erase with a finger and pen. Move a lasso selection twice with a pen. Try deleting a locked frame. Draw, link, preview and delete a hotspot. |
+
+The [eraser stress script](../tests/eraser-stress.mjs) drew 24 strokes with each of twelve brushes in a fresh sketch. Twelve transverse cuts crossed all 288 strokes. Both browsers preserved all 3,456 intersections. A single full-stroke sweep removed the remainder. Undo restored the exact layer data, Redo removed it again and reimporting the downloaded file restored every cut. Reproduce with `node tests/eraser-stress.mjs` against the built preview.
+
+A final 20,000-layer run with Low Power Mode off recorded **17 ms at the 95th percentile** for pan, zoom, dragging and 800 short strokes in each engine. In WebKit the longest intervals were 18, 18, 30 and 24 ms respectively. In Chrome they were 17, 17, 33 and 17 ms. One drag interval in each engine exceeded 1.5 times its idle median. Both returned to the same camera position, erased 800 strokes with one sweep, restored them and completed the round trip. These desktop frame intervals include scheduling and exclude physical digitizer and display delay.
+
+## WebKit and Pencil follow-up
+
+On the 19,200-object Solar network document, WebKit showed a repeatable stall on the second frame of gestures. Hiding the grid still left 55 ms and 51 ms peaks for wheel and pinch. Keeping the SVG planes composited between gestures reduced those peaks to 18 ms in the same comparison. In a separate six-pass run with the change, the 95th percentile was 17–18 ms throughout. Two of 1,080 intervals exceeded 25 ms. The worst was 45 ms.
+
+The [zoom script](../tests/zoom.mjs) simulates a touch-capable 1194 × 834 viewport at 2× density. For each of wheel, pinch and wide pinch it samples 180 intervals and checks that zoom changed, both planes settled, and the return drift was under 0.01. The [drawing script](../tests/soak.mjs) drives 12 profiles over 576 active drawing intervals, 9,216 pen moves and 576 concurrent palm moves. It rotates the viewport halfway through, checks for stray marks and camera movement, then reloads and checks all 12 paths in the downloaded project. Additional tests cover hover, a palm arriving first, a growing contact, late pressure, orientation angles, coalesced events, cancelled input, pinch rebasing, capture loss, undo during a stroke and scratchpad isolation.
+
+These tests ran in separate fresh browser profiles. A later series ran with the Mac in Low Power Mode. Each script now measures an empty tab first and counts frame intervals longer than 1.5 times that median. An idle page itself ran at approximately 33 ms in WebKit under this setting. The operating system power settings were left unchanged.
+
+During an earlier run under Low Power Mode, the 20,000-layer test recorded the following 95th percentiles. The unit is milliseconds. All 800 strokes were erased and restored together. Each engine reopened, downloaded and reimported the project with an exact match of all layer data.
+
+| Browser | Idle median | Pan | Zoom | Drag | 800 short strokes |
+|---|---:|---:|---:|---:|---:|
+| WebKit | 33 | 35 | 34 | 34 | 34 |
+| Chrome | 16.7 | 33 | 33 | 50 | 33 |
+
+Chrome’s 20,000-layer drag and rapid stroke commits slowed under load. Of the 800 drawing intervals, 346 took longer than 25 ms. WebKit kept all intervals under 1.5 times its idle median. These runs used separate browser engines on the same Mac. They cannot predict a particular iPad’s refresh rate.
+
 ## Large project stress test
 
 [Download Solar network](examples/solar-network.crackup) or run [the script](../tests/stress.mjs) with `npm run test:stress`. Each of 120 connected station views has five bar charts and a link to the next station. The 1.77 MB input has 19,200 editable objects. A new profile imports the file through Projects, pans, zooms, drags a frame, exercises undo and redo and follows the first link. The script sends four events per animation frame during each 60-frame motion pass. It then adds one complete stroke per frame for 800 frames, with 44,000 synthetic pen moves and 800 competing touch contacts.
 
-The table shows rounded 95th percentile frame intervals in milliseconds at 1366 × 900 in headless desktop browsers. Times include frame scheduling. The pointer stream is synthetic and bypasses browser capture during the timed loop. These measurements cannot establish physical Pencil delay, mobile Safari behavior or sustained 120 Hz performance.
+The table below preserves earlier results **before** the WebKit follow-up. It shows rounded 95th percentile frame intervals in milliseconds at 1366 × 900 in headless desktop browsers. Times include frame scheduling. The pointer stream is synthetic and bypasses browser capture during the timed loop. These measurements cannot establish physical Pencil delay, mobile Safari behavior or sustained 120 Hz performance.
 
 | Build and engine | Pan | Zoom | Drag | Pen |
 |---|---:|---:|---:|---:|
@@ -31,11 +63,11 @@ The table shows rounded 95th percentile frame intervals in milliseconds at 1366 
 | Hosted release, Chrome | 17 | 17 | 17 | 17 |
 | Hosted release, WebKit | 18 | 29 | 18 | 17 |
 
-The earlier run stopped after the camera and drag checks because two prototype hotspots overlapped at the click point. The script now targets the topmost link. The same input initially mounted 117,431 DOM elements and the local release mounted 43,754. Both final local runs had zero accumulated camera drift. Chrome's longest drag interval reached 33 ms and WebKit's longest zoom interval reached 51 ms. Local import through two animation callbacks took 342 ms in Chrome and 484 ms in WebKit with the app already open.
+The first pre-fix run stopped after the camera and drag checks because two prototype hotspots overlapped at the click point. The script now targets the topmost link. The same input initially mounted 117,431 DOM elements and the local release mounted 43,754. Both final local runs had zero accumulated camera drift. Chrome's longest drag interval reached 33 ms and WebKit's longest zoom interval reached 51 ms. Local import through two animation callbacks took 342 ms in Chrome and 484 ms in WebKit with the app already open.
 
 On [the production site](https://crackup-studio.netlify.app/), both engines erased all 800 strokes with a single mouse drag using browser pointer capture and restored them with one undo. The test reloaded the autosave, downloaded the file, verified the original 19,200 layers against the input and reached the last row in Layers with 17 rows mounted. After reimport it compared all 20,000 layers against the download by deep equality. No page errors or camera drift were detected. The browser profiles used local storage. The smaller encrypted cloud test ran separately.
 
-Hosted Chrome imported in 381 ms and WebKit in 448 ms. Three of the 800 Chrome pen intervals exceeded 25 ms, with a maximum of 33 ms. No WebKit pen interval exceeded 25 ms. Chrome had one 50 ms drag interval. WebKit zoom remains the weakest result with three intervals over 25 ms and a 73 ms maximum. This is one run per engine and includes scheduling noise. Further work should profile grid repaints and rasterization during zoom on a physical iPad.
+In that prior release, hosted Chrome imported in 381 ms and WebKit in 448 ms. Three of the 800 Chrome pen intervals exceeded 25 ms, with a maximum of 33 ms. No WebKit pen interval exceeded 25 ms. Chrome had one 50 ms drag interval. WebKit zoom was the weakest result in that build with three intervals over 25 ms and a 73 ms maximum. This is one run per engine and includes scheduling noise. Further work should profile grid repaints and rasterization during zoom on a physical iPad.
 
 ### Findings from independent reviews
 
@@ -50,6 +82,10 @@ Compared the working editor to the [design concept](design/editor.png) at its na
 
 ## Issues fixed during testing
 
+- The eraser now follows the path between samples, recognizes drawn shapes and works with one finger. The second tap on Eraser exposes width, partial cuts and object settings. The zero-height rule test initially hit the open settings panel. Closing that panel before the sweep allowed both browsers to verify the cut.
+- Tapping away saves a text edit. Immediate reload after Undo uses a recovery record when the browser closes before IndexedDB finishes. The emergency record is limited by localStorage quota.
+- Moving a Pencil selection after Lasso no longer adds ink. Consecutive drags keep moving the selection. Locked frame deletion is blocked before resolving children. Alignment preserves group offsets. Toolbar clicks release keyboard focus for Space to pan.
+- Prototype supports drawing a hotspot directly. Picking a start or destination exits Pan. A Back hotspot respects its own transition.
 - First-tap text focus, symbol rank for exact searches, and startup selection after trashing an active sketch.
 - Illegible initial framing on phones, keyboard navigation on the tool strip and optional suppression of all canvas touch.
 - Concurrent cloud saves now check the prior revision. WebKit interception dropped binary Blob request bodies, so the upload uses an explicit ArrayBuffer with its media type.

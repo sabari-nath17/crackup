@@ -195,8 +195,9 @@ function Editor({ project, save, notify, back }) {
     const fs = list.filter((o) => o.type === 'frame' && !o.hidden),
       b = box(fs.length ? (opening && w < 600 ? fs.slice(0, 1) : fs) : list)
     const small = w <= 760,
-      top = small ? 58 : Math.min(86, h * 0.093),
-      bottom = small ? 142 : Math.min(139, h * 0.15)
+      landscape = window.matchMedia('(max-height: 540px) and (min-width: 500px)').matches,
+      top = landscape ? 27 : small ? 58 : Math.min(86, h * 0.093),
+      bottom = landscape ? (w <= 600 ? 110 : 66) : small ? 142 : Math.min(139, h * 0.15)
     const z = clamp(
       Math.min((w - (small ? 30 : 100)) / (b.w || 1), (h - top - bottom) / (b.h || 1)),
       0.04,

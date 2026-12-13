@@ -219,3 +219,36 @@ test('phone frame navigator keeps projects usable at small sizes', async ({ page
     }
   }
 })
+
+test('phone tools and frame controls stay clear of the fitted artwork', async ({ page: p }) => {
+  for (const [width, height] of [
+    [320, 660],
+    [390, 844],
+    [568, 320],
+    [667, 375],
+    [844, 390],
+  ]) {
+    await p.setViewportSize({ width, height })
+    await expect
+      .poll(async () =>
+        p.evaluate(() => {
+          const bounds = (selector) => document.querySelector(selector).getBoundingClientRect()
+          const frame = bounds('.board [data-id="explore"]:not([cursor])')
+          const dock = bounds('.dock'),
+            nav = bounds('.frameJump'),
+            zoom = bounds('.zoom'),
+            locks = bounds('.locks')
+          const overlap = (a, b) =>
+            a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom
+          return (
+            frame.bottom <= dock.top &&
+            !overlap(zoom, dock) &&
+            !overlap(locks, dock) &&
+            (!nav.width ||
+              (!overlap(nav, locks) && !overlap(nav, zoom) && !overlap(nav, dock) && frame.bottom <= nav.top))
+          )
+        }),
+      )
+      .toBe(true)
+  }
+})
