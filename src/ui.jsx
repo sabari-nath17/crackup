@@ -89,6 +89,13 @@ export function Header({ E: e }) {
         ))}
       </SegmentedControl>
       <div className="commands">
+        <B
+          name="iPad drawing pad"
+          className={'pad-open pad-' + e.pad.phase}
+          icon={Tablet}
+          active={e.panel === 'pad' || e.pad.phase === 'live'}
+          onClick={toggle(e, 'pad')}
+        />
         <B name="Undo" icon={Undo2} disabled={!e.history.past.length} onClick={e.undo} />
         <B name="Redo" icon={Redo2} disabled={!e.history.future.length} onClick={e.redo} />
         <i />

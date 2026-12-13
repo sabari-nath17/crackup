@@ -26,6 +26,8 @@ import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
 import './style.css'
+import { initialStyle } from './toolStyle'
+import { usePadHost } from './padHost'
 import Projects from './Projects'
 import { useCamera, matrix, gridStyle } from './camera'
 const defaults = {
@@ -45,21 +47,6 @@ const defaults = {
   columns: 0,
   rows: 0,
 }
-const initialStyle = (t) => ({
-  size:
-    {
-      pencil: 2,
-      marker: 13,
-      eraser: 30,
-      highlighter: 24,
-      brush: 8,
-      watercolor: 23,
-      crayon: 10,
-      airbrush: 24,
-      technical: 1,
-    }[t] || 3,
-  opacity: { pencil: 0.76, marker: 0.72, highlighter: 0.3, watercolor: 0.32, airbrush: 0.2 }[t] || 1,
-})
 const read = (k) => {
   try {
     return JSON.parse(localStorage.getItem(k))
@@ -627,6 +614,7 @@ function Editor({ project, save, notify, back }) {
     output,
     busy,
   }
+  E.pad = usePadHost(E)
   const { state, ghost, events, hoverDot } = useCanvas(E)
   camera.live.dragging = () => state.drag != null || state.touch.size > 0
 
@@ -864,6 +852,12 @@ function Editor({ project, save, notify, back }) {
           </svg>
         </div>
         <canvas className="live" ref={live} />
+        {E.pad.phase === 'live' && (
+          <>
+            <canvas className="live remote-ink" ref={E.pad.live} />
+            <span hidden className="pad-tip" ref={E.pad.tip} />
+          </>
+        )}
         {editor && (
           <textarea
             ref={textInput}
@@ -922,6 +916,15 @@ if (import.meta.env.DEV && location.search === '?ui-test') {
   })
 }
 async function start() {
+  if (location.hash === '#pad' || location.hash.startsWith('#pad=')) {
+    const { DrawingPad } = await import('./DrawingPad')
+    createRoot(document.getElementById('root')).render(
+      <FontProvider>
+        <DrawingPad secret={location.hash.slice(5)} />
+      </FontProvider>,
+    )
+    return
+  }
   const library = await loadLibrary()
   const example = library ? null : trails()
   createRoot(document.getElementById('root')).render(

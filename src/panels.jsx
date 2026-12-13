@@ -12,6 +12,7 @@ import {
   MoveUpRight,
   PenTool,
   Settings2,
+  Tablet,
   Focus,
   Image,
   Type,
@@ -42,6 +43,7 @@ import {
 } from 'lucide-react'
 import { B } from './ui'
 import { Scene } from './art'
+import { PadPairing } from './padHost'
 import { PencilTest } from './PencilTest'
 import { elements } from './catalog'
 import { kits } from './kits'
@@ -942,6 +944,7 @@ export function Panel({ E: e }) {
     close = () => go(null)
   const titles = {
     menu: 'Sketch',
+    pad: 'iPad drawing pad',
     zoom: 'Zoom',
     pen: 'Drawing tools',
     style: 'Style',
@@ -955,11 +958,15 @@ export function Panel({ E: e }) {
         <B name="Close panel" icon={X} onClick={close} />
       </div>
       <div className="body">
+        {k === 'pad' && <PadPairing pad={e.pad} />}
         {k === 'menu' && (
           <>
             <Field label="Title" value={e.project.name} type="text" change={(name) => e.commit({ name })} />
             <Row icon={Settings2} onClick={() => go('canvas')}>
               Canvas & input
+            </Row>
+            <Row icon={Tablet} onClick={() => go('pad')}>
+              iPad drawing pad
             </Row>
             <Row icon={Books} onClick={() => e.act('library', 'Elements')}>
               Elements

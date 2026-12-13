@@ -1,0 +1,327 @@
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { Undo2, Redo2, Maximize, Unplug, PenTool, Hand, Eraser, Tablet, Pointer, PenLine } from 'lucide-react'
+import { connectPad } from './padLink'
+import { validateProject } from './io'
+import { Scene, Scenery, Item } from './art'
+import { useCanvas } from './input'
+import { useCamera, matrix, gridStyle } from './camera'
+import { penTools, purple, clamp } from './model'
+import { initialStyle } from './toolStyle'
+
+const empty = { items: [], settings: { step: 20, background: '#faf9ff' } }
+export function DrawingPad({ secret }) {
+  // Opening another invitation in the same Safari tab can be a fragment-only
+  // navigation. Dispose the previous session and start with an empty mirror.
+  const [key, setKey] = useState(secret)
+  useEffect(() => {
+    const next = () => {
+      if (location.hash.startsWith('#pad=')) setKey(location.hash.slice(5))
+    }
+    window.addEventListener('hashchange', next)
+    return () => window.removeEventListener('hashchange', next)
+  }, [])
+  return <Session key={key} secret={key} />
+}
+
+function Session({ secret }) {
+  const [status, setStatus] = useState({ phase: 'idle' })
+  const [scene, setScene] = useState(empty)
+  const [view, setView] = useState()
+  const [ack, setAck] = useState(0)
+  const link = useRef({ seq: 0 }).current
+  useEffect(() => () => link.stop?.(), [link])
+  function join() {
+    // Avoid retaining a spent key in browser history. The pad never opens
+    // the local project database or requests a cloud account.
+    history.replaceState(null, '', location.pathname + '#pad')
+    let items = []
+    link.stop = connectPad({
+      host: false,
+      secret,
+      status: (phase, error) => {
+        setStatus({ phase, error })
+        if (phase !== 'live') {
+          link.send = null
+          setScene(empty)
+          setView(null)
+        }
+      },
+      ready: (send) => {
+        link.send = send
+      },
+      receive(m) {
+        if (m.type === 'ack') {
+          setAck(m.id)
+          return
+        }
+        if (m.type === 'view') {
+          if (![m.x, m.y, m.scale].every(Number.isFinite) || m.scale <= 0) throw Error()
+          setView(m)
+          return
+        }
+        if (m.type !== 'scene' || !Number.isInteger(m.count) || m.count > 20000 || m.count < 0) throw Error()
+        items = items.slice(0, m.count)
+        const changed = []
+        for (const [i, o] of m.patch) {
+          if (!Number.isInteger(i) || i < 0 || i >= m.count) throw Error()
+          items[i] = o
+          changed.push(o)
+        }
+        validateProject({ id: 'pad', name: m.name, updated: 0, settings: m.settings, items: changed })
+        if (items.length !== m.count || items.includes(undefined)) throw Error()
+        setScene({ ...m, items })
+      },
+    })
+  }
+  if (status.phase === 'live' && view && scene !== empty) return <Surface {...{ link, scene, view, ack }} />
+  const start = status.phase === 'idle' && secret && !link.stop
+  const ended = status.phase === 'error' || (status.phase === 'idle' && !start)
+  return (
+    <main className="pad-welcome">
+      <section>
+        <Tablet size={42} color={purple} />
+        <h1>{start ? 'iPad drawing pad' : ended ? 'Pad disconnected' : 'Connecting…'}</h1>
+        <p>
+          {start
+            ? 'Use Apple Pencil or your finger to draw on the sketch open on your Mac. Keep both devices on the same Wi-Fi.'
+            : ended
+              ? status.error || 'Scan a new code from the Mac to reconnect.'
+              : 'Keep this tab open while your Mac shares the sketch.'}
+        </p>
+        {start ? (
+          <button className="pair-action" onClick={join}>
+            Connect to Mac
+          </button>
+        ) : ended ? (
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault()
+              location.replace('/')
+              location.reload()
+            }}
+          >
+            Open Crackup
+          </a>
+        ) : (
+          <button onClick={() => link.stop()}>Cancel</button>
+        )}
+      </section>
+    </main>
+  )
+}
+
+function Surface({ link, scene, view, ack }) {
+  const canvas = useRef(),
+    live = useRef()
+  const [cam, update] = useState({ x: 0, y: 0, z: 1 })
+  const [tool, choose] = useState('pen')
+  const [color, setColor] = useState(purple)
+  const [widths, setWidths] = useState({})
+  const [finger, setFinger] = useState(true)
+  const [pending, setPending] = useState([])
+  const settings = { ...scene.settings, penOnly: false, palmGuard: true, finger, eraseObjects: false }
+  const style = initialStyle(tool)
+  style.size = widths[tool] || style.size
+  const send = (m) => link.send?.(m)
+  const camera = useCamera(
+    canvas,
+    cam,
+    (c) => {
+      update(c)
+      const { clientWidth: w, clientHeight: h } = canvas.current
+      if (w && h)
+        send({ type: 'view', x: (w / 2 - c.x) / c.z, y: (h / 2 - c.y) / c.z, scale: c.z / Math.min(w, h) })
+    },
+    settings.step,
+    scene.locked,
+    false,
+  )
+  const action = (type) => () => send({ type })
+  function stream(type, d, shape) {
+    if (type === 'cancel') {
+      send({ type })
+      return
+    }
+    if (type === 'begin') d.seq = ++link.seq
+    const samples = d.points.slice(d.sent || 0)
+    d.sent = d.points.length
+    send({
+      type,
+      samples,
+      id: d.seq,
+      shape,
+      pressure: d.p.pressure,
+      ...(type === 'begin'
+        ? { tool: d.tool, size: d.radius * 2 || d.size, color, opacity: style.opacity }
+        : {}),
+    })
+    if (type === 'finish') link.last = d.seq
+  }
+  const { events, state, ghost, hoverDot } = useCanvas({
+    canvas,
+    live,
+    camera,
+    cam,
+    tool,
+    selectTool: choose,
+    items: scene.items,
+    settings,
+    stream,
+    style,
+    color,
+    locked: scene.locked,
+    ids: [],
+    mode: 'Design',
+    select: () => {},
+    setCam: camera.move,
+    undo: action('undo'),
+    redo: action('redo'),
+    setFocus: () => {},
+    commit({ items }) {
+      const id = link.last
+      if (tool !== 'eraser' && items.length > scene.items.length)
+        setPending((prev) => [...prev, { id, item: items.at(-1) }])
+    },
+    world: (p) => {
+      const c = camera.live.cam
+      return { x: (p.x - c.x) / c.z, y: (p.y - c.y) / c.z }
+    },
+  })
+  useEffect(() => {
+    setPending((prev) => prev.filter((o) => o.id > ack))
+  }, [ack])
+  camera.live.dragging = () => !!state.drag || state.touch.size > 0
+  useLayoutEffect(() => {
+    function match() {
+      if (camera.live.dragging()) return
+      const { clientWidth: w, clientHeight: h } = canvas.current
+      const z = clamp(view.scale * Math.min(w, h), 0.04, 6)
+      update({ x: w / 2 - view.x * z, y: h / 2 - view.y * z, z })
+    }
+    match()
+    window.addEventListener('resize', match)
+    return () => window.removeEventListener('resize', match)
+  }, [view])
+  const ink = penTools.includes(tool)
+  const label = (t) => t[0].toUpperCase() + t.slice(1)
+  const grid = settings.gridColor || '#b9afe3'
+  return (
+    <main className="studio pad-studio">
+      <header className="pad-head">
+        <strong>
+          <i />
+          {scene.name}
+        </strong>
+        <button aria-label="Undo" disabled={!scene.undo} onClick={action('undo')}>
+          <Undo2 />
+        </button>
+        <button aria-label="Redo" disabled={!scene.redo} onClick={action('redo')}>
+          <Redo2 />
+        </button>
+        <button aria-label="Fit content" disabled={scene.locked} onClick={action('fit')}>
+          <Maximize />
+        </button>
+        <button onClick={() => link.stop()} aria-label="Disconnect">
+          <Unplug />
+          <span>Disconnect</span>
+        </button>
+      </header>
+      <section className="stage" style={{ background: settings.background }}>
+        <div
+          ref={camera.grid}
+          className="grid-paper"
+          style={{
+            ...gridStyle(settings.step, cam),
+            backgroundImage:
+              settings.grid === 'Dots'
+                ? 'radial-gradient(' + grid + 'bb 0.9px,transparent 1.2px)'
+                : settings.grid === 'Lines'
+                  ? 'linear-gradient(' +
+                    grid +
+                    '55 1px,transparent 1px),linear-gradient(90deg,' +
+                    grid +
+                    '55 1px,transparent 1px)'
+                  : 'none',
+          }}
+        />
+        <div className="surface" {...events} onContextMenu={(e) => e.preventDefault()}>
+          <svg className="board" aria-label="Drawing pad" ref={canvas} width="100%" height="100%">
+            <g transform={matrix(cam)}>
+              <Scene items={ghost?.items || scene.items} mask={settings.mask} guides={scene.settings} />
+              {pending.map((o) => o.id > ack && <Item key={o.id} o={o.item} />)}
+              {ghost?.ink && <Item o={ghost.ink} />}
+              <circle
+                ref={hoverDot}
+                visibility="hidden"
+                fill={ink ? color + '55' : '#ffffffaa'}
+                stroke="#24193d"
+                strokeWidth={1 / cam.z}
+                pointerEvents="none"
+              />
+            </g>
+          </svg>
+        </div>
+        <canvas className="live" ref={live} />
+        <svg width="0" height="0" style={{ position: 'absolute' }}>
+          <Scenery />
+        </svg>
+      </section>
+      <div className="pad-tools" role="group" aria-label="Drawing tools">
+        <button aria-label="Draw" aria-pressed={ink} onClick={() => choose(link.ink || 'pen')}>
+          <PenTool />
+        </button>
+        <select
+          aria-label="Ink tool"
+          value={ink ? tool : link.ink || 'pen'}
+          onChange={(e) => {
+            link.ink = e.target.value
+            choose(link.ink)
+          }}
+        >
+          {penTools.map((t) => (
+            <option key={t} value={t}>
+              {label(t)}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="Ink color"
+          type="color"
+          value={color}
+          onChange={(e) => {
+            setColor(e.target.value)
+            if (!ink) choose(link.ink || 'pen')
+          }}
+        />
+        <button aria-label="Eraser" aria-pressed={tool === 'eraser'} onClick={() => choose('eraser')}>
+          <Eraser />
+        </button>
+        <button
+          aria-label="Pan"
+          aria-pressed={tool === 'pan'}
+          disabled={scene.locked}
+          onClick={() => choose('pan')}
+        >
+          <Hand />
+        </button>
+        <label>
+          <input
+            aria-label="Width"
+            type="range"
+            min="1"
+            max={tool === 'eraser' ? 100 : 48}
+            disabled={tool === 'pan'}
+            value={style.size}
+            onChange={(e) => setWidths({ ...widths, [tool]: Number(e.target.value) })}
+          />
+          <output>{tool === 'pan' ? '–' : style.size}</output>
+        </label>
+        <button aria-label="Finger drawing" aria-pressed={finger} onClick={() => setFinger(!finger)}>
+          {finger ? <Pointer /> : <PenLine />}
+          <span>{finger ? 'Finger on' : 'Pencil only'}</span>
+        </button>
+      </div>
+    </main>
+  )
+}

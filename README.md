@@ -6,6 +6,16 @@ Follow an edit from the canvas to storage in the [interactive backend diagrams](
 
 Crackup is a browser-based wireframing and prototyping studio. It opens an editable three-screen hiking app called Trail Finder. All screenshots, projects and library controls are independent web designs. The supplied iOS archive is neither bundled nor needed at runtime.
 
+## Use an iPad as the drawing pad for a Mac
+
+1. Join the same Wi-Fi network on both devices. Open the sketch in Chrome on the Mac.
+2. Click the tablet icon or the sketch title → **iPad drawing pad** → **Create pairing code**.
+3. Scan the QR code with the iPad camera, open the link in Safari and tap **Connect to Mac**. Alternatively, copy the link and open it on the iPad. The invitation works once and expires in three minutes. Keep it private. It shares the whole open sketch, including hidden layers, and permits editing.
+4. Use the iPad toolbar to choose the pen, ink, color, width, eraser or pan tool. Tap **Finger on** to reserve drawing for the Pencil. Fingers can still pan or pinch. Undo and redo affect the Mac's sketch history. The Mac saves the sketch.
+5. Tap **Disconnect** on the iPad, click **Disconnect iPad** in the Mac's pairing panel, or close the sketch. Make a fresh code to reconnect.
+
+Keep both tabs open and awake. Pairing needs internet and the direct WebRTC connection needs local network access. Guest networks with device isolation can block it. If pairing fails, allow local network access, use Chrome on the Mac, and make a new link. Two WebKit sessions on a single test computer timed out. No camera, microphone or screen sharing permission is required by the app. See [connection details](study/architecture.md#ipad-drawing-pad).
+
 ## Try it
 
 1. Press **Preview** and tap the first trail card. Use the back arrow or heart to navigate. Tap empty space to reveal hotspots. Return to **Design** to edit the artwork.

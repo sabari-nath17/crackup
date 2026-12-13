@@ -59,7 +59,7 @@ function snap(point, settings, objects, z) {
   }
   return out
 }
-function toInk(points, tool, size, color, opacity) {
+export function toInk(points, tool, size, color, opacity) {
   // Avoid spreading unbounded sample arrays into Math.min/max on long strokes.
   let x = Infinity,
     y = Infinity,
@@ -79,7 +79,7 @@ function toInk(points, tool, size, color, opacity) {
   )
   return { ...b, type: 'ink', vw: b.w, vh: b.h, d, fill: color, opacity, name: tool }
 }
-function recognized(d, points = d.points) {
+export function recognized(d, points = d.points) {
   const shape = detectShape(points)
   return (
     shape && { ...shape, drawn: true, stroke: d.color, fill: 'none', strokeWidth: d.size, opacity: d.opacity }
@@ -142,7 +142,7 @@ export function useCanvas(E) {
   )
   useEffect(() => {
     // History travel or switching tools invalidates an in-flight edit.
-    if (state.drag && (state.drag.start !== items || state.drag.activeTool !== tool)) abort()
+    if (state.drag && ((!E.stream && state.drag.start !== items) || state.drag.activeTool !== tool)) abort()
     function key(e) {
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) abort()
     }
@@ -198,6 +198,7 @@ export function useCanvas(E) {
   }
   function cancel() {
     clearTimeout(state.timer)
+    if (state.drag?.streaming) E.stream('cancel', state.drag)
     state.drag?.preview?.clear()
     resetDrag(state.drag)
     state.drag = null
@@ -446,6 +447,10 @@ export function useCanvas(E) {
         drag.preview = startPreview(E.live?.current, rect, drag)
       }
     }
+    if (E.stream && (t === 'eraser' || penTools.includes(t))) {
+      drag.streaming = true
+      E.stream('begin', drag)
+    }
   }
   function palm(e) {
     if (!broadContact(e)) return false
@@ -538,6 +543,7 @@ export function useCanvas(E) {
         }
       }
       d.preview?.schedule()
+      if (d.streaming) E.stream('move', d)
       // Small contact jitter should neither reset a hold nor dismiss its preview.
       if (d.anchor && length(v, d.anchor) <= 2) return
       clearTimeout(state.timer)
@@ -563,6 +569,7 @@ export function useCanvas(E) {
     }
     if (t === 'eraser') {
       eachSample(e, rect, world, (sample) => erase(d, sample, setGhost))
+      if (d.streaming) E.stream('move', d)
       setHover(d.points.at(-1))
       return
     }
@@ -641,12 +648,20 @@ export function useCanvas(E) {
         if (length(end, d.points.at(-1)) > 0) d.points.push(end)
         const held = d.detected && length(view(e, d.rect), d.anchor) <= 2
         const shape = (held && d.detected) || (settings.detect === 'auto' && recognized(d))
+        if (d.streaming) {
+          d.streaming = false
+          E.stream('finish', d, !!shape)
+        }
         const ink = shape || toInk(d.points, d.tool, d.size, d.color, d.opacity)
         commit({ items: [...items, { ...ink, id: uid() }] })
       } finally {
         cancel()
       }
       return
+    }
+    if (d.streaming) {
+      d.streaming = false
+      E.stream('finish', d)
     }
     cancel()
     if (d.to) {

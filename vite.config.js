@@ -3,6 +3,40 @@ import react from '@vitejs/plugin-react'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { signal } from './netlify/functions/pad.mjs'
+// Exercise the production pairing handler on localhost without cloud credentials.
+function localPairing() {
+  const entries = new Map()
+  const store = {
+    getWithMetadata: (key) => entries.get(key),
+    delete: (key) => entries.delete(key),
+    set(key, data, opts) {
+      if (opts.onlyIfNew ? entries.has(key) : entries.get(key)?.etag !== opts.onlyIfMatch)
+        return { modified: false }
+      entries.set(key, { data, metadata: opts.metadata, etag: opts.metadata.kind })
+      return { modified: true }
+    },
+  }
+  return {
+    name: 'local-pairing',
+    configureServer(server) {
+      server.middlewares.use('/api/pad', async (req, res) => {
+        for (const [key, value] of entries) if (value.metadata.expires < Date.now()) entries.delete(key)
+        const response = await signal(
+          new Request('http://localhost/api/pad', {
+            method: req.method,
+            headers: req.headers,
+            body: req.method === 'PUT' ? req : undefined,
+            duplex: 'half',
+          }),
+          store,
+        )
+        res.writeHead(response.status, Object.fromEntries(response.headers))
+        res.end(Buffer.from(await response.arrayBuffer()))
+      })
+    },
+  }
+}
 function offline() {
   return {
     name: 'cache-build',
@@ -75,7 +109,7 @@ function symbols() {
   }
 }
 export default defineConfig({
-  plugins: [react(), symbols(), offline()],
+  plugins: [react(), symbols(), offline(), localPairing()],
   // Keep the stable runtime cacheable when the editable catalog changes.
   build: {
     rolldownOptions: {
