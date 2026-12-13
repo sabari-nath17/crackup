@@ -32,9 +32,9 @@ function libraryTransaction(snapshot) {
 
 // Serialize autosaves so a slower fallback write cannot replace a newer edit.
 let pendingSave = Promise.resolve()
-export async function saveProjects(projects) {
+export async function saveProjects(projects, cloud = null) {
   if (!Array.isArray(projects)) throw new TypeError('Expected an array of projects.')
-  const snapshot = { savedAt: Date.now(), projects }
+  const snapshot = { savedAt: Date.now(), projects, cloud }
   const save = pendingSave.then(async () => {
     try {
       await libraryTransaction(snapshot)
@@ -59,6 +59,10 @@ export async function saveProjects(projects) {
 }
 
 export async function loadProjects() {
+  return (await loadLibrary())?.projects ?? null
+}
+
+export async function loadLibrary() {
   await pendingSave
   const saved = await libraryTransaction().catch(() => null)
   let backup
@@ -71,9 +75,9 @@ export async function loadProjects() {
     Array.isArray(backup?.projects) &&
     (!Array.isArray(saved?.projects) || backup.savedAt >= saved.savedAt)
   ) {
-    return backup.projects
+    return backup
   }
-  return Array.isArray(saved?.projects) ? saved.projects : null
+  return Array.isArray(saved?.projects) ? saved : null
 }
 
 function filename(name) {
@@ -188,6 +192,10 @@ export async function readProject(file) {
   } catch {
     throw new Error('This file is not a valid Crackup project.')
   }
+  return validateProject(project)
+}
+
+export function validateProject(project) {
   requireValid(validId(project?.id) && typeof project.name === 'string' && Number.isFinite(project.updated))
   requireValid(Array.isArray(project.items) && project.items.length <= 20000)
   if (project.start != null) requireValid(validId(project.start))

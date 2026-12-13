@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useCanvas } from './input'
-import { loadProjects, saveProjects, downloadProject, exportArt } from './io'
+import { useCloud } from './useCloud'
+import { loadLibrary, saveProjects, downloadProject, exportArt } from './io'
 import { trails } from './seed'
 import {
   uid,
@@ -73,13 +74,13 @@ const write = (k, v) => {
   }
 }
 const clipboard = { current: null }
-function App({ initial }) {
+function App({ initial, savedCloud, example }) {
   const [projects, setProjects] = useState(initial),
     [pid, setPid] = useState(
       initial.find((p) => p.id === read('active') && !p.deleted && !p.isFolder)?.id ||
         initial.find((p) => !p.deleted && !p.isFolder)?.id,
     )
-  const [browser, setBrowser] = useState(!pid),
+  const [browser, setBrowser] = useState(!pid || !!savedCloud),
     [message, setMessage] = useState(''),
     timer = useRef()
   const notify = (s) => {
@@ -87,12 +88,13 @@ function App({ initial }) {
     setMessage(s)
     timer.current = setTimeout(() => setMessage(''), 3400)
   }
+  const cloud = useCloud(projects, setProjects, browser, savedCloud, example, notify)
   useEffect(() => {
     let pending = true
     const persist = () => {
       if (!pending) return
       pending = false
-      saveProjects(projects).catch((e) => notify(e.message))
+      saveProjects(projects, cloud.account).catch((e) => notify(e.message))
     }
     const scheduled = setTimeout(persist, 85)
     window.addEventListener('pagehide', persist)
@@ -100,7 +102,7 @@ function App({ initial }) {
       clearTimeout(scheduled)
       window.removeEventListener('pagehide', persist)
     }
-  }, [projects])
+  }, [projects, cloud.account])
   function open(p) {
     setProjects((old) => [p, ...old.filter((x) => x.id !== p.id)])
     setPid(p.id)
@@ -115,7 +117,7 @@ function App({ initial }) {
       </svg>
       {browser || !current ? (
         <Suspense>
-          <Projects {...{ projects, setProjects, open, notify }} />
+          <Projects {...{ projects, setProjects, open, notify, cloud }} />
         </Suspense>
       ) : (
         <Editor
@@ -821,12 +823,15 @@ if (import.meta.env.DEV && location.search === '?ui-test') {
   })
 }
 async function start() {
-  const projects = await loadProjects()
+  const library = await loadLibrary()
+  const example = library ? null : trails()
   await Promise.all([
     document.fonts.load('700 32px "Caveat Variable"'),
     document.fonts.load('450 14px "Inter Variable"'),
   ]).catch(() => {})
-  createRoot(document.getElementById('root')).render(<App initial={projects ?? [trails()]} />)
+  createRoot(document.getElementById('root')).render(
+    <App initial={library?.projects ?? [example]} savedCloud={library?.cloud} example={example} />,
+  )
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Offline cache unavailable'))
   }

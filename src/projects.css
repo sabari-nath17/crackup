@@ -665,3 +665,57 @@
     margin-top: 6px;
   }
 }
+.projects .pr-sync {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 14px;
+  gap: 7px;
+}
+.projects .pr-sync.connected,
+.projects .sync-info {
+  color: #7135cc;
+}
+.projects .issue {
+  color: #b33634;
+}
+.projects .sync-options,
+.projects .sync-options form {
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+}
+.projects .sync-options label {
+  margin-top: 6px;
+  font-weight: 600;
+}
+.projects .sync-options p {
+  line-height: 1.5;
+}
+.projects .sync-line {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.projects .sync-options button:not(.pr-primary) {
+  background: var(--soft);
+  padding-inline: 9px;
+}
+.projects .sync-options input {
+  font:
+    14px ui-monospace,
+    monospace;
+}
+@media (max-width: 780px) {
+  .projects .pr-sync span {
+    display: none;
+  }
+  .projects .pr-sync {
+    padding: 0;
+    width: 34px;
+  }
+  .projects .pr-tools {
+    gap: 5px;
+  }
+}

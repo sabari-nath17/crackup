@@ -2,6 +2,9 @@ import React, { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpFromLine,
   ChevronRight,
+  Cloud,
+  CloudCheck,
+  CloudAlert,
   Clock3,
   Copy,
   Download,
@@ -108,7 +111,10 @@ function Modal({ title, anchor, close, children }) {
       ref={ref}
       aria-label={title}
       className={anchor ? 'pr-menu' : 'pr-modal'}
-      onCancel={close}
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
       onClick={(e) => {
         if (e.target === ref.current) close()
       }}
@@ -151,7 +157,153 @@ function modified(time) {
   return new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
-export default function Projects({ projects, setProjects, open, notify }) {
+function SyncButton({ cloud }) {
+  const [shown, show] = useState(false)
+  const [key, input] = useState('')
+  const [copied, copy] = useState(false)
+  const [reveal, display] = useState(false)
+  const [deleting, confirm] = useState(false)
+  const { account, busy, message, error, conflict, run } = cloud
+  const Icon = error || conflict ? CloudAlert : account ? CloudCheck : Cloud
+  function close() {
+    if (busy) return
+    show(false)
+    input('')
+    copy(false)
+    display(false)
+    confirm(false)
+  }
+  return (
+    <>
+      <button
+        aria-label="Cloud sync"
+        title={message || 'Cloud sync'}
+        className={'pr-sync' + (error || conflict ? ' issue' : account ? ' connected' : '')}
+        onClick={() => show(true)}
+      >
+        <Icon />
+        <span>
+          {busy ? 'Syncing…' : error || conflict ? 'Sync paused' : account ? 'Connected' : 'Cloud sync'}
+        </span>
+      </button>
+      {shown && (
+        <Modal title="Cloud sync" close={close}>
+          <div className="sync-options">
+            {message && (
+              <p role="status" className={error || conflict ? 'issue' : 'sync-info'}>
+                {message}
+              </p>
+            )}
+            {!account ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (key.trim()) run('join', key)
+                }}
+              >
+                <p>
+                  Sync your sketches, folders and trash across devices. Projects stay available offline. Each
+                  library can use up to 4 MB after compression.
+                </p>
+                <button type="button" className="pr-primary" disabled={busy} onClick={() => run('create')}>
+                  Create cloud library
+                </button>
+                <label htmlFor="key">Already have a sync key?</label>
+                <input
+                  id="key"
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Paste sync key"
+                  value={key}
+                  onChange={(e) => input(e.target.value)}
+                />
+                <p>
+                  Connecting adds your local projects to that library. Different versions are kept as copies.
+                </p>
+                <button type="submit" disabled={busy || !key.trim()}>
+                  Connect and merge
+                </button>
+              </form>
+            ) : (
+              <>
+                <p>
+                  Anyone with this key can read, change or remove your cloud library. Store it privately. Lost
+                  keys can’t be recovered.
+                </p>
+                <input
+                  aria-label="Sync key"
+                  readOnly
+                  value={account.code}
+                  type={reveal ? 'text' : 'password'}
+                  onFocus={(e) => e.target.select()}
+                />
+                <div className="sync-line">
+                  <button onClick={() => display(!reveal)}>{reveal ? 'Hide key' : 'Show key'}</button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(account.code)
+                        copy(true)
+                      } catch {
+                        display(true)
+                      }
+                    }}
+                  >
+                    {copied ? 'Copied' : 'Copy key'}
+                  </button>
+                </div>
+                <button
+                  className="pr-primary"
+                  disabled={busy}
+                  onClick={() => run(conflict ? 'merge' : 'sync')}
+                >
+                  {conflict ? 'Keep both versions' : 'Sync now'}
+                </button>
+                <p>Disconnecting keeps your local projects. Save the key first if you want to reconnect.</p>
+                <div className="sync-line">
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      run('disconnect')
+                      close()
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                  <button disabled={busy} className="issue" onClick={() => confirm(!deleting)}>
+                    {deleting ? 'Cancel removal' : 'Remove cloud data'}
+                  </button>
+                </div>
+                {deleting && (
+                  <>
+                    <p>This removes the online copy for all devices. Local projects will remain.</p>
+                    <button
+                      className="issue"
+                      disabled={busy}
+                      onClick={() => {
+                        confirm(false)
+                        run('delete')
+                      }}
+                    >
+                      Confirm removal
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+          <footer>
+            <button disabled={busy} onClick={close}>
+              Done
+            </button>
+          </footer>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+export default function Projects({ projects, setProjects, open, notify, cloud }) {
   const [section, setSection] = useState('Recents')
   const [folderId, setFolderId] = useState(null)
   const [query, setQuery] = useState('')
@@ -451,6 +603,7 @@ export default function Projects({ projects, setProjects, open, notify }) {
                 </button>
               )}
             </div>
+            <SyncButton cloud={cloud} />
             <div className="pr-switch">
               <button
                 title="Grid view"

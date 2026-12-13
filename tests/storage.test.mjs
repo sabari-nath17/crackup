@@ -1,23 +1,8 @@
+import { memoryStore } from './store.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { handle } from '../netlify/functions/library.mjs'
 
-export function memoryStore() {
-  const entries = new Map()
-  let seq = 0
-  return {
-    async getWithMetadata(key) {
-      return entries.get(key)
-    },
-    async set(key, data, opts) {
-      if (opts.onlyIfNew ? entries.has(key) : entries.get(key)?.etag !== opts.onlyIfMatch)
-        return { modified: false }
-      const etag = 'r' + ++seq
-      entries.set(key, { data, etag })
-      return { modified: true, etag }
-    },
-  }
-}
 test('private library requires a capability, checks revisions and isolates devices', async () => {
   const store = memoryStore()
   const call = (method, rev, token = 'a'.repeat(64), size = 50) =>
