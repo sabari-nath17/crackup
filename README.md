@@ -1,6 +1,6 @@
 # Crackup
 
-[Open the live editor](https://crackup-studio.netlify.app/) · [Product study](study/README.md) · [Rendering and input](study/architecture.md) · [Template inventory](study/evidence/inventory.json)
+[Open the live editor](https://crackup-studio.netlify.app/) · [Product study](study/README.md) · [Rendering and input](study/architecture.md) · [Template inventory](study/evidence/inventory.json) · [Expansion plan](study/expansion.md)
 
 Follow an edit from the canvas to storage in the [interactive backend diagrams](study/backend.html) or [read the 12-page PDF](study/backend.pdf). Download the HTML file and open it locally to explore the diagrams.
 
@@ -12,7 +12,8 @@ Crackup is a browser-based wireframing and prototyping studio. It opens an edita
 2. Click **Pair iPad** next to Layers, then **Create pairing code**. From Projects, click **Pair iPad** and choose a sketch. You can also [open the pairing panel directly](https://crackup-studio.netlify.app/pair).
 3. Scan the QR code with the iPad camera, open the link in Safari and tap **Connect to Mac**. Alternatively, copy the link and open it on the iPad. The invitation works once and expires in three minutes. Keep it private. It shares the whole open sketch, including hidden layers, and permits editing.
 4. Use the iPad toolbar to choose the pen, ink, color, width, eraser or pan tool. Tap **Finger on** to reserve drawing for the Pencil. Fingers can still pan or pinch. Undo and redo affect the Mac's sketch history. The Mac saves the sketch.
-5. Tap **Disconnect** on the iPad, click **Disconnect iPad** in the Mac's pairing panel, or close the sketch. Make a fresh code to reconnect.
+5. Tap **Library** for frames, elements and symbols, or **Layers** to arrange the Mac sketch. **Studio** opens the full editor for text, images, shapes, prototyping and export. Tap **Quick Draw** to return to the drawing toolbar without reconnecting.
+6. Let edits finish before closing either tab. Tap **Disconnect** on the iPad, click **Disconnect iPad** in the Mac's pairing panel, or close the sketch. Make a fresh code to reconnect.
 
 Keep both tabs open and awake. Pairing needs internet and the direct WebRTC connection needs local network access. Guest networks with device isolation can block it. If pairing fails, allow local network access, use Chrome on the Mac, and make a new link. Two WebKit sessions on a single test computer timed out. No camera, microphone or screen sharing permission is required by the app. See [connection details](study/architecture.md#ipad-drawing-pad).
 
@@ -24,6 +25,12 @@ Keep both tabs open and awake. Pairing needs internet and the direct WebRTC conn
 4. Select the pen, then tap it again to choose the ink profile, width and recognition behavior. On a phone, scroll the tool strip sideways and use the numbered frame navigator. Scroll to pan, or pinch or hold Ctrl/⌘ while scrolling to zoom. The project title opens **Canvas & input**.
 5. For a resting palm, turn on **Ignore all touch on canvas** before drawing. This also disables touch pan and pinch, so use the zoom controls. With it off, pen input suppresses competing touches during a stroke and for 250 ms after lift. Try **Draw with Pencil in Select** to switch automatically between pen input and mouse selection.
 6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently. Keep each editable backup within the import limits of 20,000 layers and 100 MiB. Split larger projects before relying on a file backup.
+
+## Arrange a batch of screenshots
+
+Select several files with **Insert image**, drop them onto the canvas or paste multiple image files. **Arrange images** shows the thumbnails in placement order. Pick a shared frame, columns, spacing and inset. Select a thumbnail and use the arrows to change its position. **Place** creates a separate frame and editable image layer for each file. Images retain their proportions. The grid moves clear of existing work if needed. A single undo removes the whole batch.
+
+Open the sketch title and choose **Image thumbnails** to jump to a photo. Unlock the canvas to let the view move. Individual photos still insert immediately. The same workflow is available on a paired iPad in **Studio**.
 
 ## Find a layer
 
