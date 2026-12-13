@@ -51,7 +51,7 @@ test('each picker card can be inserted from the real library', async ({ page: p 
     }
     return names.length
   })
-  expect(inserted).toBe(420)
+  expect(inserted).toBe(424)
 })
 test('all symbol variations have non-empty path geometry', async ({ page: p }) => {
   await p.goto('/')

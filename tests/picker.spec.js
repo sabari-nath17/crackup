@@ -9,7 +9,7 @@ test('scroll the full library without mounting offscreen cards and reset after f
   await button(page, 'Open Library').click()
   const results = page.locator('.picker-results')
   for (const [tab, selector, total, max] of [
-    ['Frames', '.card', 93, 24],
+    ['Frames', '.card', 97, 24],
     ['Elements', '.card', 327, 24],
     ['Symbols', '.symbols button', 5579, 110],
   ]) {

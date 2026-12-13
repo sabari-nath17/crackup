@@ -43,87 +43,13 @@ import {
 import { B } from './ui'
 import { Scene } from './art'
 import { PencilTest } from './PencilTest'
-import { frames, elements } from './catalog'
+import { elements } from './catalog'
+import { devices } from './devices'
+export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
 export const all = [...sets, ...elements]
-const more = [
-  [
-    'Phones',
-    'phone',
-    55,
-    [
-      ['iPhone 18 Pro', 402, 874],
-      ['iPhone 18 Pro Max', 440, 956],
-      ['iPhone Duo Outer', 344, 882],
-      ['iPhone Duo Inner', 768, 884],
-      ['iPhone 17', 402, 874],
-      ['iPhone 17 Pro', 402, 874],
-      ['iPhone 17 Pro Max', 440, 956],
-      ['iPhone Air', 420, 912],
-      ['iPhone 16 / 15 Pro', 393, 852],
-      ['iPhone 16 Plus / 15 Pro Max', 430, 932],
-      ['iPhone 15 / 14 Pro', 393, 852],
-      ['iPhone 14 Plus / 13 Pro Max', 428, 926],
-      ['iPhone 12 / 12 Pro', 390, 844],
-      ['iPhone 12 mini', 375, 812],
-      ['iPhone 11 Pro Max', 414, 896],
-    ],
-  ],
-  [
-    'Phones',
-    'phone',
-    8,
-    [
-      ['iPhone 8', 375, 667],
-      ['iPhone 8 Plus', 414, 736],
-    ],
-  ],
-  [
-    'Tablets',
-    'tablet',
-    25,
-    [
-      ['iPad Pro 13″', 1032, 1376],
-      ['iPad Pro 11″ M4', 834, 1210],
-      ['iPad Air 13″', 1024, 1366],
-      ['iPad mini 6', 744, 1133],
-    ],
-  ],
-  [
-    'Watch',
-    'watch',
-    38,
-    [
-      ['Watch 42 mm', 187, 223],
-      ['Watch 46 mm', 208, 248],
-      ['Apple Watch Ultra', 205, 251],
-    ],
-  ],
-  [
-    'Web',
-    'web',
-    0,
-    [
-      ['Web 4:3', 1024, 768],
-      ['Web 16:9', 1366, 768],
-      ['Web Long', 1440, 3200],
-    ],
-  ],
-  [
-    'Desktop',
-    'desktop',
-    12,
-    [
-      ['Mac App', 1152, 740],
-      ['iMac', 2240, 1260],
-      ['MacBook Air', 1470, 956],
-    ],
-  ],
-].flatMap(([category, kind, radius, sizes]) =>
-  sizes.map(([name, w, h]) => ({ name, w, h, radius, kind, category })),
-)
-export const devices = [...more, ...frames]
+
 function Row({ children, icon: Icon, onClick, active, disabled, index }) {
   return (
     <Button
@@ -259,7 +185,11 @@ const Tile = memo(function Tile({ entry, index, frame, rot, data, weight, color,
     )
   const el = payload()
   return (
-    <button className="card" title={el.name} {...attrs}>
+    <button
+      className="card"
+      title={frame ? [el.name, el.note].filter(Boolean).join(' · ') : el.name}
+      {...attrs}
+    >
       {frame ? (
         <div>
           <span
@@ -276,7 +206,7 @@ const Tile = memo(function Tile({ entry, index, frame, rot, data, weight, color,
         </svg>
       )}
       <strong>{el.name}</strong>
-      <small>{frame ? el.w + ' × ' + el.h : el.category}</small>
+      <small>{frame ? el.w + ' × ' + el.h + ' ' + el.unit : el.category}</small>
     </button>
   )
 })
@@ -596,6 +526,13 @@ function Style({ E: e }) {
       )}
       {frame && (
         <>
+          {o.unit && (
+            <p>
+              {o.device} · {Math.round(o.w)} × {Math.round(o.h)} {o.unit}
+              <br />
+              {o.note}
+            </p>
+          )}
           {toggle('Filled bezel', 'thick')}
           {toggle('Status bar', 'status')}
           <Row
