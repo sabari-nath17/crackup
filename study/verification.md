@@ -2,6 +2,13 @@
 
 Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
 
+## Paired Studio and image layout, 14 December 2026
+
+- The [queue tests](../tests/padEdits.test.mjs) cover every frame and element, invalid references, stale edits and a 100-edit burst. With a simulated 50 ms receipt delay, appending 100 rectangles took 5,132 ms to drain with the serial queue in `339056e` and 664 ms with eight requests in flight. Both runs ended with 100 rectangles. This isolated comparison excludes rendering, real Wi-Fi, persistence and physical Pencil latency.
+- [Paired browsers](../tests/pad.spec.js) used a Chrome host with a WebKit tablet and the reverse arrangement. They exercised live pan before lift, 32-stroke bursts, an editable wallet card, frame rotation, symbol and layer changes, text, paired photo layout, moving a photo by 10 points and undoing it on the Mac. The small update test reuses a 1 MiB image source in a message under 200 bytes. First insertion still transfers the source.
+- [Batch import](../tests/imageGrid.spec.js) covered file selection, drop, paste, changing order, cancellation, undo, reload and thumbnail navigation. [Geometry tests](../tests/imageGrid.test.mjs) check placement across every device preset. A [camera regression](../tests/camera.spec.js) ran a 500-pixel pan immediately after the previous 50-pixel pan settled. The old code lost the second pan. Both engines retained 550 pixels after the fix.
+- The 20,000-layer stress runs overlapped other browser workloads. Median and p95 frame intervals for 800 synthetic strokes were 50 and 67 ms in Chrome, and 33 and 39 ms in WebKit. Idle baselines were 16.7 and 33 ms respectively. Pan, zoom, drag and pen showed zero final camera drift. These are headless desktop stress results. Measure actual tablets separately.
+
 ## iPad drawing pad release `80fdef2`
 
 All 60 unit tests and all 126 Playwright cases passed in the final local run. The two [drawing pad workflows](../tests/pad.spec.js) also passed against the production origin. Each used independent browsers on a single Mac, with real WebRTC and simulated pen events. Chrome hosted a WebKit tablet session and WebKit hosted a Chrome tablet session. Checks included visible ink before lift, erasing, pan, undo and redo from either side, 32 rapid strokes, link reuse rejection, rotation, disconnect, reload, and pairing again with a new key. The Mac and tablet both finished with 33 marks. Both engines also passed the hosted offline editor test. Pairing itself requires an internet connection.
