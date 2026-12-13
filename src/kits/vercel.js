@@ -1,0 +1,345 @@
+import {
+  kit,
+  panel,
+  rect,
+  dot,
+  text,
+  center,
+  right,
+  button,
+  icon,
+  paper,
+  ink,
+  muted,
+  soft,
+  edge,
+} from './layers.js'
+
+const ai = kit(
+  'Vercel',
+  (slug) => 'https://elements.ai-sdk.dev/components/' + slug,
+  'vercel ai sdk elements chatbot assistant',
+)
+const geist = kit('Vercel', (slug) => 'https://vercel.com/geist/' + slug, 'vercel geist')
+const sdk = kit(
+  'Vercel',
+  (slug) => 'https://ui-sdk.dev/docs/react/components/' + slug,
+  'vercel labs ui sdk @ui-sdk/react primitive',
+)
+const blue = '#0068d6',
+  sky = '#eaf4ff',
+  green = '#057748',
+  mint = '#dcf8e9',
+  dim = '#ababaf'
+const mono = (s, x, y, w, size = 13, color = paper) => ({
+  ...text(s, x, y, w, size, color),
+  font: 'monospace',
+})
+const line = (y) => rect(0, y, 344, 1, edge)
+const header = (symbol, s) => [
+  icon(symbol, 16, 25, 18),
+  text(s, 43, 25, 237, 15, ink, true),
+  icon('ChevronUp', 309, 25, 18, muted),
+  line(50),
+]
+
+export const vercel = [
+  ai(
+    'AI prompt composer',
+    'prompt-input',
+    'chat file attachments model send microphone',
+    panel(358, 156, 19),
+    rect(14, 14, 159, 32, soft, 9),
+    icon('FileText', 23, 30, 16, muted),
+    text('brief.pdf', 47, 30, 89, 13),
+    icon('X', 147, 30, 15, muted),
+    text('Summarize the design brief', 17, 72, 325, 16),
+    dot(32, 124, 34, soft),
+    icon('Plus', 22, 124, 20),
+    text('Auto', 64, 124, 39, 14, ink, true),
+    icon('ChevronDown', 106, 124, 15, muted),
+    icon('Mic', 270, 124, 19, muted),
+    dot(324, 124, 38, ink),
+    icon('ArrowUp', 313, 124, 22, paper),
+  ),
+  ai(
+    'Assistant message branch',
+    'message',
+    'chat answer response pagination regenerate copy',
+    panel(350, 209, 14),
+    rect(83, 16, 250, 42, soft, 19),
+    center('When does the train leave?', 85, 37, 246, 15),
+    text('The last train to Kyoto leaves at', 17, 95, 316, 16),
+    text('9:12 PM from platform 4.', 17, 119, 316, 16, ink, true),
+    icon('ChevronLeft', 13, 174, 18, muted),
+    center('2 / 3', 35, 174, 42, 13, muted),
+    icon('ChevronRight', 80, 174, 18, muted),
+    ['Copy', 'RefreshCw', 'Share'].map((s, i) => icon(s, 120 + 38 * i, 174, 17, muted)),
+  ),
+  ai(
+    'AI model selector',
+    'model-selector',
+    'llm model search dropdown menu',
+    panel(312, 239, 14),
+    icon('Search', 17, 27, 18, muted),
+    text('Search models', 46, 27, 210, 15, muted),
+    icon('X', 278, 27, 16, muted),
+    rect(0, 53, 312, 1, edge),
+    text('Recent', 16, 78, 232, 13, muted, true),
+    [
+      ['Zap', 'Flash', 'Fast'],
+      ['Layers', 'Atlas', 'Reasoning'],
+      ['Image', 'Prism', 'Vision'],
+    ].map(([symbol, s, tag], i) => {
+      const cy = 119 + 45 * i
+      return [
+        i === 1 ? rect(8, cy - 21, 296, 42, soft, 8) : [],
+        icon(symbol, 20, cy, 19),
+        text(s, 50, cy, 105, 15, ink, i === 1),
+        right(tag, 161, cy, 97, 13, muted),
+        i === 1 ? icon('Check', 273, cy, 18) : [],
+      ]
+    }),
+  ),
+  ai(
+    'Agent checklist plan',
+    'plan',
+    'steps task progress todo',
+    panel(344, 222),
+    header('List', 'Migration plan'),
+    [
+      ['Audit current routes', 'CircleCheck', green],
+      ['Map redirects', 'CircleCheck', green],
+      ['Update internal links', 'Loader', blue],
+      ['Run link checks', 'Clock', muted],
+    ].map(([s, symbol, c], i) => [
+      icon(symbol, 17, 75 + i * 34, 17, c),
+      text(s, 45, 75 + i * 34, 274, 14, i < 2 ? muted : ink, i === 2),
+    ]),
+    rect(17, 201, 310, 5, soft, 2),
+    rect(17, 201, 155, 5, ink, 2),
+  ),
+  ai(
+    'Tool approval request',
+    'confirmation',
+    'agent confirmation permissions allow decline',
+    panel(344, 182),
+    icon('Calendar', 18, 29, 20),
+    text('Add event to calendar?', 48, 29, 275, 16, ink, true),
+    text('Design review with Noor', 18, 69, 309, 15),
+    text('Friday, May 14  ·  10:00–10:30 AM', 18, 92, 312, 14, muted),
+    button('Decline', 128, 128, 94, 36, paper, ink, 8, 14, edge),
+    button('Allow', 232, 128, 94, 36),
+  ),
+  ai(
+    'Answer source list',
+    'sources',
+    'research search citations references links',
+    panel(344, 177),
+    header('BookOpen', '3 sources'),
+    [
+      ['FileText', '2026 visitor guide'],
+      ['MapPin', 'Trail maps and access'],
+      ['Globe', 'Park service updates'],
+    ].map(([symbol, s], i) => [
+      icon(symbol, 18, 74 + i * 38, 17, muted),
+      text(s, 46, 74 + i * 38, 240, 14),
+      icon('Link', 311, 74 + i * 38, 15, muted),
+    ]),
+  ),
+  ai(
+    'Tool execution result',
+    'tool',
+    'agent action call status output weather',
+    panel(344, 163),
+    icon('Settings', 17, 26, 18),
+    text('getForecast', 45, 26, 146, 15, ink, true),
+    button('Complete', 212, 13, 88, 26, mint, green, 13, 12),
+    icon('ChevronUp', 309, 26, 17),
+    line(52),
+    text('Input', 17, 78, 79, 13, muted),
+    mono('Lisbon, PT', 100, 78, 222, 14, ink),
+    rect(12, 101, 320, 49, soft, 8),
+    icon('Sun', 25, 126, 22),
+    text('21°C', 57, 126, 73, 17, ink, true),
+    right('Clear skies', 138, 126, 179, 14, muted),
+  ),
+  ai(
+    'Syntax code block',
+    'code-block',
+    'typescript code snippet copy',
+    panel(344, 155, 12, '#151515', '#292929'),
+    text('TypeScript', 16, 24, 235, 14, paper, true),
+    icon('Copy', 308, 24, 18, dim),
+    rect(0, 47, 344, 1, '#343434'),
+    mono('function total(items: string[]) {', 16, 72, 310, 14, '#ff9bba'),
+    mono('  return items.length', 16, 99, 310, 14, '#92cbff'),
+    mono('}', 16, 126, 310, 14),
+  ),
+  ai(
+    'Build terminal',
+    'terminal',
+    'console logs command line deployment',
+    panel(344, 175, 12, '#090909', '#252525'),
+    ['#ff726a', '#eabc52', '#52bd77'].map((c, i) => dot(20 + i * 17, 22, 10, c)),
+    center('Terminal', 92, 22, 160, 13, dim),
+    icon('Maximize', 308, 22, 16, dim),
+    rect(0, 43, 344, 1, '#2d2d2d'),
+    mono('$ npm run test', 16, 69, 308, 14),
+    mono('PASS   tests/editor.test.js', 16, 94, 308, 14, '#73df9e'),
+    mono('12 passed in 1.42s', 16, 119, 308, 14, dim),
+    mono('$', 16, 146, 16, 14),
+    rect(32, 139, 8, 14, paper),
+  ),
+  ai(
+    'Voice recording input',
+    'mic-selector',
+    'speech audio level waveform microphone selector',
+    panel(342, 123, 14),
+    icon('Mic', 16, 30, 20),
+    text('Studio microphone', 47, 30, 238, 15, ink, true),
+    icon('ChevronsUpDown', 306, 30, 18, muted),
+    rect(16, 57, 310, 50, soft, 9),
+    [
+      6, 13, 9, 23, 18, 30, 24, 12, 9, 16, 11, 19, 32, 21, 11, 15, 9, 17, 31, 27, 12, 6, 11, 7, 13, 9, 19, 23,
+      16, 6, 8, 16, 12, 7, 5,
+    ].map((h, i) => rect(31 + 8 * i, 82 - h / 2, 4, h, i < 24 ? ink : '#c1c1ca', 2)),
+  ),
+  geist(
+    'Deployment status list',
+    'status-dot',
+    'project preview production ready building queued',
+    panel(344, 192, 10),
+    text('Deployments', 16, 25, 230, 16, ink, true),
+    right('View all', 248, 25, 80, 13, blue),
+    line(50),
+    [
+      ['Production', 'Ready', '#19a66c'],
+      ['Preview', 'Building', '#d28302'],
+      ['Staging', 'Queued', dim],
+    ].map(([s, state, c], i) => {
+      const y = 74 + 46 * i
+      return [
+        text(s, 16, y, 145, 14),
+        dot(199, y, 9, c),
+        text(state, 214, y, 84, 14, muted),
+        icon('ChevronRight', 311, y, 16, muted),
+      ]
+    }),
+  ),
+  geist(
+    'Project name fieldset',
+    'fieldset',
+    'project settings save input form',
+    panel(344, 211, 11),
+    text('Project name', 18, 29, 300, 18, ink, true),
+    text('Used in your preview URLs.', 18, 59, 308, 14, muted),
+    rect(18, 88, 308, 39, paper, 7, '#c5c5ca'),
+    text('north-star', 30, 108, 280, 15),
+    line(151),
+    text('Up to 100 characters', 18, 181, 212, 13, muted),
+    button('Save', 254, 164, 72, 34),
+  ),
+  geist(
+    'Environment choicebox',
+    'choicebox',
+    'radio environment hosting preview production',
+    panel(344, 185, 11),
+    [
+      ['Preview', 'Test with a private link'],
+      ['Production', 'Publish to your domain'],
+    ].map(([s, hint], i) => {
+      const y = 12 + i * 84
+      return [
+        rect(12, y, 320, 76, i ? paper : sky, 9, i ? edge : blue),
+        dot(36, y + 27, 17, i ? dim : blue),
+        dot(36, y + 27, i ? 15 : 7, paper),
+        text(s, 56, y + 26, 250, 15, ink, true),
+        text(hint, 56, y + 49, 250, 14, muted),
+      ]
+    }),
+  ),
+  sdk(
+    'One-time code input',
+    'otp-input',
+    'verification two factor login auth otp',
+    panel(342, 205),
+    text('Enter your code', 18, 30, 306, 20, ink, true),
+    text('We sent a text to ••• ••• 0142.', 18, 61, 306, 14, muted),
+    ['7', '2', '8', '6', '', ''].map((s, i) => {
+      const x = 18 + 51 * i + (i > 2 ? 6 : 0)
+      return [
+        rect(x, 93, 45, 52, paper, 9, i === 4 ? blue : edge),
+        s ? center(s, x, 119, 45, 22, ink, true) : [],
+        i === 4 ? rect(x + 22, 108, 1, 22, blue) : [],
+      ]
+    }),
+    center('Resend in 24 seconds', 18, 175, 306, 13, muted),
+  ),
+  sdk(
+    'File upload drop zone',
+    'file-input',
+    'attachment choose file progress drag drop',
+    panel(344, 215),
+    rect(13, 13, 318, 121, soft, 10),
+    icon('Upload', 160, 43, 24),
+    center('Drop a file or browse', 20, 78, 304, 16, ink, true),
+    center('PNG or PDF up to 10 MB', 20, 104, 304, 13, muted),
+    icon('FileText', 19, 172, 23),
+    text('Brand guide.pdf', 56, 161, 204, 14, ink, true),
+    text('2.4 MB', 56, 184, 175, 13, muted),
+    icon('X', 306, 172, 18, muted),
+  ),
+  sdk(
+    'Mention token input',
+    'token-input',
+    'people field assignees tags chips',
+    panel(344, 110),
+    text('Reviewers', 16, 25, 310, 14, ink, true),
+    rect(16, 47, 312, 46, paper, 9, '#b4b4bf'),
+    ['Maya', 'Oliver'].map((s, i) => {
+      const x = 23 + i * 100
+      return [rect(x, 55, 94, 30, sky, 8), text(s, x + 10, 70, 58, 14, blue), icon('X', x + 70, 70, 15, blue)]
+    }),
+    rect(227, 60, 1, 20, ink),
+    icon('ChevronDown', 299, 70, 17, muted),
+  ),
+  sdk(
+    'Workspace file tree',
+    'tree',
+    'file browser explorer branch folders nested',
+    panel(287, 251),
+    text('Workspace', 16, 26, 204, 16, ink, true),
+    icon('FolderPlus', 250, 26, 18, muted),
+    rect(24, 82, 1, 103, edge),
+    rect(46, 119, 1, 65, edge),
+    [
+      ['FolderOpen', 'website', 0],
+      ['FolderOpen', 'assets', 1],
+      ['Image', 'cover.png', 2],
+      ['Image', 'mark.svg', 2],
+      ['FileText', 'index.html', 1],
+    ].map(([symbol, s, depth], i) => {
+      const x = 16 + depth * 22,
+        cy = 68 + i * 37
+      return [
+        i === 3 ? rect(53, cy - 16, 222, 32, sky, 7) : [],
+        i < 2 ? icon('ChevronDown', x, cy, 16, muted) : [],
+        icon(symbol, x + 22, cy, 18, i === 3 ? blue : muted),
+        text(s, x + 49, cy, 147, 14, i === 3 ? blue : ink, i === 3),
+      ]
+    }),
+  ),
+  sdk(
+    'Feedback star rating',
+    'rating',
+    'review satisfaction score stars',
+    panel(303, 158),
+    center('How was the session?', 14, 31, 275, 17, ink, true),
+    Array.from({ length: 5 }, (_, i) => ({
+      ...icon('Star', 47 + 45 * i, 81, 29, i < 4 ? '#e49606' : dim),
+      ...(i < 4 ? { fill: '#ffb51e' } : {}),
+    })),
+    center('4 of 5  ·  Good', 14, 128, 275, 14, muted),
+  ),
+]

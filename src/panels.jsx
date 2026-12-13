@@ -44,11 +44,54 @@ import { B } from './ui'
 import { Scene } from './art'
 import { PencilTest } from './PencilTest'
 import { elements } from './catalog'
+import { kits } from './kits'
 import { devices } from './devices'
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
-export const all = [...sets, ...elements]
+export const all = [...kits, ...sets, ...elements]
+const kitGroups = [...new Set(kits.map((k) => k.category))]
+const normalize = (s) =>
+  s
+    .toLowerCase()
+    .replace(/[×]/g, 'x')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+const indexed = new WeakMap()
+function searchEntries(list, cat, q) {
+  const key = normalize(q)
+  const terms = key.split(/\s+/)
+  const exact = [],
+    starts = [],
+    matches = []
+  for (const entry of list) {
+    if (cat !== 'All' && entry.category !== cat) continue
+    if (!q) {
+      matches.push(entry)
+      continue
+    }
+    let entryInfo = indexed.get(entry)
+    if (!entryInfo) {
+      const name = normalize(entry.name)
+      const tokens = [
+        entry.name,
+        entry.category,
+        entry.note,
+        entry.keywords,
+        entry.w + 'x' + entry.h,
+        entry.w,
+        entry.h,
+        entry.unit,
+      ].filter(Boolean)
+      entryInfo = { name, haystack: normalize(tokens.join(' ')) }
+      indexed.set(entry, entryInfo)
+    }
+    if (entryInfo.name === key) exact.push(entry)
+    else if (entryInfo.name.startsWith(key)) starts.push(entry)
+    else if (terms.every((term) => entryInfo.haystack.includes(term))) matches.push(entry)
+  }
+  return [...exact, ...starts, ...matches]
+}
 
 function Row({ children, icon: Icon, onClick, active, disabled, index }) {
   return (
@@ -147,7 +190,16 @@ function Library({ E: e }) {
   useLayoutEffect(() => {
     current.current = e
   })
-  return <Picker editor={current} tab={e.tab} custom={e.custom} color={e.color} />
+  return (
+    <Picker
+      key={e.quickInsert}
+      quick={!!e.quickInsert}
+      editor={current}
+      tab={e.tab}
+      custom={e.custom}
+      color={e.color}
+    />
+  )
 }
 
 const Tile = memo(function Tile({ entry, index, frame, rot, data, weight, color, editor }) {
@@ -288,7 +340,7 @@ function Results({ entries, renderLayer, ...tile }) {
   )
 }
 
-const Picker = memo(function Picker({ tab, editor, custom, color }) {
+const Picker = memo(function Picker({ tab, editor, custom, color, quick }) {
   const [query, search] = useState(''),
     [cat, category] = useState('All'),
     [weight, setWeight] = useState('tabler-outline'),
@@ -323,10 +375,7 @@ const Picker = memo(function Picker({ tab, editor, custom, color }) {
   const list = useMemo(() => (isFrame ? devices : [...custom, ...all]), [custom, isFrame])
   const q = query.trim().toLowerCase()
   const filtered = useMemo(() => {
-    if (!sym)
-      return list.filter(
-        (o) => (cat === 'All' || o.category === cat) && (o.name + ' ' + o.category).toLowerCase().includes(q),
-      )
+    if (!sym) return searchEntries(list, cat, q)
     if (!data) return []
     const names = Object.keys(data)
     if (!q) return names
@@ -365,7 +414,23 @@ const Picker = memo(function Picker({ tab, editor, custom, color }) {
         <label className="search">
           <Search size={17} />
           <input
+            autoFocus={quick}
             aria-label={'Search ' + tab.toLowerCase()}
+            onKeyDown={(ev) => {
+              if (ev.nativeEvent.isComposing) return
+              if (ev.key === 'Escape') {
+                ev.preventDefault()
+                editor.current.setPanel(null)
+                return
+              }
+              if (!filtered.length || !['Enter', 'ArrowDown'].includes(ev.key)) return
+              ev.preventDefault()
+              const first = ev.currentTarget
+                .closest('.library')
+                .querySelector('.picker-results [data-index="0"]')
+              if (ev.key === 'Enter') first?.click()
+              else first?.focus()
+            }}
             placeholder={'Search ' + tab.toLowerCase()}
             value={query}
             onChange={(e) => search(e.target.value)}
@@ -394,6 +459,28 @@ const Picker = memo(function Picker({ tab, editor, custom, color }) {
           </select>
         )}
       </div>
+      {tab === 'Elements' && (
+        <div className="kit-filters" role="group" aria-label="Design kits">
+          {kitGroups.map((name) => (
+            <button
+              key={name}
+              aria-label={name}
+              title={name}
+              aria-pressed={cat === name}
+              onClick={() => {
+                category(cat === name ? 'All' : name)
+                search('')
+              }}
+            >
+              {name.startsWith('Meta')
+                ? 'Meta'
+                : name.startsWith('Vercel')
+                  ? 'Vercel'
+                  : name.replace(' UI', '')}
+            </button>
+          ))}
+        </div>
+      )}
       {isFrame && (
         <div className="picker-frame">
           <Toggle label="Rotate frames" value={rot} change={rotate} />
@@ -418,6 +505,9 @@ const Picker = memo(function Picker({ tab, editor, custom, color }) {
             ? 'Could not load symbols'
             : 'Loading symbols…'
           : filtered.length + ' ' + tab.toLowerCase()}
+        {tab === 'Elements' && (
+          <span className="key-tip">{q ? 'Enter to insert first match' : '/ to search elements'}</span>
+        )}
       </small>
       {failed ? (
         <button
@@ -449,6 +539,8 @@ const Picker = memo(function Picker({ tab, editor, custom, color }) {
 function Style({ E: e }) {
   const o = e.first
   if (!o) return <p>Select an object to edit its style.</p>
+  // Look up the shipped reference. Imported documents cannot supply URLs.
+  const kit = o.kit && kits.find((k) => k.category === o.kit && k.name === o.kitName)
   const one = e.selected.length === 1,
     frame = o.type === 'frame',
     text = o.type === 'text',
@@ -468,6 +560,11 @@ function Style({ E: e }) {
     )
   return (
     <>
+      {kit && (
+        <a className="kit-reference" href={kit.source} target="_blank" rel="noopener noreferrer">
+          {kit.category} · {kit.name} ↗
+        </a>
+      )}
       {one && <Field label="Name" type="text" value={o.name || o.type} change={(v) => patch({ name: v })} />}
       <div className="inline">
         <B name="Duplicate" icon={Copy} onClick={() => e.act('duplicate')} />

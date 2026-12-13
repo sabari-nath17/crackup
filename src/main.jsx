@@ -151,7 +151,8 @@ function Editor({ project, save, notify, back }) {
     [protoTarget, target] = useState(null)
   const [tool, setTool] = useState('select'),
     [panel, setPanel] = useState(null),
-    [tab, setTab] = useState('Frames')
+    [tab, setTab] = useState('Frames'),
+    [quickInsert, setQuickInsert] = useState(0)
   const [styles, setStyles] = useState({}),
     [color, setColor] = useState(purple),
     [editor, edit] = useState(null),
@@ -359,6 +360,7 @@ function Editor({ project, save, notify, back }) {
         photo.current.click()
         break
       case 'library':
+        setQuickInsert(0)
         setTab(arg || 'Frames')
         setPanel('library')
         break
@@ -526,6 +528,7 @@ function Editor({ project, save, notify, back }) {
   }
   const E = {
     cam,
+    quickInsert,
     setCam: camera.move,
     camera,
     selectedIds,
@@ -605,6 +608,13 @@ function Editor({ project, save, notify, back }) {
         return
       }
       if (preview || editor) return
+      if (!state.drag && !state.touch.size && ((!mod && !e.altKey && k === '/') || (mod && k === 'k'))) {
+        e.preventDefault()
+        setTab('Elements')
+        setQuickInsert((n) => n + 1)
+        setPanel('library')
+        return
+      }
       if (k === ' ') {
         e.preventDefault()
         state.space = true

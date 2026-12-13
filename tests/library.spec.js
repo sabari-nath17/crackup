@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { kits } from '../src/kits.js'
 test('each picker card can be inserted from the real library', async ({ page: p }) => {
   test.setTimeout(180000)
   p.on('pageerror', (e) => {
@@ -51,7 +52,7 @@ test('each picker card can be inserted from the real library', async ({ page: p 
     }
     return names.length
   })
-  expect(inserted).toBe(424)
+  expect(inserted).toBe(424 + kits.length)
 })
 test('all symbol variations have non-empty path geometry', async ({ page: p }) => {
   await p.goto('/')

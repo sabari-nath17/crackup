@@ -1,0 +1,218 @@
+import {
+  kit,
+  panel,
+  rect,
+  dot,
+  text,
+  center,
+  right,
+  button,
+  icon,
+  gradient,
+  paper,
+  ink,
+  muted,
+  soft,
+  edge,
+} from './layers.js'
+
+const frost = kit(
+  'Frosted UI',
+  (slug) => 'https://github.com/whopio/frosted-ui/tree/main/packages/frosted-ui/src/components/' + slug,
+  'whop frosted ui',
+)
+const orange = '#e45419',
+  peach = '#fff0e4',
+  spice = '#aa390a',
+  berry = '#9e2758',
+  green = '#097847',
+  mint = '#ddf9eb'
+const initial = (s, x, y, fill, color) => [
+  dot(x, y, 36, paper),
+  dot(x, y, 32, fill),
+  center(s, x - 13, y, 26, 12, color, true),
+]
+const toggle = (x, y, on) => [
+  rect(x, y - 12, 42, 24, on ? orange : '#c6c6cf', 12),
+  dot(x + (on ? 30 : 12), y, 18, paper),
+]
+
+export const frosted = [
+  frost(
+    'Virtual spending card',
+    'credit-card',
+    'payment wallet debit balance visa',
+    gradient(rect(0, 0, 332, 194, '#342032', 20), '#ae4226', 14),
+    gradient(dot(257, 96, 146, '#ff9d61'), '#a54031', 112),
+    gradient(dot(257, 96, 112, '#ffbf7d'), '#de5332', 145),
+    gradient(dot(257, 96, 78, '#ffdfb7'), '#ff7843', 85),
+    icon('Zap', 21, 31, 23, paper),
+    text('Ember', 51, 31, 118, 19, paper, true),
+    rect(23, 72, 38, 28, '#f3cb8f', 6),
+    rect(34, 72, 1, 28, '#bb8958'),
+    rect(48, 72, 1, 28, '#bb8958'),
+    rect(23, 85, 38, 1, '#bb8958'),
+    text('••••   4826', 22, 130, 150, 22, paper, true),
+    text('MIRA PATEL', 22, 166, 160, 13, paper, true),
+    right('09 / 29', 206, 166, 104, 14, paper, true),
+  ),
+  frost(
+    'Channel member stack',
+    'avatar-stack',
+    'community invite profile group people',
+    panel(328, 142, 18),
+    text('Design circle', 18, 28, 207, 18, ink, true),
+    icon('Ellipsis', 286, 28, 22, muted),
+    text('14 members  ·  3 online', 18, 53, 268, 14, muted),
+    initial('JL', 34, 104, peach, spice),
+    initial('KN', 61, 104, '#ffe1ee', berry),
+    initial('TR', 88, 104, mint, green),
+    initial('+11', 115, 104, soft, muted),
+    button('Invite', 216, 85, 94, 38, peach, spice, 12),
+  ),
+  frost(
+    'Member source breakdown',
+    'stacked-horizontal-bar-chart',
+    'horizontal stacked chart analytics traffic referrals',
+    panel(338, 222, 18),
+    text('New members', 20, 29, 206, 16, ink, true),
+    right('30 days', 232, 29, 86, 13, muted),
+    text('1,250', 20, 69, 128, 32, ink, true),
+    button('+25%', 144, 58, 61, 24, mint, green, 12, 12),
+    [
+      [20, 176, orange],
+      [199, 88, '#ffb34c'],
+      [290, 28, '#8253cf'],
+    ].map(([x, w, c]) => rect(x, 103, w, 14, c, 5)),
+    [
+      ['Direct', 750, orange],
+      ['Referrals', 375, '#ffb34c'],
+      ['Search', 125, '#8253cf'],
+    ].map(([s, n, c], i) => {
+      const cy = 141 + i * 29
+      return [
+        dot(25, cy, 10, c),
+        text(s, 40, cy, 160, 14),
+        right(String(n), 201, cy, 55, 14, ink, true),
+        right(n / 12.5 + '%', 265, cy, 53, 14, muted),
+      ]
+    }),
+  ),
+  frost(
+    'Payout review callout',
+    'callout',
+    'warning alert banner action verification',
+    panel(350, 124, 16, peach, '#ffdac1'),
+    icon('Info', 16, 26, 20, spice),
+    text('Payout on hold', 46, 26, 252, 15, spice, true),
+    text('Confirm your address to resume.', 46, 51, 289, 14, '#7b321b'),
+    button('Review details', 46, 75, 137, 34, paper, spice, 10, 13),
+    icon('X', 316, 25, 16, spice),
+  ),
+  frost(
+    'Orders filter chips',
+    'filter-chip',
+    'filter active tags ecommerce sort reset',
+    panel(346, 109, 16),
+    icon('ListFilter', 16, 26, 19),
+    text('Filter orders', 43, 26, 186, 16, ink, true),
+    right('Clear all', 242, 26, 87, 13, spice, true),
+    [
+      ['Paid', 16, 77],
+      ['Online', 101, 94],
+      ['This week', 203, 126],
+    ].map(([s, x, w], i) => [
+      rect(x, 56, w, 36, i === 2 ? soft : peach, 12),
+      text(s, x + 12, 74, w - 39, 13, i === 2 ? ink : spice, true),
+      icon(i === 2 ? 'ChevronDown' : 'X', x + w - 25, 74, 15, i === 2 ? muted : spice),
+    ]),
+  ),
+  frost(
+    'Sales notification switches',
+    'switch',
+    'preferences settings toggles alerts',
+    panel(330, 213, 18),
+    text('Sales alerts', 18, 29, 270, 18, ink, true),
+    [
+      ['Bell', 'Push notifications'],
+      ['Mail', 'Daily email digest'],
+      ['Volume2', 'Play a sound'],
+    ].map(([symbol, s], i) => {
+      const cy = 78 + 52 * i
+      return [
+        rect(18, cy - 26, 294, 1, edge),
+        icon(symbol, 18, cy, 20, muted),
+        text(s, 50, cy, 190, 15),
+        toggle(270, cy, i !== 1),
+      ]
+    }),
+  ),
+  frost(
+    'Product actions menu',
+    'dropdown-menu',
+    'context duplicate copy archive delete',
+    panel(232, 214, 15),
+    [
+      ['Link', 'Copy product link'],
+      ['Copy', 'Duplicate'],
+      ['Folder', 'Move to'],
+      ['Archive', 'Archive'],
+      ['Trash2', 'Delete'],
+    ].map(([symbol, s], i) => {
+      const cy = 27 + 38 * i + (i === 4 ? 8 : 0)
+      return [
+        i === 0 ? rect(7, cy - 18, 218, 36, soft, 10) : [],
+        icon(symbol, 18, cy, 18, i === 4 ? '#c42c39' : muted),
+        text(s, 46, cy, 146, 14, i === 4 ? '#c42c39' : ink),
+        i === 2 ? icon('ChevronRight', 197, cy, 16, muted) : [],
+        i === 4 ? rect(14, cy - 24, 204, 1, edge) : [],
+      ]
+    }),
+  ),
+  frost(
+    'Creator launch progress',
+    'progress',
+    'onboarding checklist progress meter setup',
+    panel(332, 158, 18),
+    icon('Flag', 18, 30, 20, spice),
+    text('Launch checklist', 48, 30, 189, 16, ink, true),
+    right('3 of 4', 244, 30, 69, 14, muted),
+    rect(18, 58, 296, 10, soft, 5),
+    rect(18, 58, 222, 10, orange, 5),
+    rect(14, 87, 304, 57, peach, 13),
+    icon('CreditCard', 28, 115, 21, spice),
+    text('Connect a payout account', 60, 115, 213, 14, spice, true),
+    icon('ChevronRight', 288, 115, 17, spice),
+  ),
+  frost(
+    'Balance transfer drawer',
+    'drawer',
+    'cash out withdraw bank sheet amount',
+    panel(352, 306, 22),
+    rect(154, 10, 44, 5, edge, 2.5),
+    center('Transfer funds', 16, 46, 320, 17, ink, true),
+    center('$420.00', 16, 101, 320, 39, ink, true),
+    center('Available to withdraw', 16, 140, 320, 14, muted),
+    rect(18, 170, 316, 60, soft, 14),
+    icon('CreditCard', 32, 200, 22),
+    text('Debit card •• 9382', 66, 191, 220, 14, ink, true),
+    text('Arrives in minutes', 66, 211, 220, 13, muted),
+    icon('ChevronsUpDown', 300, 200, 18, muted),
+    button('Transfer $420.00', 18, 246, 316, 42, '#c7430b', paper, 13, 16),
+  ),
+  frost(
+    'Earnings period control',
+    'segmented-control',
+    'tabs revenue 7d 30d 90d all time',
+    panel(328, 143, 18),
+    text('Net earnings', 16, 25, 230, 14, muted),
+    text('$3,218.49', 16, 59, 202, 28, ink, true),
+    icon('TrendingUp', 232, 59, 19, green),
+    right('8.2%', 254, 59, 58, 14, green, true),
+    rect(16, 87, 296, 40, soft, 12),
+    rect(92, 90, 71, 34, paper, 10, edge),
+    ['7D', '30D', '90D', 'All time'].map((s, i) =>
+      center(s, 16 + i * 74, 107, 74, 13, i === 1 ? spice : muted, i === 1),
+    ),
+  ),
+]

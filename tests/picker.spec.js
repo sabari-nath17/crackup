@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { kits } from '../src/kits.js'
 
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 
@@ -10,7 +11,7 @@ test('scroll the full library without mounting offscreen cards and reset after f
   const results = page.locator('.picker-results')
   for (const [tab, selector, total, max] of [
     ['Frames', '.card', 97, 24],
-    ['Elements', '.card', 327, 24],
+    ['Elements', '.card', 327 + kits.length, 24],
     ['Symbols', '.symbols button', 5579, 110],
   ]) {
     await button(page, tab).click()

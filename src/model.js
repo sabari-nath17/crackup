@@ -69,6 +69,7 @@ export function instantiate(el, x, y) {
     id: uid(),
     name: el.name,
     swift: el.swift,
+    ...(el.source ? { kit: el.category, kitName: el.name } : {}),
     x: x + o.x,
     y: y + o.y,
   }))
