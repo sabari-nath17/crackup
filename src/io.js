@@ -1,4 +1,19 @@
 const backupKey = 'crackup.projects.v1'
+const recoveryKey = 'crackup.pending.v1'
+let recovered
+
+// A page can be discarded before even the first IndexedDB callback runs.
+// Write only unsaved rows synchronously on exit, never during a drawing gesture.
+export function checkpoint(projects, cloud = null) {
+  try {
+    const rows = projects.filter((p) => committed?.records.get(p.id) !== p)
+    const data = JSON.stringify({ savedAt: Date.now(), cloud, ids: projects.map((p) => p.id), rows })
+    localStorage.setItem(recoveryKey, data)
+    recovered = data
+  } catch {
+    // The async write is still attempted if this exceeds localStorage quota.
+  }
+}
 
 // The editor replaces each changed project immutably. Keep identity checks scoped
 // to the last committed generation so another tab cannot invalidate our cache.
@@ -97,6 +112,14 @@ export async function saveProjects(projects, cloud = null) {
     }
     try {
       localStorage.removeItem(backupKey)
+      if (
+        recovered &&
+        localStorage.getItem(recoveryKey) === recovered &&
+        snapshot.savedAt > JSON.parse(recovered).savedAt
+      ) {
+        localStorage.removeItem(recoveryKey)
+        recovered = null
+      }
     } catch {
       // IndexedDB committed even if localStorage is disabled.
     }
@@ -118,13 +141,24 @@ export async function loadLibrary() {
   } catch {
     // Missing, corrupt, or unavailable backup.
   }
-  if (
-    Array.isArray(backup?.projects) &&
-    (!Array.isArray(saved?.projects) || backup.savedAt >= saved.savedAt)
-  ) {
-    return backup
+  const latest =
+    Array.isArray(backup?.projects) && (!Array.isArray(saved?.projects) || backup.savedAt >= saved.savedAt)
+      ? backup
+      : saved
+  try {
+    recovered = localStorage.getItem(recoveryKey)
+    const pending = JSON.parse(recovered)
+    if (pending && (!latest || pending.savedAt >= latest.savedAt)) {
+      const byId = new Map((latest?.projects ?? []).map((p) => [p.id, p]))
+      for (const row of pending.rows) byId.set(row.id, row)
+      const projects = pending.ids.map((id) => byId.get(id))
+      if (!projects.includes(undefined)) return { projects, savedAt: pending.savedAt, cloud: pending.cloud }
+    }
+  } catch {
+    // Ignore incomplete recovery records. Keep the last committed snapshot.
+    recovered = null
   }
-  return Array.isArray(saved?.projects) ? saved : null
+  return Array.isArray(latest?.projects) ? latest : null
 }
 
 function filename(name) {

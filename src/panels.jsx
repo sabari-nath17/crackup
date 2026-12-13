@@ -552,7 +552,7 @@ function Style({ E: e }) {
       ['font', 'fontSize', 'fill', 'bold', 'italic', 'align', 'underline'].map((k) => [k, o[k]]),
     )
   const toggle = (label, k) => <Toggle label={label} value={o[k]} change={(v) => patch({ [k]: v })} />
-  if (o.locked)
+  if (e.selected.some((item) => item.locked))
     return (
       <Row icon={LockOpen} onClick={() => patch({ locked: false }, true)}>
         Unlock
@@ -580,7 +580,7 @@ function Style({ E: e }) {
               {group ? 'Ungroup' : 'Group'}
             </Row>
           )}
-          {e.selected.length >= 3 && !group && (
+          {new Set(e.selected.map((item) => item.group || item)).size >= 3 && (
             <>
               <Row onClick={() => e.act('distribute', 'x')}>Distribute horizontally</Row>
               <Row onClick={() => e.act('distribute', 'y')}>Distribute vertically</Row>
@@ -1084,6 +1084,9 @@ export function Panel({ E: e }) {
                   change={(eraseObjects) => e.prefs({ eraseObjects })}
                 />
                 <p>
+                  {e.settings.penOnly
+                    ? 'Touch is disabled. '
+                    : 'One finger erases. Two fingers move the canvas. '}
                   {e.settings.partial
                     ? 'Cut only along the eraser path.'
                     : 'Remove whole strokes and drawn shapes.'}{' '}
@@ -1149,6 +1152,7 @@ export function Panel({ E: e }) {
             <Row
               icon={Play}
               onClick={() => {
+                e.selectTool('select')
                 e.target('start')
                 close()
               }}
@@ -1158,9 +1162,15 @@ export function Panel({ E: e }) {
             {o && o.type !== 'frame' ? (
               <>
                 <h4>{o.text || o.name || o.type}</h4>
+                {o.hotspot && !o.locked && (
+                  <Row icon={Trash2} onClick={() => e.act('delete')}>
+                    Delete hotspot
+                  </Row>
+                )}
                 <Row
                   icon={Link}
                   onClick={() => {
+                    e.selectTool('select')
                     e.target('link')
                     close()
                   }}

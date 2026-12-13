@@ -146,6 +146,12 @@ export function Toolbar({ E: e }) {
         />
         <B name="Pan" icon={Hand} active={e.tool === 'pan'} onClick={() => e.selectTool('pan')} />
         <i />
+        <B
+          name="Draw hotspot"
+          icon={Scan}
+          active={e.tool === 'hotspot'}
+          onClick={() => e.selectTool('hotspot')}
+        />
         <B icon={Link} name="Interactions" onClick={toggle(e, 'prototype')}>
           Interactions
         </B>
@@ -185,11 +191,13 @@ export function Overlays({ E: e }) {
     return <B name="Exit focus" icon={Focus} onClick={() => e.setFocus(false)} className="float exitFocus" />
   const hint = e.protoTarget
     ? 'Choose a frame'
-    : e.tool === 'text'
-      ? 'Tap to add text'
-      : e.multi
-        ? 'Select multiple objects'
-        : ''
+    : e.tool === 'hotspot'
+      ? 'Draw a hotspot inside a frame'
+      : e.tool === 'text'
+        ? 'Tap to add text'
+        : e.multi
+          ? 'Select multiple objects'
+          : ''
   return (
     <>
       {e.frames.length > 1 && (
@@ -224,6 +232,12 @@ export function Overlays({ E: e }) {
           onClick={() => e.setLocked(!e.locked)}
         />
       </div>
+      {!e.panel && e.tool === 'eraser' && (
+        <button className="hint float" onClick={() => e.setPanel('pen')}>
+          {e.settings.partial ? 'Partial eraser' : 'Stroke eraser'} · {e.style.size}{' '}
+          <SlidersHorizontal size={16} />
+        </button>
+      )}
       {hint && (
         <button
           className="hint float"
@@ -241,7 +255,11 @@ export function Overlays({ E: e }) {
           <B name="Style" icon={SlidersHorizontal} onClick={() => e.setPanel('style')} />
           <B name="Duplicate" icon={Copy} onClick={() => e.act('duplicate')} />
           <B name="Multi-select" icon={Scan} active={e.multi} onClick={() => e.setMulti(!e.multi)} />
-          <B name="Delete" icon={Trash2} onClick={() => e.act('delete')} />
+          {e.selected.some((o) => o.locked) ? (
+            <B name="Unlock" icon={LockOpen} onClick={() => e.patch({ locked: false }, true)} />
+          ) : (
+            <B name="Delete" icon={Trash2} onClick={() => e.act('delete')} />
+          )}
           <B
             name="Deselect"
             icon={X}
@@ -266,7 +284,7 @@ export function Selection({ E: e, display }) {
       <rect x={x} y={y} width={w} height={h} fill="none" pointerEvents="none" />
       {e.tool === 'select' &&
         e.mode === 'Design' &&
-        !e.first?.locked &&
+        !e.selected.some((o) => o.locked) &&
         ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((hd) => {
           if (hd.length === 1 && (w * z < 50 || h * z < 50)) return null
           return (
@@ -325,6 +343,24 @@ export function Connections({ E: e, display }) {
             </g>
           )
         })}
+      {proto &&
+        display
+          .filter((o) => o.hotspot && !o.hidden)
+          .map((o) => (
+            <g data-id={o.id} key={o.id} cursor="pointer">
+              <rect
+                x={o.x}
+                y={o.y}
+                width={o.w}
+                height={o.h}
+                fill={purple}
+                fillOpacity={0.15}
+                stroke={purple}
+                strokeWidth={1.5 / z}
+                strokeDasharray={4 / z}
+              />
+            </g>
+          ))}
       {proto && (
         <g stroke={purple} fill={purple} strokeWidth={2.4 / z} pointerEvents="none">
           {Array.from(links, ([id, list]) => {
@@ -366,8 +402,11 @@ export function Preview({ E: e }) {
   const frame = stack.at(-1)
   function go(o) {
     if (o.link === 'back') {
-      if (stack.length > 1) setStack(stack.slice(0, -1))
-      else e.notify('You’re at the starting frame')
+      if (stack.length > 1) {
+        animate(o.transition || 'slide')
+        highlight(false)
+        setStack(stack.slice(0, -1))
+      } else e.notify('You’re at the starting frame')
       return
     }
     let f = e.frames.find((f) => f.id === o.link)

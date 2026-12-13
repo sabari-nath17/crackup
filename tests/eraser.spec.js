@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+test.use({ baseURL: process.env.STRESS_URL || 'http://localhost:5173' })
 import fs from 'node:fs/promises'
 const click = (p, name) => p.getByRole('button', { name, exact: true }).click()
 const frame = { id: 'screen', type: 'frame', kind: 'plain', x: 0, y: 0, w: 800, h: 500, fill: '#ffffff' }
@@ -21,15 +22,13 @@ async function init(p, items) {
   })
   await p.goto('/')
   await click(p, 'Projects')
-  await p
-    .locator('input[type=file]')
-    .setInputFiles({
-      name: 'Eraser.crackup',
-      mimeType: 'application/json',
-      buffer: Buffer.from(
-        JSON.stringify({ name: 'Eraser', id: 'eraser', updated: 1, items: [frame, ...items] }),
-      ),
-    })
+  await p.locator('input[type=file]').setInputFiles({
+    name: 'Eraser.crackup',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({ name: 'Eraser', id: 'eraser', updated: 1, items: [frame, ...items] }),
+    ),
+  })
   await layer(p, 'screen').waitFor()
   return await p
     .locator('.board>g')
@@ -179,4 +178,60 @@ test('Auto-recognized and drawn shapes erase on the first gesture including a pe
   await expect(p.locator('.board [data-id] ellipse')).toHaveCount(1)
   await p.mouse.click(...at(m, 315, 210))
   await expect(p.locator('.board [data-id] ellipse')).toHaveCount(0)
+})
+
+test('hardware eraser tip and partial cuts on legacy horizontal rules survive import', async ({
+  page: p,
+}) => {
+  const m = await init(p, [
+    bar,
+    {
+      id: 'rule',
+      type: 'line',
+      x: 120,
+      y: 250,
+      w: 560,
+      h: 0,
+      stroke: '#111111',
+      fill: 'none',
+      strokeWidth: 6,
+    },
+  ])
+  await click(p, 'Pen')
+  await p.locator('.board').evaluate(
+    (board, [clientX, clientY]) => {
+      for (const phase of ['down', 'up'])
+        board.dispatchEvent(
+          new PointerEvent('pointer' + phase, {
+            pointerType: 'pen',
+            pointerId: 77,
+            bubbles: true,
+            button: 5,
+            buttons: phase === 'down' ? 32 : 0,
+            clientX,
+            clientY,
+            pressure: 0.5,
+          }),
+        )
+    },
+    at(m, 320, 110),
+  )
+  await expect(layer(p, 'bar')).toHaveCount(0)
+  await click(p, 'Eraser')
+  await settings(p, 'Partial eraser')
+  await click(p, 'Close panel')
+  await sweep(p, m, [400, 200], [400, 300])
+  await expect(layer(p, 'rule').locator('mask')).toHaveCount(1)
+  const file = p.waitForEvent('download')
+  await p.keyboard.press('Control+s')
+  await click(p, 'Projects')
+  await p.locator('input[type=file]').setInputFiles(await (await file).path())
+  await expect(layer(p, 'rule').locator('mask')).toHaveCount(1)
+  expect(
+    await png(p, [
+      [350, 250],
+      [400, 250],
+      [450, 250],
+    ]),
+  ).toEqual([17, 255, 17])
 })

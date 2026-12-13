@@ -169,6 +169,7 @@ function EraseMask({ o, id }) {
   )
 }
 export const Item = memo(function Item({ o, clip, scope = 'main' }) {
+  if (o.hotspot && o.type === 'rect') return null
   const id = scope + o.id
   const round = o.radius > 0 && (o.type === 'image' || o.type === 'icon')
   if (!clip && !round && !o.cuts && !o.shadow && !o.gradient) {

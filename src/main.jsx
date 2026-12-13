@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 're
 import { createRoot } from 'react-dom/client'
 import { useCanvas } from './input'
 import { useCloud } from './useCloud'
-import { loadLibrary, saveProjects, downloadProject, exportArt } from './io'
+import { checkpoint, loadLibrary, saveProjects, downloadProject, exportArt } from './io'
 import { trails } from './seed'
 import {
   uid,
@@ -92,17 +92,31 @@ function App({ initial, savedCloud, example }) {
   }
   const cloud = useCloud(projects, setProjects, browser, savedCloud, example, notify)
   useEffect(() => {
-    let pending = true
+    let pending = true,
+      saved = false
     const persist = () => {
       if (!pending) return
       pending = false
-      saveProjects(projects, cloud.account).catch((e) => notify(e.message))
+      saveProjects(projects, cloud.account)
+        .then(() => {
+          saved = true
+        })
+        .catch((e) => notify(e.message))
     }
     const scheduled = setTimeout(persist, 85)
-    window.addEventListener('pagehide', persist)
+    const onHide = () => {
+      if (!saved) checkpoint(projects, cloud.account)
+      persist()
+    }
+    const onVisibility = () => {
+      if (document.hidden) persist()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onHide)
     return () => {
       clearTimeout(scheduled)
-      window.removeEventListener('pagehide', persist)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onHide)
     }
   }, [projects, cloud.account])
   function open(p) {
@@ -139,6 +153,7 @@ function App({ initial, savedCloud, example }) {
 function Editor({ project, save, notify, back }) {
   const canvas = useRef(),
     live = useRef(),
+    textInput = useRef(),
     exportNode = useRef(),
     photo = useRef(),
     history = useRef({ past: [], future: [] }).current
@@ -245,7 +260,7 @@ function Editor({ project, save, notify, back }) {
     setMulti(false)
     target(null)
     if (t !== 'select') select([])
-    if (t !== 'select' && t !== 'pan' && mode === 'Prototype') setMode('Design')
+    if (t !== 'select' && t !== 'pan' && t !== 'hotspot' && mode === 'Prototype') setMode('Design')
   }
   function related(o) {
     return o.group ? items.filter((i) => i.group === o.group).map((i) => i.id) : [o.id]
@@ -253,6 +268,15 @@ function Editor({ project, save, notify, back }) {
   function members() {
     const fs = selected.filter((o) => o.type === 'frame')
     return items.filter((o) => selectedIds.has(o.id) || fs.some((f) => inFrame(o, f)))
+  }
+  function alignmentUnits() {
+    const groups = new Map()
+    for (const item of selected) {
+      const key = item.group || item
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(item)
+    }
+    return Array.from(groups.values(), (layers) => ({ ...box(layers), layers }))
   }
   function patch(changes, force = false) {
     commit({
@@ -382,11 +406,13 @@ function Editor({ project, save, notify, back }) {
         break
       }
       case 'delete': {
+        if (!selected.length || selected.some((o) => o.locked)) return
         const removed = new Set(
           members()
             .filter((o) => !o.locked)
             .map((o) => o.id),
         )
+        if (!removed.size) return
         commit({
           items: items
             .filter((o) => !removed.has(o.id))
@@ -406,33 +432,33 @@ function Editor({ project, save, notify, back }) {
         commit({ items: action === 'front' ? [...rest, ...selected] : [...selected, ...rest] })
         break
       }
-      case 'align': {
-        let b = box(selected)
-        if (selected.length === 1) b = frames.find((f) => inFrame(first, f)) || b
-        patch(
-          (o) =>
-            [
-              { x: b.x },
-              { x: center(b).x - o.w / 2 },
-              { x: b.x + b.w - o.w },
-              { y: b.y },
-              { y: center(b).y - o.h / 2 },
-              { y: b.y + b.h - o.h },
-            ][arg],
-        )
-        break
-      }
+      case 'align':
       case 'distribute': {
-        const dim = arg === 'x' ? 'w' : 'h'
-        const sorted = [...selected].sort((a, b) => a[arg] - b[arg])
-        const gap = (box(sorted)[dim] - sorted.reduce((n, o) => n + o[dim], 0)) / (sorted.length - 1)
-        const positions = new Map()
-        let cursor = sorted[0][arg]
-        for (let o of sorted) {
-          positions.set(o.id, cursor)
-          cursor += o[dim] + gap
+        if (!selected.length || selected.some((o) => o.locked)) return
+        const units = alignmentUnits()
+        const bounds = box(units)
+        const axis = action === 'align' ? (arg < 3 ? 'x' : 'y') : arg
+        const dim = axis === 'x' ? 'w' : 'h'
+        const shifts = new Map()
+        if (action === 'align') {
+          const ref = units.length === 1 ? frames.find((f) => inFrame(bounds, f)) : bounds
+          if (!ref) return
+          for (const u of units) {
+            const delta = ref[axis] - u[axis] + ((ref[dim] - u[dim]) * (arg % 3)) / 2
+            for (const o of u.layers) shifts.set(o, delta)
+          }
+        } else {
+          if (units.length < 3) return
+          units.sort((a, b) => a[axis] - b[axis])
+          const gap = (bounds[dim] - units.reduce((n, u) => n + u[dim], 0)) / (units.length - 1)
+          let cursor = bounds[axis]
+          for (const u of units) {
+            for (const o of u.layers) shifts.set(o, cursor - u[axis])
+            cursor += u[dim] + gap
+          }
         }
-        patch((o) => ({ [arg]: positions.get(o.id) }))
+        if ([...shifts.values()].some((delta) => Math.abs(delta) > 1e-8))
+          patch((o) => ({ [axis]: o[axis] + shifts.get(o) }))
         break
       }
       case 'element': {
@@ -527,6 +553,7 @@ function Editor({ project, save, notify, back }) {
     }
   }
   const E = {
+    textInput,
     cam,
     quickInsert,
     setCam: camera.move,
@@ -631,7 +658,14 @@ function Editor({ project, save, notify, back }) {
           if (k === 'd' && ids.length) act('duplicate')
           if (k === 'e') setPanel('export')
           if (k === 's') downloadProject(project)
-          if (k === 'a') select(items.filter((i) => !i.locked && i.type !== 'frame').map((i) => i.id))
+          if (k === 'a')
+            select(
+              items
+                .filter(
+                  (i) => !i.locked && !i.hidden && (!i.hotspot || mode === 'Prototype') && i.type !== 'frame',
+                )
+                .map((i) => i.id),
+            )
         } else if (k === 'g' && ids.length) {
           e.preventDefault()
           act('group', !e.shiftKey)
@@ -720,7 +754,14 @@ function Editor({ project, save, notify, back }) {
           : 'none',
   }
   return (
-    <main className={'studio ' + (focus ? 'focus' : '')}>
+    <main
+      onClick={(event) => {
+        // Pointer toolbar activation returns shortcuts to the canvas. Keep keyboard focus for roving navigation.
+        const button = event.target.closest('.dock button')
+        if (event.detail > 0 && button && document.activeElement === button) button.blur()
+      }}
+      className={'studio ' + (focus ? 'focus' : '')}
+    >
       {!focus && <Header E={E} />}
       <section
         className="stage"
@@ -809,6 +850,7 @@ function Editor({ project, save, notify, back }) {
         <canvas className="live" ref={live} />
         {editor && (
           <textarea
+            ref={textInput}
             key={editor.id}
             autoFocus
             className="editor"
@@ -827,7 +869,7 @@ function Editor({ project, save, notify, back }) {
             onBlur={(e) => finishEdit(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') edit(null)
-              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 e.currentTarget.blur()
               }

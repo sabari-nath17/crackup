@@ -2,7 +2,7 @@
 // while non-uniform resizing is applied to the original ink outline only once.
 const shapes = new Set(['line', 'arrow', 'rect', 'ellipse'])
 export function eligibleForErase(o, objects) {
-  if (o.type === 'frame' || o.locked || o.hidden || o.opacity === 0) return false
+  if (o.type === 'frame' || o.hotspot || o.locked || o.hidden || o.opacity === 0) return false
   if (objects) return true
   if (o.converted) return false
   return o.type === 'ink' || (shapes.has(o.type) && (o.drawn || (!o.group && !o.name && o.fill === 'none')))
@@ -62,6 +62,9 @@ function local(t, p) {
 // A mask stores endpoints and separate radii relative to the layer. Older
 // projects used three-value circular dabs with a width-relative radius.
 export function cutGeometry([x, y, rx, ry, x2 = x, y2 = y], w, h) {
+  // Imported horizontal and vertical rules can have a zero-length axis.
+  w ||= 0.001
+  h ||= 0.001
   return [x * w, y * h, rx * w, ry == null ? rx * w : ry * h, x2 * w, y2 * h]
 }
 function masked(o, x, y, r) {
@@ -139,7 +142,9 @@ export function erase(d, p, setGhost) {
       continue
     }
     const cuts = d.changes.get(o) ?? []
-    cuts.push([a.x / o.w, a.y / o.h, r / o.w, r / o.h, b.x / o.w, b.y / o.h])
+    const w = o.w || 0.001,
+      h = o.h || 0.001
+    cuts.push([a.x / w, a.y / h, r / w, r / h, b.x / w, b.y / h])
     d.changes.set(o, cuts)
   }
   d.points.push(p)

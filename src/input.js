@@ -254,6 +254,11 @@ export function useCanvas(E) {
       e.preventDefault?.()
       return
     }
+    if (E.textInput?.current) {
+      e.preventDefault()
+      E.textInput.current.blur()
+      return
+    }
     // A pointer can already have been cancelled when capture is requested.
     try {
       if (e.isTrusted !== false) canvas.current.setPointerCapture(e.pointerId)
@@ -289,7 +294,7 @@ export function useCanvas(E) {
       }
     }
     const id = e.target.closest('[data-id]')?.dataset.id
-    const o = id == null ? null : items.find((o) => String(o.id) === id)
+    let o = id == null ? null : items.find((o) => String(o.id) === id)
     let t = e.button === 1 || state.space ? 'pan' : e.button === 5 ? 'eraser' : tool
     if (
       panel &&
@@ -302,22 +307,26 @@ export function useCanvas(E) {
       setPanel(null)
       if (!['pen', 'colors', 'shapes', 'zoom'].includes(panel)) return
     }
-    if (mode === 'Prototype' && t !== 'pan') {
+    if (mode === 'Prototype' && t !== 'pan' && t !== 'hotspot') {
       if (protoTarget) {
         let f = E.frames.find((f) => inside(p, f))
         if (f) act('destination', f)
         return
       }
-      if (o) {
+      if (o && !o.hotspot) {
         select(E.related(o))
         setPanel('prototype')
         return
       }
     }
-    if (touch && !settings.finger && [...penTools, 'eraser'].includes(t)) t = 'pan'
+    if (t === 'select' && mode === 'Prototype' && o?.hotspot) setPanel('prototype')
+    if (touch && !settings.finger && penTools.includes(t)) t = 'pan'
     const handle = e.target.dataset.handle
     if (handle && t === 'select') t = 'resize'
-    if (pen && t === 'select' && mode === 'Design' && settings.autoPen !== false) t = state.lastPen
+    if (pen && t === 'select' && mode === 'Design' && settings.autoPen !== false) {
+      if (E.selected?.length && inside(p, box(E.selected), 3 / cam.z)) o = E.selected[0]
+      else if (!o || !ids.includes(o.id)) t = state.lastPen
+    }
     const drag = (state.drag = {
       p,
       v,
@@ -380,6 +389,7 @@ export function useCanvas(E) {
       const movingIds = new Set(drag.ids)
       const moved = items.filter((i) => movingIds.has(i.id))
       if (moved.some((i) => i.locked)) {
+        state.last = null
         cancel()
         return
       }
@@ -389,10 +399,12 @@ export function useCanvas(E) {
       drag.members = new Set(drag.moving)
       drag.fixed = items.filter((i) => !drag.members.has(i))
     } else if (t === 'eraser') {
+      drag.hitObject = o && o.type !== 'frame' && !o.locked
       startErase(drag, items, (E.eraserSize ?? (tool === 'eraser' ? style.size : 30)) / 2, settings)
       erase(drag, p, setGhost)
       setHover(p)
     } else if (t !== 'lasso') {
+      if (['line', 'ellipse', 'rect', 'arrow'].includes(t)) drag.p = snap(p, settings, items, cam.z)
       if (ids.length) select([])
       if (penTools.includes(t)) {
         // A pen can report zero pressure until its first move, even for a tap.
@@ -450,7 +462,10 @@ export function useCanvas(E) {
     if (d.id !== e.pointerId) return
     d.lastMove = v
     const t = d.tool
-    if (length(d.v, v) > 3) state.moved = d.moved = true
+    if (length(d.v, v) > 3) {
+      state.moved = d.moved = true
+      state.last = null
+    }
     if (t === 'pan') {
       if (!locked && (!d.touch || d.moved)) {
         d.panned = true
@@ -528,7 +543,7 @@ export function useCanvas(E) {
       previewDrag(canvas.current, d, r)
       return
     }
-    if (t === 'box') {
+    if (t === 'box' || t === 'hotspot') {
       d.box = vector(d.p, p, 'rect')
       setGhost({ box: d.box })
       return
@@ -590,12 +605,40 @@ export function useCanvas(E) {
       return
     }
     let t = d.tool
-    if (t === 'eraser' && !d.objects && !d.eligible.length)
+    if (t === 'eraser' && !d.objects && (d.hitObject || !d.eligible.length))
       E.notify?.('No drawing strokes here. Tap Eraser again to include objects.')
+    if (t === 'hotspot') {
+      const frame = E.frames.find((f) => inside(d.p, f))
+      if (!frame) {
+        E.notify('Draw inside a frame')
+        return
+      }
+      const area = d.box || { x: d.p.x - 22, y: d.p.y - 22, w: 44, h: 44 }
+      const x = clamp(area.x, frame.x, frame.x + frame.w - 1)
+      const y = clamp(area.y, frame.y, frame.y + frame.h - 1)
+      const o = {
+        id: uid(),
+        type: 'rect',
+        name: 'Hotspot',
+        hotspot: true,
+        x,
+        y,
+        w: clamp(area.x + area.w - x, 1, frame.x + frame.w - x),
+        h: clamp(area.y + area.h - y, 1, frame.y + frame.h - y),
+        fill: 'none',
+        stroke: 'none',
+      }
+      commit({ items: [...items, o] })
+      selectTool('select')
+      select([o.id])
+      setPanel('prototype')
+      return
+    }
     if (t === 'lasso' || t === 'box') {
       let sel = items.filter(
         (o) =>
           o.type !== 'frame' &&
+          (!o.hotspot || mode === 'Prototype') &&
           !o.locked &&
           !o.hidden &&
           (t === 'lasso' ? surrounded(center(o), d.points) : d.box && inside(center(o), d.box)),
