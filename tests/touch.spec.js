@@ -15,7 +15,14 @@ async function actions(p) {
     if (chrome)
       return session.send('Input.dispatchTouchEvent', {
         type: 'touch' + type,
-        touchPoints: coords.map(([x, y], id) => ({ x, y, id, radiusX: r, radiusY: r, force: 0.6 })),
+        touchPoints: coords.map(([x, y], id) => ({
+          x,
+          y,
+          id,
+          radiusX: r,
+          radiusY: r,
+          force: 0.6,
+        })),
       })
     await p.evaluate(
       ({ type, coords, r }) => {
@@ -127,22 +134,120 @@ test('a tablet project cannot disable input on another device', async ({ page: p
   await p.setViewportSize({ width: 390, height: 844 })
   await p.goto('/', { waitUntil: 'domcontentloaded' })
   await tap(p, 'Projects')
-  await p
-    .locator('input[type=file]')
-    .setInputFiles({
-      name: 'Tablet.crackup',
-      mimeType: 'application/json',
-      buffer: Buffer.from(
-        JSON.stringify({
-          name: 'Tablet',
-          id: 'tab',
-          updated: 1,
-          items: [],
-          settings: { finger: false, penOnly: true },
-        }),
-      ),
-    })
+  await p.locator('input[type=file]').setInputFiles({
+    name: 'Tablet.crackup',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        name: 'Tablet',
+        id: 'tab',
+        updated: 1,
+        items: [],
+        settings: { finger: false, penOnly: true },
+      }),
+    ),
+  })
   await tap(p, 'Pen')
   await p.touchscreen.tap(165, 330)
   await expect(marks(p)).toHaveCount(1)
+})
+
+test('a large fingertip can select, pan, pinch and draw with palm rejection on', async ({ page: p }) => {
+  await p.setViewportSize({ width: 390, height: 844 })
+  await p.goto('/', { waitUntil: 'domcontentloaded' })
+  await tap(p, 'Projects')
+  await tap(p, 'New sketch')
+  const send = await actions(p)
+  const scene = p.locator('.board>g').first()
+  const start = await scene.getAttribute('transform')
+  const drag = async (x, y, dx, dy) => {
+    await send('Start', [[x, y]], 28)
+    await send('Move', [[x + dx / 2, y + dy / 2]], 30)
+    await send('Move', [[x + dx, y + dy]], 30)
+    await send('End', [])
+  }
+  await tap(p, 'Pan')
+  await drag(92, 250, 100, 80)
+  await expect(scene).not.toHaveAttribute('transform', start, {
+    timeout: 1500,
+  })
+  const shifted = await scene.getAttribute('transform')
+  await send(
+    'Start',
+    [
+      [120, 280],
+      [205, 280],
+    ],
+    27,
+  )
+  await send(
+    'Move',
+    [
+      [91, 290],
+      [251, 290],
+    ],
+    30,
+  )
+  await send('End', [])
+  await expect(scene).not.toHaveAttribute('transform', shifted)
+  await tap(p, 'Pen')
+  await drag(91, 315, 140, 25)
+  await expect(marks(p)).toHaveCount(1)
+  await tap(p, 'Select')
+  const ink = marks(p).first()
+  const zoomed = await scene.getAttribute('transform')
+  const before = await ink.boundingBox()
+  await drag(161, 328, 50, 75)
+  await expect(scene).toHaveAttribute('transform', zoomed)
+  await expect.poll(async () => (await ink.boundingBox()).y - before.y).toBeGreaterThan(65)
+})
+
+test('Select pans empty space with a finger by default', async ({ page: p }) => {
+  await p.setViewportSize({ width: 820, height: 1180 })
+  await p.goto('/', { waitUntil: 'domcontentloaded' })
+  await tap(p, 'Projects')
+  await tap(p, 'New sketch')
+  const scene = p.locator('.board>g').first()
+  const start = await scene.getAttribute('transform')
+  const send = await actions(p)
+  await send('Start', [[380, 400]])
+  await send('Move', [[410, 450]])
+  await send('Move', [[470, 495]])
+  await send('End', [])
+  await expect(scene).not.toHaveAttribute('transform', start, {
+    timeout: 1500,
+  })
+})
+
+test('interrupted touch and refused capture leave the next gesture usable', async ({ page: p }) => {
+  await p.setViewportSize({ width: 390, height: 844 })
+  await p.goto('/', { waitUntil: 'domcontentloaded' })
+  await tap(p, 'Pen')
+  const count = await marks(p).count()
+  await p.locator('.board').evaluate((board) => {
+    const down = (pointerId, width, height) =>
+      board.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId,
+          width,
+          height,
+          isPrimary: true,
+          clientX: 196,
+          clientY: 300,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    down(41, 72, 20)
+    down(42, 72, 20)
+    down(43, 16, 16)
+    // No pointerup from this contact. The next primary pointer must recover.
+    board.setPointerCapture = () => {
+      throw new DOMException('Unavailable', 'NotFoundError')
+    }
+  })
+  await expect(p.getByRole('status')).toContainText('Touch filtered')
+  await p.touchscreen.tap(196, 360)
+  await expect(marks(p)).toHaveCount(count + 1)
 })

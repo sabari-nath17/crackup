@@ -151,6 +151,7 @@ export function useCanvas(E) {
       abort()
     }
     window.addEventListener('blur', blur)
+    document.addEventListener('visibilitychange', blur)
     const width = canvas.current?.clientWidth
     function resize() {
       if (!touchViewport() || canvas.current?.clientWidth !== width) abort()
@@ -159,6 +160,7 @@ export function useCanvas(E) {
     window.addEventListener('keydown', key, true)
     return () => {
       window.removeEventListener('blur', blur)
+      document.removeEventListener('visibilitychange', blur)
       window.removeEventListener('resize', resize)
       window.removeEventListener('keydown', key, true)
     }
@@ -251,10 +253,21 @@ export function useCanvas(E) {
       cancel()
     }
   }
+  function reportFilteredTouch() {
+    const now = Date.now()
+    if (now < state.rejectTouchUntil + 700 || state.penId != null || state.touch.size > 1) return
+    if (now - state.filteredAt < 4000) {
+      E.notify?.('Touch filtered. Check Palm rejection in Canvas & input.')
+      state.filteredAt = null
+    } else state.filteredAt = now
+  }
   function down(e) {
     if (e.button === 2 || (e.button > 2 && e.button !== 5)) return
     const touch = e.pointerType === 'touch',
       pen = e.pointerType === 'pen'
+    // A new primary touch means the previous sequence has ended, even
+    // if the browser never delivered its final cancel or lift.
+    if (touch && e.isPrimary && state.touch.size) abort()
     if (
       (state.penId != null && state.penId !== e.pointerId) ||
       (!pen && state.drag && state.drag.touch !== touch)
@@ -263,20 +276,23 @@ export function useCanvas(E) {
       return
     }
     if (touch && rejectTouch(e)) {
+      if (!settings.penOnly) reportFilteredTouch()
       e.preventDefault?.()
       return
     }
+    if (pen) state.filteredAt = null
     if (E.textInput?.current) {
       e.preventDefault()
       E.textInput.current.blur()
       return
     }
-    // A pointer can already have been cancelled when capture is requested.
+    // Touch can still reach the surface via implicit capture if the
+    // browser declines an explicit transfer to the SVG root.
     try {
-      if (e.isTrusted !== false) canvas.current.setPointerCapture(e.pointerId)
+      if (e.isTrusted !== false) canvas.current.setPointerCapture?.(e.pointerId)
     } catch (error) {
-      if (error.name === 'NotFoundError') return
-      throw error
+      if (error.name !== 'NotFoundError' && error.name !== 'InvalidStateError') throw error
+      if (!touch && !pen) return
     }
     if (pen) {
       if (state.touch.size) {
@@ -291,7 +307,8 @@ export function useCanvas(E) {
       p = inkPoint(e, rect, world)
     if (touch) {
       state.touchBounds = rect
-      state.touch.set(e.pointerId, { ...v, origin: v, wide: broadContact(e) })
+      const { width = 1, height = 1 } = e.nativeEvent ?? e
+      state.touch.set(e.pointerId, { ...v, origin: v, diameter: Math.max(width, height) })
       if (state.touch.size === 1) {
         state.started = Date.now()
         state.max = 1
@@ -375,7 +392,7 @@ export function useCanvas(E) {
       if (!o) {
         select([])
         if (panel === 'style') setPanel(null)
-        drag.tool = 'box'
+        drag.tool = touch && !locked && !E.multi ? 'pan' : 'box'
         return
       }
       const group = E.related(o)
@@ -432,24 +449,33 @@ export function useCanvas(E) {
   }
   function palm(e) {
     if (!broadContact(e)) return false
-    // Some touch screens report a stable, wide circular fingertip. Preserve the
-    // stricter guard for a growing contact, recent stylus use and wide palms.
+    // A browser can report every fingertip as a 50+ px disk. Size alone
+    // would disable the whole canvas, including pan and pinch. Look for
+    // elongation, significant growth or recent stylus activity instead.
     const { width = 1, height = 1 } = e.nativeEvent ?? e
     const endGuard = state.rejectTouchUntil
-    const existing = state.touch.get(e.pointerId)
+    const initial = state.touch.get(e.pointerId)?.diameter
+    const diameter = Math.max(width, height)
     return (
-      !settings.finger ||
-      Math.max(width, height) >= 48 ||
       (endGuard && Date.now() < endGuard + 700) ||
-      (existing && !existing.wide)
+      (diameter >= 48 && diameter > 1.45 * Math.min(width, height)) ||
+      (initial != null && diameter > initial * 1.8)
     )
   }
   function rejectTouch(e) {
     return settings.penOnly || (guard && (palm(e) || Date.now() < state.rejectTouchUntil))
   }
   function validTouch(e) {
-    if (!state.touch.has(e.pointerId)) return false
+    const contact = state.touch.get(e.pointerId)
+    if (!contact) return false
+    // Some digitizers first provide the actual contact size on move.
+    if (!contact.sampled && contact.diameter <= 1) {
+      const { width = 1, height = 1 } = e.nativeEvent ?? e
+      contact.diameter = Math.max(width, height)
+    }
+    contact.sampled = true
     if (!settings.penOnly && !(guard && palm(e))) return true
+    if (!settings.penOnly) reportFilteredTouch()
     if (state.touch.size === 1) rejectPalm()
     else interrupted(e)
     return false
@@ -597,6 +623,7 @@ export function useCanvas(E) {
     releasePen(e.pointerId)
     if (e.pointerType === 'touch') {
       if (!validTouch(e)) return
+      state.filteredAt = null
       state.touch.delete(e.pointerId)
       if (state.pinch) E.camera?.settle()
       rebasePinch()
@@ -701,7 +728,12 @@ export function useCanvas(E) {
       onPointerMove: move,
       onPointerUp: up,
       onPointerCancel: interrupted,
-      onLostPointerCapture: interrupted,
+      onLostPointerCapture: (e) => {
+        // An SVG child losing implicit capture to our board is a transfer,
+        // not a cancelled gesture. Actual loss at the board still aborts.
+        if (e.target !== canvas.current && canvas.current.hasPointerCapture?.(e.pointerId)) return
+        interrupted(e)
+      },
       onPointerLeave: (e) => {
         if (e.pointerType === 'touch') return
         state.hoverRect = null

@@ -17,7 +17,7 @@ Crackup is a browser-based wireframing and prototyping studio. It opens an edita
 
 ## Draw on a phone or tablet
 
-Choose Pen, Pencil or Marker, then drag one finger. Two fingers move the canvas or pinch to zoom. Select Pan to navigate with one finger. If an older device preference blocks touch, tap **Enable touch** or **Enable finger drawing** on the canvas. Tap the active pen again to change this setting. Touch preferences follow the device when you open a synced project.
+Choose Pen, Pencil or Marker, then drag one finger. Two fingers move the canvas or pinch to zoom. With Select, drag empty space with one finger to pan, or drag an object to move it. Choose Pan to navigate from anywhere, including over artwork. If an older device preference blocks touch, tap **Enable touch** or **Enable finger drawing** on the canvas. Tap the active pen again to change this setting. Touch preferences follow the device when you open a synced project.
 
 ## Erase and edit
 
@@ -35,7 +35,7 @@ The [48 kit designs](study/kits.md) bring the total to 375 editable elements. Th
 
 ## Check a Pencil
 
-Open the sketch title, then **Canvas & input → Test Pencil input**. Try a light stroke, a hard stroke and the side of the nib. The scratchpad shows the last reading and never adds marks to the sketch. Sensor support varies by device and browser. A zero roll reading can mean the browser omitted it. Keep **Palm rejection** enabled to filter large contacts, pen proximity and recent lift. Use **Ignore all touch on canvas** for a stricter mode.
+Open the sketch title, then **Canvas & input → Test Pencil input**. Try a light stroke, a hard stroke and the side of the nib. The scratchpad shows the last reading and never adds marks to the sketch. Sensor support varies by device and browser. A zero roll reading can mean the browser omitted it. Keep **Palm rejection** enabled to filter elongated or expanding contacts, pen proximity and recent lift. If a “Touch filtered” message appears while using your finger, open the sketch menu, choose **Canvas & input**, then turn off **Palm rejection** to check whether the browser is misreporting contact size. Use **Ignore all touch on canvas** for a stricter mode.
 
 ## Use two devices
 
