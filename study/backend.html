@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crackup · Backend architecture</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:var(--foreground,#172833);background:var(--background,#fff);font:15px/1.5 var(--font-sans, -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--blue:var(--chart-1,#1767ca);--edge:var(--border,#d7dfe6);--soft:var(--muted,#f3f6f9);--sub:var(--muted-foreground,#52616e);--paper:var(--card,#fff);--round:var(--radius,12px);--mono:var(--font-mono,"SFMono-Regular",Consolas,monospace)}
+button,select,a{color:inherit;font:inherit}
+button,select{cursor:pointer;border:1px solid var(--edge);background:var(--paper);border-radius:9px;min-height:44px;padding:6px 12px;transition:transform .15s,background .15s}
+button:hover,select:hover{background:var(--accent,#ebf3fa);color:var(--accent-foreground,#0f324d)}
+button:active{transform:scale(.98)}
+button:disabled{opacity:.4;cursor:auto}
+:focus-visible{outline:3px solid var(--ring,#1770c9);outline-offset:2px}
+a{color:var(--blue);text-underline-offset:3px;text-decoration-thickness:1px;overflow-wrap:anywhere}
+main{padding:32px clamp(25px,4.2vw,80px);max-width:1650px;margin:auto}
+nav,.row,.legend,.brand,.controls,.printhead{display:flex;gap:8px;align-items:center}
+nav,.row,.printhead{justify-content:space-between}
+nav{border-bottom:1px solid var(--edge);padding-bottom:17px;flex-wrap:wrap}
+.brand{font-size:16px;font-weight:650;letter-spacing:-.4px}
+.brand i{width:20px;height:20px;display:block;background:linear-gradient(135deg,#16716d 48%,transparent 48%,transparent 58%,#2673cc 58%);border-radius:5px}
+.brand span{color:var(--sub);font-weight:450}
+.controls select{font-size:14px;font-weight:600;max-width:100%}
+.controls button{font-size:19px;width:44px}
+.controls #pdf{font-size:14px;width:auto;margin-left:10px}
+header{margin:32px 0 24px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(29px,3.35vw,52px);line-height:1.07;letter-spacing:-.05em;font-weight:650}
+header p{max-width:83ch;margin-top:12px;color:var(--sub);font-size:clamp(15px,1.2vw,19px)}
+.layout{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(300px,1fr);gap:24px;align-items:stretch}
+.map{min-width:0;position:relative;display:grid;grid-template:repeat(3,minmax(115px,1fr))/repeat(3,minmax(0,1fr));column-gap:clamp(24px,3.4vw,64px);row-gap:47px;padding:32px;border:1px solid var(--edge);border-radius:var(--round);background-color:var(--soft);background-image:radial-gradient(circle,var(--edge) .8px,transparent 1px);background-size:15px 15px}
+.wires{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none}
+.c{--tone:var(--chart-1,#2164bb)}
+.l{--tone:var(--chart-2,#08786b)}
+.s{--tone:var(--chart-3,#293c50)}
+.d{--tone:var(--chart-4,#a9510e)}
+.node{position:relative;min-width:0;text-align:left;border:1px solid var(--edge);background:var(--paper);border-top:3px solid var(--tone);padding:14px;box-shadow:0 2px 4px #10283c08;border-radius:10px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:4px;overflow-wrap:anywhere;transition:box-shadow .18s,transform .18s}
+.node:hover{transform:translateY(-2px)}
+.node[aria-pressed=true]{box-shadow:0 0 0 2px var(--tone),0 5px 14px #12355815}
+.num,.kicker,.stamp{font:600 12px/1.3 var(--mono);color:var(--tone,var(--sub));letter-spacing:.04em}
+.node b{font-size:clamp(16px,1.42vw,23px);letter-spacing:-.035em;line-height:1.12}
+.node small{font-size:clamp(12px,1vw,16px);line-height:1.25;color:var(--sub)}
+aside{background:var(--paper);border-radius:var(--round);border:1px solid var(--edge);padding:clamp(19px,2.1vw,34px);display:flex;flex-direction:column;gap:18px}
+aside h2{font-size:28px;line-height:1.1;letter-spacing:-.04em}
+aside p{font-size:17px;line-height:1.55}
+aside .step{border-top:1px solid var(--edge);margin-top:auto;padding-top:18px}
+aside .step button{font-size:14px;font-weight:550}
+.tagline{color:var(--sub);font-size:13px}
+.legend{flex-wrap:wrap;gap:12px 22px;font-size:13px;color:var(--sub);margin:0 0 16px}
+.legend span{display:flex;align-items:center;gap:6px}
+.legend i{width:9px;height:9px;border-radius:3px;background:var(--tone)}
+footer{margin-top:22px;font-size:13px;color:var(--sub);display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.list{display:none}
+details{border-top:1px solid var(--edge);margin:24px 0 0;padding:14px 0}
+summary{cursor:pointer;font-weight:600;padding:9px 0}
+details[open] .list{display:block}
+.entry{display:grid;grid-template-columns:28px 1fr;column-gap:10px;align-items:baseline;font-size:15px;padding:12px 0;border-bottom:1px solid var(--edge)}
+.entry b{margin-right:8px}
+.entry .num{grid-row:1/3}
+.entry a{font:12px var(--mono)}
+.entry p{grid-column:2}
+#pages{display:none}
+@media(max-width:1060px){
+.layout{grid-template-columns:1fr;gap:14px}
+.map{grid-template-rows:repeat(3,minmax(95px,1fr));row-gap:32px;padding:23px}
+aside{gap:10px}aside .step{padding-top:10px;margin-top:5px}
+.node b{font-size:18px}
+}
+@media(max-width:730px){
+main{padding:14px}
+header{margin:20px 0}
+nav{gap:12px}
+.controls{width:100%}
+.controls select{flex:1;min-width:0;width:0}
+.controls #pdf{display:none}
+.map{padding:15px;row-gap:26px;column-gap:21px;grid-template-rows:repeat(3,minmax(78px,1fr))}
+.node{padding:9px 7px;gap:5px}
+.node b{font-size:15px}
+.node small{display:none}
+.num,.kicker{font-size:11px}
+.legend{gap:5px 12px;font-size:12px}
+aside p{font-size:15px}
+aside h2{font-size:22px}
+}
+@media(max-width:475px){.node b{font-size:clamp(11px,3.23vw,15px)}.map{padding:11px;column-gap:16px;row-gap:20px}.node{padding:6px 4px}.legend{font-size:11px;gap:7px}.brand{font-size:14px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@page{size:1490px 1040px;margin:0}
+@media print{
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+main{display:none}
+#pages{display:block}
+article{width:1490px;height:1039px;padding:41px 54px 35px;break-after:page;display:flex;flex-direction:column}
+article:last-child{break-after:auto}
+.printhead{padding-bottom:12px;border-bottom:1px solid var(--edge)}
+.stamp{letter-spacing:1px}
+article header{margin:24px 0}
+article header p{max-width:110ch;font-size:19px;margin-top:10px}
+article h1{font-size:46px}
+article .layout{grid-template-columns:650px 1fr;gap:36px;align-items:center;flex:1}
+article .map{row-gap:65px;column-gap:36px;padding:24px;grid-template-rows:repeat(3,136px)}
+article .node{padding:12px;gap:8px}
+article .node b{font-size:20px}
+article .node small{font-size:14px;display:block}
+article .list{display:block}
+article .entry{font-size:15px;line-height:1.3;padding:6px 0}
+article .entry b{font-size:16px} article:nth-child(11) .entry{font-size:14.6px;padding:5px 0} article .node .num{font-size:13px}
+article footer{margin-top:12px;border-top:1px solid var(--edge);padding-top:11px}
+}
+</style></head>
+<body><main>
+<nav><div class="brand"><i></i> Crackup <span> / Backend architecture</span></div>
+<div class="controls"><button id="prev" aria-label="Previous diagram">←</button><select id="chapter" aria-label="Choose a diagram"></select><button id="next" aria-label="Next diagram">→</button><button id="pdf">Print all</button></div></nav>
+<header><h1 id="title"></h1><p id="summary"></p></header>
+<div id="legend" class="legend"><span class="c"><i></i>Browser</span><span class="l"><i></i>Local data</span><span class="s"><i></i>Cloud</span><span class="d"><i></i>Decision or limit</span></div>
+<div class="layout"><div class="map" id="map" aria-label="Select a node to inspect its role"></div>
+<aside><div id="detail" aria-live="polite" style="display:grid;gap:12px"></div>
+<div class="row step"><button id="back" aria-label="Previous node">← Back</button><span class="kicker" id="counter"></span><button id="forward">Next step →</button></div></aside></div>
+<details id="all"><summary>Read all nine notes</summary><div class="list" id="notes"></div></details>
+<footer id="foot"></footer></main><div id="pages"></div>
+<script id="data" type="text/plain">Overview|Where a sketch goes|Every edit starts in the browser. Turning on Cloud sync adds a second path that sends the entire encrypted library through one Netlify Function.|12 23b 25 54b 47b 56b 69b 98b|cloud.spec.js
+1c|Input|Pointer events|input.js:254|A Pencil, mouse or touch gesture enters the browser. Drawing, selection and camera movement work offline. The editor sends no request per point.
+2c|Editor|Canvas + SVG|main.jsx:239|The live canvas previews ink. On release, the editor commits an editable layer to project state. Undo and Redo operate on in-memory snapshots.
+3l|Files|Import and export|io.js:188|A .crackup file holds one editable project. The browser also renders PNG, ZIP and PDF downloads. Exporting a file never calls the library endpoint.
+5c|Library|React state|main.jsx:79|The projects array includes sketches, folders and trash. Two independent timers watch for changes. A local save can finish even if the cloud request fails.
+4l|IndexedDB|85 ms quiet period|io.js:97|The browser serializes local writes and saves changed projects and metadata in one transaction. Local records include the sync key when connected.
+7l|Recovery|localStorage|io.js:7|A failed database write falls back to a full snapshot. Closing before a write finishes triggers a separate checkpoint of unsaved rows. Both depend on free space.
+6c|Cloud sync|Optional · browser|useCloud.js:13|On a connected browser, the sync hook compares a library fingerprint with the last synced version. It uploads changed data and checks for remote changes in Projects.
+9s|Library API|/api/library|library:22|One Netlify Function handles GET, PUT and DELETE. A bearer token identifies the workspace. A revision check prevents stale writes from silently replacing a newer copy.
+8s|Netlify Blobs|libraries-v1|library:52|One strongly consistent blob holds the encrypted library. The server stores opaque bytes and an ETag, a version identifier. It has no per-sketch query, drawing service or live collaboration channel.
+
+Drawing|How a stroke becomes data|The preview and the final mark use different representations. Only a committed change enters the save pipeline.|12 23 36 65 54 47 78 79r 25|liveInk.test.mjs
+1c|Contact|Pen, finger, mouse|input.js:433|The canvas requests pointer capture. A pen takes priority. Broad contacts, competing touches and touches within 250 ms of hover or lift are filtered when palm rejection is on.
+2d|Tool choice|Draw, edit or move|input.js:335|In Design, a pen can draw from Select or move a selected object. An ink tool draws with one finger by default. Finger drawing and strict touch exclusion are device preferences. One finger can erase. Two contacts cancel a provisional action and start a pinch unless touch is disabled.
+3c|Pen samples|Pressure and tilt|pen.js:17|The browser reports pen events without a Pencil model ID. Pressure, tilt and twist affect the nib. When needed, the app derives tilt from altitude and azimuth.
+6c|Live preview|64 samples per batch|liveInk.js:41|Coalesced events feed the full trace. A canvas overlay paints bounded batches on animation frames. The editor preserves the original samples for final geometry.
+5c|Tool result|Ink, cut or shape|input.js:590|Release creates a local SVG outline or a recognized shape. Hold waits 430 ms. The eraser tests sweeps in layer coordinates, then removes hits or stores normalized cuts. Cancellation discards previews.
+4c|Commit|One history entry|main.jsx:239|Commit keeps up to 100 past projects, clears Redo, stamps updated and replaces the active project. Undo and Redo retain current settings. History disappears when the editor unmounts.
+7c|Project state|Immutable changes|main.jsx:122|The app replaces the matching project by ID. Pan, zoom, hover and pointer previews stay out of project history. Changing settings can save a project without adding an undo entry.
+8c|Render|Two SVG planes|main.jsx:758|At 2,000 items the app separates layout and free ink. A camera transform moves the drawing and grid together. This rendering work runs on the device.
+9l|Durable copy|Independent timers|main.jsx:95|State changes also schedule local persistence and, when linked, cloud sync. Neither waits for raster export. The render and save paths share the same project data.
+
+Data model|What the library contains|One library is an ordered array. Folders and sketches share the same ID space. Sketch layers use IDs within their own document.|12 23 25 54 56 47 28r 69|io.test.mjs
+1l|Library|projects[]|main.jsx:79|The array is the unit of cloud exchange. The local database stores separate project rows and an ordered ID list. The content fingerprint ignores top-level order and openedAt.
+2l|Record|id · name · updated|model.js:44|A new sketch gets an ID, name, items, timestamp and optional start frame. A folder uses isFolder and an empty items array. folderId links either record to its parent.
+3l|Folders|Nested ownership|Projects.jsx:443|Duplicate copies an active subtree, generates fresh record IDs and remaps parent links. Moving changes folderId. Unique naming is scoped to a destination.
+5l|Sketch|items[] · settings|main.jsx:177|A sketch can also store its canvas and input settings, textStyles and starting frame. The editor combines defaults, browser tool preferences and project settings. Device preferences override finger drawing and touch exclusion.
+4l|Frames|type = frame|model.js:16|A frame has geometry and device metadata. A non-frame belongs to a frame when its center falls inside the bounds. The app calculates membership instead of storing a child array.
+7l|Connections|start · link · group|model.js:32|A link points to another frame or back. An invisible rectangle can serve as a hotspot. Duplicating layers remaps IDs, groups and internal links. External targets remain intact.
+6l|Layers|Nine item types|io.js:195|The validator accepts frame, rect, ellipse, line, arrow, text, image, icon and ink. Each layer has ID and x, y, w, h. Individual types add paint, content, geometry and flags.
+9l|Ink data|d · vw · vh · cuts|eraser.js:64|Ink stores an SVG path and original dimensions. Partial cuts store two endpoints and two radii relative to the layer. Three-number legacy dabs remain readable. Embedded images use data URLs.
+8l|Trash|deletedBy · deletedAt|Projects.jsx:460|Trashing a folder marks active descendants with its ID. Restore clears the batch and repairs missing parents. Permanent removal drops the batch from the array. Synced trash still uses cloud space.
+
+Local save|How edits survive a reload|IndexedDB is the primary local store. The app maintains two different emergency records for failure and interrupted saves.|12 23 36 65 54 47 68r 29r|persistence.spec.js
+1c|Change|Projects or account|main.jsx:94|An effect listens to the library and cloud account. It schedules a local write after 85 ms of inactivity. New changes cancel the previous pending timer.
+2d|Flush|Timer or page hide|main.jsx:102|A hidden document starts an early save. On pagehide, unfinished writes also trigger a synchronous checkpoint. The timer and lifecycle handlers share a pending flag.
+3c|Queue|pendingSave|io.js:97|One promise chain serializes writes within this tab. Each snapshot contains savedAt, projects and cloud. A failure cannot block later attempts.
+6l|Transaction|crackup / library|io.js:41|Open IndexedDB version 1 and one readwrite transaction on library. Read the projects metadata key. Reject duplicate record IDs. A blocked open or failed transaction goes to fallback.
+5l|Changed rows|[project, id]|io.js:23|If the stored generation matches the last committed one, unchanged object references skip writes. Otherwise rewrite current rows. Remove IDs absent from the new list.
+4l|Commit|Metadata + rows|io.js:37|Write the projects metadata record with ordered ids, savedAt, cloud and an incremented generation. Completion updates the in-memory cache. An older single-record library migrates on save.
+7l|Cleanup|After success|io.js:115|Remove the full fallback. Clear the recovery record only if it still matches the copy read or written by this page and the successful save has a later timestamp.
+8d|Write failed|Full backup|io.js:105|If the IndexedDB transaction fails, serialize the complete snapshot to crackup.projects.v1 in localStorage. If storage is also full, the editor asks for a downloaded backup.
+9d|Exit checkpoint|Unsaved rows|io.js:7|When the page exits before saving, crackup.pending.v1 holds changed rows, ordered IDs, timestamp and account. Quota limits may prevent this extra write. It is independent of the fallback.
+
+Startup|Which copy wins at startup|On reopening, the browser resolves local copies before any cloud refresh. A saved cloud connection opens Projects.|12 23 36 65 54 47 78 89|persistence.spec.js
+1c|Start|loadLibrary|main.jsx:924|Wait for queued saves in this runtime, then read local storage. Startup does not block on network connectivity.
+2l|Read rows|One transaction|io.js:41|Read the projects metadata key and all project rows. Reassemble them in recorded ID order. If any row is missing, reject that read. Older inline snapshots are also accepted.
+3d|Compare|savedAt|io.js:135|Read the localStorage fallback. A valid fallback array wins when IndexedDB has no project array or its timestamp is older or equal. An empty array is a valid saved library.
+6d|Recover|Pending changes|io.js:145|Use the exit record if it is at least as recent as the chosen snapshot or no snapshot exists. Overlay its changed rows by ID, following the checkpoint order.
+5d|Complete list?|All IDs resolved|io.js:150|Use the reconstructed library only when every referenced ID resolves. Otherwise keep the last selected snapshot. Unreadable emergency records are ignored.
+4c|First launch|Trail Finder|main.jsx:924|Create the sample only when no saved library is available. A deliberately empty library stays empty. The sample reference is used when joining an existing cloud account.
+7c|Choose sketch|active ID|main.jsx:79|Try localStorage active, then the first available sketch. Both lookups skip folders and deleted entries. Opening moves that project to the front of the local list.
+8d|Choose view|Projects or editor|main.jsx:85|Show Projects when there is no selected sketch or a saved cloud account exists. Otherwise open the local editor. Browser preferences and my-elements remain device-local.
+9c|Refresh|Connected only|useCloud.js:90|In Projects, schedule a comparison with the saved cloud account. A remote replacement can be applied only while browsing, with the same local array that started the request.
+
+Sync decisions|When the browser calls the API|A connected browser checks on changes and lifecycle events. It does not continuously poll or stream canvas events.|12 23 36 65 54 58 59r 47 87|cloud.spec.js
+1d|Connected?|Account required|useCloud.js:13|Without an account the automatic scheduler returns. Create and Join are explicit entry points. A connected account stores code, revision and hash locally.
+2c|Schedule|1.8 s or 450 ms|useCloud.js:91|Project or view changes reset the timer. The delay is 1,800 ms while editing or 450 ms in Projects. Going online, or returning to a visible Projects tab, schedules a 100 ms check.
+3c|One request|Capture snapshot|useCloud.js:18|If a sync operation is running, another call returns. Otherwise clear the timer and capture the current array and account. The interface shows a busy state.
+6d|Fingerprint|SHA-256|cloud.js:16|Remove openedAt, sort records by string ID and hash the UTF-8 JSON. Project content, layer order, names, settings, folders, trash and updated timestamps still count.
+5d|Changed?|Compare base hash|useCloud.js:47|A different hash triggers PUT with the saved revision. With equal hashes, a browser in Projects checks the server. An unchanged editor stays local.
+4s|Upload|PUT · changed|cloud.js:77|Validate, compress and encrypt the complete local array. Send its bytes with the last known revision. A stale revision leads to conflict handling.
+8s|Check server|GET · in Projects|useCloud.js:49|With no local changes, include the saved revision. A matching ETag returns 204. A changed ETag returns 200 with a snapshot for decryption. In the editor, open Projects to check.
+9c|No request|Clean editor|useCloud.js:51|The unchanged editor reports a local save and returns. New changes while a request is running schedule a later comparison in finally, using the default 1,800 ms delay.
+7c|Apply result|Guard late reads|useCloud.js:65|A changed inbound array requires the same local snapshot and an open Projects view. Otherwise defer replacement. A successful upload can advance the base revision while newer edits remain local.
+
+Encryption|What leaves the browser|The sync key has two jobs. Its decoded bytes encrypt the library. A separate hash grants access to the remote object.|12 23 36 65 54 47 18r 84r 79r|cloud.spec.js
+1c|Sync code|32 random bytes|cloud.js:14|Create generates 32 cryptographically random bytes and encodes them as 43 URL-safe Base64 characters without padding. Join checks format and canonical re-encoding.
+2c|Key material|AES-256-GCM|cloud.js:26|Web Crypto imports the decoded key for encryption and decryption. The browser stores the original code with cloud metadata. Anyone with the code can read, overwrite or remove the library.
+3d|Validate|100 MiB raw|cloud.js:38|Check unique stringified project IDs and validate each project. Serialize the complete array, including folders and trash. Reject raw JSON above 104,857,600 bytes.
+6c|Compress|gzip|cloud.js:45|CompressionStream packs the snapshot. The compressed content must fit within 3,999,972 bytes so that the IV and authentication tag also fit.
+5c|Seal|12-byte random IV|cloud.js:50|AES-GCM encrypts the packed bytes with a fresh IV. The resulting body contains the IV followed by ciphertext and the default 16-byte authentication tag.
+4c|Send bytes|4,000,000 B max|cloud.js:77|Send a binary ArrayBuffer as application/octet-stream with X-Revision. GET and DELETE have no request body. Each fetch has a 25-second timeout, no-store caching and redirect rejection.
+7s|Stored body|Opaque binary|library:47|The function conditionally writes the bytes it received. The endpoint enforces envelope length and media type. Only a client with the key can check the GCM tag and the project schema.
+8c|Bearer token|SHA-256 hex|cloud.js:36|Hash the UTF-8 string “crackup-v1:” followed by the code. Send the 64-character lowercase hex digest in Authorization. The server hashes that text a second time to name the blob.
+9c|Read back|Verify before use|cloud.js:55|A full GET returns bytes. The browser separates the first 12 bytes, authenticates and decrypts the rest, streams gzip decompression up to 100 MiB, parses JSON and validates again.
+
+API routing|Inside the Netlify Function|One handler serves /api/library. It looks up a single object using the submitted bearer token. No user directory or server-side sketch parser participates.|12 23 36 65 54 47 58 69|storage.test.mjs
+1s|Route|/api/library|library:4|Netlify routes the same-origin request directly to the function. Its configuration requests a limit of 40 requests per 60 seconds, aggregated by IP and domain. The host can return 429.
+2d|Method|405 if unsupported|library:24|The handler accepts only GET, PUT and DELETE. Unsupported methods return 405 before the token check.
+3d|Authorization|401 if malformed|library:25|Require Bearer followed by a space and exactly 64 lowercase hexadecimal characters. The function validates syntax. Possession of the token grants access to its derived storage location.
+6s|Object key|SHA-256 of token|library:27|Hash the token text to a lowercase hexadecimal blob name. The function opens the libraries-v1 store with strong consistency and reads the optional X-Revision header.
+5d|Dispatch|Read or mutate|library:29|GET reads the latest value with metadata. PUT and DELETE share a revision gate. Only the write paths require a syntactically valid revision.
+4s|Read blob|GET|library:30|Missing data or fewer than 28 stored bytes yields 404. An exact match between the supplied revision and current ETag yields 204 with X-Revision and no body.
+7s|Full read|200 + revision|library:33|Otherwise return the encrypted bytes with the current ETag in X-Revision. The client uses the revision to guard its next update.
+8s|Write gate|PUT or DELETE|library:35|A missing or malformed revision yields 428. A well-formed conditional write succeeds with 204 and a new revision or returns 409 on a failed condition. See the next diagram.
+9d|Exceptions|503 on throw|library:52|The outer wrapper returns 503 for an uncaught handler or store failure. Handler replies specify private, no-store, octet-stream and nosniff. X-Revision is present only when a revision is supplied.
+
+Writes and removal|What a revision protects|A revision is the blob's ETag. The storage service checks it as part of the write, so a stale client cannot silently replace a newer snapshot.|12 23 36 65 54 47 78 89 25|storage.test.mjs
+1d|Revision|Required for writes|library:35|X-Revision must contain 1–128 letters, digits, dots, underscores, double quotes or hyphens. The literal new is reserved for creation. Invalid or missing headers return 428.
+2d|Write type|PUT or DELETE|library:38|PUT accepts an encrypted snapshot. DELETE requires an existing revision and rejects new with 428. Both paths end at one conditional store operation.
+3s|PUT body|Binary only|library:41|Require Content-Type exactly application/octet-stream or return 415. If declared Content-Length exceeds 4,000,000 bytes, reject with 413 before reading the body.
+6d|Actual size|28 to 4,000,000 B|library:43|Read the binary body. Return 413 if the actual byte count exceeds the cap, or 400 if fewer than 28 bytes arrive. The server cannot validate the enclosed JSON.
+5s|Write value|Payload or marker|library:37|PUT uses the request bytes. DELETE uses a one-byte zero buffer. Reads treat the marker as missing, but the key still exists, so a new-only write cannot reuse that location.
+4s|Precondition|onlyIfNew or match|library:47|For new, require that no blob exists. For any other revision use onlyIfMatch with the supplied ETag. The check and set happen in a single store call.
+7d|Modified?|Check store result|library:48|If the condition failed the function returns 409 and preserves the newer value. The client pauses for conflict handling. A successful modification returns 204 with the new ETag.
+8c|Accept result|Update base|cloud.js:90|On successful PUT the client records the new revision and content fingerprint. Successful DELETE clears the linked account while retaining local projects. Disconnect only clears the account locally.
+9l|Local records|Remain on device|useCloud.js:25|Removing cloud data affects every connected device's future reads. Other devices still have their own local copies and can receive 404. There is no account-based reset or history of old blobs.
+
+Conflict example|Two devices edit the same sketch|Example revisions are illustrative. Both devices start on revision R1. One saves first. The other keeps its local work and resolves a conflict from Projects.|12 23 36 65 54 47 78 89|cloud.spec.js
+1c|Starting point|Two local copies|useCloud.js:31|Create uses a fresh code and PUT with new. Join performs GET without a revision, skips the untouched starter object by identity and merges eligible local records into the fetched array.
+2c|Laptop edit|PUT with R1|cloud.js:77|The laptop renames a sketch. The local fingerprint changes. The client uploads the complete encrypted array with R1. A successful write returns R2.
+3c|Tablet edit|Offline, still R1|useCloud.js:90|The tablet edits the same record offline. Its local save proceeds. The online event schedules another check. The tablet still holds R1 as its last successful revision.
+6d|Stale write|409 conflict|library:47|The tablet's PUT with R1 cannot replace R2. The store leaves the laptop version untouched. The client reports a conflict and offers Keep both versions.
+5c|Fetch latest|GET without revision|useCloud.js:32|Choosing Keep both versions fetches the remote array and latest revision, then decrypts and validates it. The same merge routine is used when joining a library.
+4d|Compare|Same ID and JSON?|cloud.js:108|Keep every remote record. Compare each local record by ID and serialized content excluding openedAt. Skip identical records. Add local-only records under their existing IDs.
+7c|Keep both|Fresh ID for clashes|cloud.js:114|When content differs under the same ID, append “ (local copy)” and generate a new ID for that local record. Remap folderId and deletedBy when their targets have also been copied.
+8s|Save merge|PUT against R2|useCloud.js:35|If extras exist, upload the merged array against R2. A third concurrent edit can cause another 409. With no extras the client uses the fetched result directly.
+9l|Reconcile|Guard in-flight edits|useCloud.js:65|Apply differing returned data only when still browsing the same snapshot. Otherwise ask for a refresh. Merging keeps whole records, so local-only records can reappear after a remote deletion.
+
+Files and limits|Which data can cross a boundary|The file picker, cloud reader and cloud writer share project validation. Local browser saves and rendered downloads use different paths.|12 23 36 65 54 47 78 89|io.test.mjs
+1c|Read file|.crackup JSON|io.js:266|Read a single project, limited to 100 MiB by file size with an additional string-length check. Parse JSON. Reject invalid syntax. A direct project download serializes the current project as JSON.
+2d|Project checks|20,000 layers|io.js:279|Require an ID, string name, finite updated value and items array. Check start, grid step 4–256, settings rows and columns 0–64, guide counts 0–1,000, colors and text style structure.
+3d|Recursive checks|Depth up to 20|io.js:221|Disallow reserved prototype or markup keys and non-finite numbers. Check string values for unsafe URL or script patterns outside allowed text, name and src fields. Restrict IDs to safe integers or allowed strings.
+6d|Layer checks|IDs and geometry|io.js:301|Reject duplicate stringified IDs, unknown types, negative dimensions and coordinates or sizes beyond 10 million in magnitude. Validate path characters, labels, paint, effects, links, groups and ink dimensions.
+5d|Media and cuts|Embedded rasters|io.js:244|Check raster data URLs against MIME type and file signatures. Accept up to 100,000 cuts per item with three or six finite entries and radius checks. Direct image insertion has a 20,000,000-byte limit.
+4c|Import copy|Fresh project ID|Projects.jsx:402|The project browser removes folder, trash and opening flags from the file. It chooses a unique local name, sets the destination folder, timestamps the project and opens a new copy.
+7c|Export region|One or many|main.jsx:528|Export a project directly or choose each frame, selection bounds, the viewport or visible artwork. The browser clones the export SVG, embeds fonts and rasterizes one region at a time.
+8d|Raster limits|64 MP per region|io.js:481|Width and height after scaling cannot exceed 16,384 pixels each or 64 million pixels total. PDF sides are limited to 14,400 points at 0.75 points per drawing unit.
+9l|Download|PNG, ZIP or PDF|io.js:511|A single raster downloads as PNG. Multiple PNGs become a numbered ZIP. PDF embeds one PNG per page. These exports stay local and cannot restore editable layers. Keep the project file too.
+
+Offline and errors|What happens without a connection|The service worker caches application files. Project data lives separately. Cloud requests always use the network and can fail while local editing continues.|12 23 36 65 54 47 78 89|offline.mjs
+1s|Publish|Vite → Netlify|vite:6|The build writes dist and packages the library function separately. A Vite plugin hashes the sorted output files and worker source to generate a versioned cache name and resource list.
+2c|Register|After page load|main.jsx:935|In production the app waits for the load event, or registers immediately if load already finished. Registration failure logs a warning. The editor can still run while online.
+3l|Install|Four fetches at once|worker:5|Four workers populate a named Cache Storage entry. A required fetch failure rejects installation. Caching the optional Netlify host widget is best effort.
+6l|Activate|Claim clients|worker:20|On activation the worker drops older crackup-shell caches and claims clients. An older worker can remain active until its tabs close. The new release must finish installing for offline use.
+5d|Fetch filter|Same-origin GET|worker:30|Only listed resources and the host widget use cache-first lookup. The root path maps to index.html. Cache misses go to the network. /api/library, cross-origin requests and non-GET methods bypass it.
+4c|Cloud fetch|25 s timeout|cloud.js:77|The browser rejects redirects and requests no-store. It recognizes conflict, missing library, oversize and rate-limit responses separately. Other failed statuses or a missing success revision produce a storage error.
+7d|No connection|Local edits stay|useCloud.js:76|Network TypeError and timeout report a connection problem. Other errors expose their messages. A failed sync leaves the current projects in place. Busy clears in finally.
+8c|Retry trigger|Event-driven|useCloud.js:90|Reconnect, return to visible Projects, edit again or manually sync. The hook does not run a continuous retry loop. A changed local array during a request schedules another attempt.
+9d|Limits|Keep backups|Projects.jsx:278|Cloud recovery depends on the private code. Local rows and key are readable by the browser profile. A full local quota can also prevent recovery. Keep independent editable backups and store the key separately.</script>
+<script>
+const rev='dd266919afd1b5625e5b6912768427599e282928'
+const repo='https://github.com/sabari-nath17/crackup/blob/'+rev+'/'
+const $=id=>document.getElementById(id)
+const pad=n=>String(n).padStart(2,'0')
+const roles={c:'Browser',l:'Local data',s:'Cloud',d:'Decision or limit'}
+const pages=$('data').textContent.trim().split('\n\n').map(block=>{
+ const [heading,...rows]=block.split('\n')
+ const [name,title,summary,connections,test]=heading.split('|')
+ const nodes=rows.map((row,n)=>{
+  const [key,label,sub,reference,info]=row.split('|')
+  const [file,line]=reference.split(':')
+  const filename=({worker:'service-worker.js',vite:'vite.config.js',library:'netlify/functions/library.mjs'})[file]||'src/'+file
+  return {pos:Number(key[0]),tone:key[1],label,sub,info,n,link:'<a target="_blank" rel="noopener" href="'+repo+filename+'#L'+line+'">'+filename.split('/').pop()+' · L'+line+'</a>'}
+ })
+ return {name,title,summary,connections,test,nodes}
+})
+const mapHTML=(page,print=false)=>'<svg class="wires" aria-hidden="true"></svg>'+page.nodes.map(({pos,tone,label,sub,n})=>{
+ const tag=print?'div':'button'
+ return '<'+tag+' class="node '+tone+'" data-pos="'+pos+'" data-n="'+n+'" style="grid-area:'+(1+Math.floor((pos-1)/3))+' / '+(1+(pos-1)%3)+'"><span class="num">'+pad(n+1)+'</span><b>'+label+'</b><small>'+sub+'</small></'+tag+'>'
+}).join('')
+const notes=page=>page.nodes.map(({tone,label,n,link,info})=>'<div class="entry '+tone+'"><span class="num">'+pad(n+1)+'</span><div><b>'+label+'</b>'+link+'</div><p>'+info+'</p></div>').join('')
+const footer=page=>'<span>Source · <a target="_blank" rel="noopener" href="'+repo.replace('/blob/','/tree/')+'">'+rev.slice(0,7)+'</a> · Private GitHub repository</span><span>Related check · <a target="_blank" rel="noopener" href="'+repo+'tests/'+page.test+'">'+page.test+'</a></span>'
+function connect(map,page,key){
+ const svg=map.querySelector('svg')
+ const area=svg.getBoundingClientRect()
+ if(!area.width)return
+ const b={}
+ for(const el of map.querySelectorAll('.node')){
+  const r=el.getBoundingClientRect()
+  const x=r.x-area.x,y=r.y-area.y
+  b[el.dataset.pos]={x:x+r.width/2,y:y+r.height/2,l:x,t:y,r:x+r.width,b:y+r.height}
+ }
+ const arrow='head'+key
+ const stroke=area.width<460?1.25:1.7
+ let html='<defs><marker id="'+arrow+'" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse"><path d="M0,0 L5.5,3 L0,6 Z" fill="currentColor"/></marker></defs>'
+ const mid=(a,b)=>(a+b)/2
+ for(const edge of page.connections.split(' ')){
+  const a=b[edge[0]],z=b[edge[1]]
+  let pts
+  if(edge.endsWith('r')){
+   const gap=mid(b[1].r,b[2].l),lo=mid(b[4].b,b[7].t),hi=mid(b[1].b,b[4].t)
+   switch(edge){
+   case '79r':pts=[[a.x,a.b+1],[a.x,mid(area.height,a.b)],[z.x,mid(area.height,a.b)],[z.x,z.b+2]];break
+   case '28r':pts=[[a.x-12,a.b+2],[a.x-12,hi],[gap,hi],[gap,lo],[z.x,lo],[z.x,z.t-2]];break
+   case '29r':pts=[[a.x,a.t-2],[a.x,a.t/2],[mid(area.width,z.r),a.t/2],[mid(area.width,z.r),z.y],[z.r+2,z.y]];break
+   case '68r':pts=[[a.x,a.b+2],[a.x,lo],[z.x,lo],[z.x,z.t-2]];break
+   case '59r':pts=[[a.r-14,a.b+2],[a.r-14,lo],[z.x,lo],[z.x,z.t-2]];break
+   case '18r':pts=[[a.x+15,a.b+1],[a.x+15,hi],[gap,hi],[gap,lo],[z.x,lo],[z.x,z.t-2]];break
+   case '84r':pts=[[a.l-1,a.y],[gap,a.y],[gap,z.y+19],[z.r+2,z.y+19]];break
+   }
+  }else if(Math.abs(a.y-z.y)<3)pts=[[a.x<z.x?a.r+2:a.l-2,a.y],[a.x<z.x?z.l-2:z.r+2,z.y]]
+  else pts=[[a.x,a.y<z.y?a.b+2:a.t-2],[z.x,a.y<z.y?z.t-2:z.b+2]]
+  html+='<polyline points="'+pts.map(t=>t.join(',')).join(' ')+'" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="'+stroke+'" marker-end="url(#'+arrow+')" '+(edge.endsWith('b')?'marker-start="url(#'+arrow+')"':'')+'/>'
+ }
+ svg.style.color='var(--sub)'
+ svg.innerHTML=html
+}
+let current=0,node=0
+$('chapter').innerHTML=pages.map((p,i)=>'<option value="'+i+'">'+pad(i+1)+' / '+p.name+'</option>').join('')
+function inspect(n){
+ const p=pages[current]
+ node=n
+ const step=p.nodes[n]
+ $('detail').innerHTML='<div class="kicker '+step.tone+'">'+roles[step.tone].toUpperCase()+' · '+pad(node+1)+'</div><h2>'+step.label+'</h2><div class="tagline">'+step.sub+'</div><p>'+step.info+'</p><div>'+step.link+'</div>'
+ $('map').querySelectorAll('.node').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.n===node)))
+ $('counter').textContent=pad(n+1)+' / 09'
+ $('back').disabled=n===0 && current===0
+ $('forward').textContent=n===8?(current===pages.length-1?'Overview':'Next diagram →'):'Next step →'
+}
+function show(i,n=0){
+ current=i
+ const p=pages[i]
+ $('chapter').value=i
+ $('prev').disabled=!i
+ $('next').disabled=i===pages.length-1
+ $('title').textContent=p.title
+ $('summary').textContent=p.summary
+ $('map').innerHTML=mapHTML(p)
+ $('notes').innerHTML=notes(p)
+ $('foot').innerHTML=footer(p)
+ $('all').open=false
+ inspect(n)
+ connect($('map'),p,'main')
+}
+$('map').onclick=e=>{const b=e.target.closest('button');if(b)inspect(+b.dataset.n)}
+$('back').onclick=()=>node?inspect(node-1):show(current-1,8)
+$('forward').onclick=()=>node===8?show((current+1)%pages.length):inspect(node+1)
+$('chapter').onchange=e=>show(+e.target.value)
+$('prev').onclick=()=>show(current-1)
+$('next').onclick=()=>show(current+1)
+new ResizeObserver(()=>connect($('map'),pages[current],'main')).observe($('map'))
+function paper(){
+ $('pages').innerHTML=pages.map((p,i)=>'<article><div class="printhead"><div class="brand"><i></i> Crackup <span> / Backend architecture</span></div><span class="stamp">'+pad(i+1)+' / '+pages.length+' &nbsp; '+p.name.toUpperCase()+'</span></div><header><h1>'+p.title+'</h1><p>'+p.summary+'</p></header><div class="layout"><div><div class="legend">'+$('legend').innerHTML+'</div><div class="map">'+mapHTML(p,true)+'</div></div><div class="list">'+notes(p)+'</div></div><footer>'+footer(p)+'</footer></article>').join('')
+ document.querySelectorAll('article .map').forEach((el,i)=>connect(el,pages[i],i))
+}
+window.addEventListener('beforeprint',paper)
+$('pdf').onclick=()=>window.print()
+show(0)
+</script></body></html>

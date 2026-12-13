@@ -2,6 +2,8 @@
 
 [Open the live editor](https://crackup-studio.netlify.app/) · [Product study](study/README.md) · [Rendering and input](study/architecture.md) · [Template inventory](study/evidence/inventory.json)
 
+Follow an edit from the canvas to storage in the [interactive backend diagrams](study/backend.html) or [read the 12-page PDF](study/backend.pdf). Download the HTML file and open it locally to explore the diagrams.
+
 Crackup is a browser-based wireframing and prototyping studio. It opens an editable three-screen hiking app called Trail Finder. All screenshots, projects and library controls are independent web designs. The supplied iOS archive is neither bundled nor needed at runtime.
 
 ## Try it

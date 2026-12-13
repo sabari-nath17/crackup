@@ -1,5 +1,9 @@
 # Rendering and input decisions
 
+## Follow a sketch through the system
+
+Open the [interactive diagrams](backend.html) locally or [read the PDF](backend.pdf). Pick a chapter, then select a step to see what it does and jump to its implementation. The source links point to the deployed editor at `dd26691`. The diagrams cover drawing, document structure, local saves, startup, sync, encryption, API routing, conditional writes, conflicts, file limits and offline behavior.
+
 ## Recommended architecture for the web build
 
 Use an imperative 2D canvas for the mark in progress, an SVG scene for committed artwork and React for document commands and panels. This fits modest wireframes whose text must remain editable and whose shapes need pointer targets. The chosen design is tested here. I did not benchmark every renderer or establish an absolute optimum.
