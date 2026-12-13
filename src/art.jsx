@@ -1,7 +1,7 @@
 import React, { memo } from 'react'
 import * as icons from './icons'
 import { regular, black, purple, inFrame } from './model'
-import art from './trails.png'
+import art from './trails.webp'
 export function lines(o) {
   if (o.noWrap) return [o.text]
   const ctx = (lines.ctx ??= document.createElement('canvas').getContext('2d'))

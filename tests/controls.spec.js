@@ -81,7 +81,7 @@ test('viewport lock, zoom, frames and image file', async ({ page: p }) => {
   await expect(p.locator('.board [data-id][cursor]')).toHaveCount(6)
   await click(p, 'Undo')
   await expect(p.locator('.board [data-id][cursor]')).toHaveCount(3)
-  await p.locator('input[type=file]').setInputFiles('src/trails.png')
+  await p.locator('input[type=file]').setInputFiles('src/trails.webp')
   await expect(p.locator('.board image')).toHaveCount(1)
   await click(p, 'Style')
   await p.getByLabel('Corner radius').fill('27')
