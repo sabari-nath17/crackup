@@ -721,3 +721,30 @@
     gap: 5px;
   }
 }
+.projects button.pr-pair {
+  flex: none;
+  gap: 6px;
+  font-size: 14px;
+  white-space: nowrap;
+  font-weight: 610;
+  color: #6929bc;
+  background: #f3ebff;
+  margin-left: auto;
+}
+.projects .pr-pair + .pr-sync {
+  margin-left: 0;
+}
+.projects .pr-pair-hint {
+  margin-top: 12px;
+  color: #6023ac;
+  font-size: 14px;
+}
+@media (max-width: 490px) {
+  .projects button.pr-pair {
+    padding: 0 6px;
+    font-size: 13px;
+  }
+  .projects button.pr-pair svg {
+    display: none;
+  }
+}

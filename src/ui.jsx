@@ -88,13 +88,15 @@ export function Header({ E: e }) {
           aria-expanded={e.panel === 'layers'}
         />
         <B
-          name="iPad drawing pad"
+          name={e.pad.phase === 'live' ? 'Connected iPad' : 'Pair iPad'}
           className={'pad-open pad-' + e.pad.phase}
           icon={Tablet}
           active={e.panel === 'pad' || e.pad.phase === 'live'}
           aria-expanded={e.panel === 'pad'}
           onClick={toggle(e, 'pad')}
-        />
+        >
+          <span>{e.pad.phase === 'live' ? 'Connected' : 'Pair iPad'}</span>
+        </B>
       </div>
       <SegmentedControl aria-label="Editor mode" className="modes" value={e.mode} onValueChange={switchMode}>
         {['Design', 'Prototype'].map((m) => (

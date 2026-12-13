@@ -1047,3 +1047,84 @@ body:has(script[data-nf-variant='public']) {
 .ink-plane > g {
   pointer-events: visiblePainted;
 }
+
+/* The tablet glyph alone looked like a frame preset. Keep the action readable. */
+.bar .btn.pad-open {
+  background: #f1e9ff;
+  color: #6525bd;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 630;
+}
+.bar .btn.pad-open.active,
+.bar .btn.pad-open:hover {
+  background: #e7d9ff;
+}
+.bar .btn.pad-open svg {
+  width: 19px;
+}
+.bar .pad-open::after {
+  right: -3px;
+  top: -3px;
+}
+@media (max-width: 960px) {
+  .bar .btn.pad-open {
+    padding: 0 8px;
+    font-size: 13px;
+    gap: 4px;
+  }
+  .bar .sketch-controls {
+    gap: 2px;
+  }
+  .bar .sketch-controls i {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  .bar .btn.pad-open {
+    font-size: 12px;
+    padding: 0 6px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .bar .pad-open svg {
+    display: none;
+  }
+}
+@media (max-width: 355px) {
+  .bar .btn:not(.pad-open, .plus) {
+    min-width: 28px;
+  }
+  .bar .btn.title {
+    min-width: 30px;
+  }
+  .bar .commands {
+    gap: 0;
+  }
+  .bar .btn.pad-live span {
+    font-size: 0;
+  }
+  .bar .btn.pad-live span::after {
+    content: 'iPad';
+    font-size: 12px;
+  }
+}
+@media (max-height: 500px) {
+  .studio .panel.pad {
+    max-height: calc(100% - 24px);
+  }
+  .panel.pad .panelhead {
+    padding-block: 1px;
+  }
+  .panel.pad .pairing {
+    padding: 0;
+    gap: 6px;
+  }
+  .panel.pad .pairing p {
+    line-height: 1.35;
+  }
+}

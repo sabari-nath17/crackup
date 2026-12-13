@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Check, Copy, Tablet, Unplug } from 'lucide-react'
+import { Check, Copy, Unplug } from 'lucide-react'
 import { penTools, uid, clamp } from './model'
 import { recognized, toInk } from './input'
 import { startPreview } from './liveInk'
@@ -257,19 +257,15 @@ export function PadPairing({ pad }) {
         </p>
       ) : (
         <>
-          <Tablet size={36} color="#813de7" />
           <strong>Draw here from your iPad</strong>
-          <p>
-            Use Chrome on your Mac and join the same Wi-Fi on both devices. Scan a code to draw on this sketch
-            with Apple Pencil.
-          </p>
-          <p>
-            The link shares the entire sketch, including hidden layers, and allows edits. Keep it private.
-          </p>
+          <p>Anyone with the code can view hidden layers and edit this sketch. Keep it private.</p>
           {pad.error && <p role="alert">{pad.error}</p>}
           <button className="pair-action" onClick={pad.start}>
             {pad.error ? 'Make a new link' : 'Create pairing code'}
           </button>
+          <p>
+            Use Chrome on your Mac. Join the same Wi-Fi on both devices, then scan the code with your iPad.
+          </p>
         </>
       )}
       {['preparing', 'waiting', 'connecting'].includes(phase) && (

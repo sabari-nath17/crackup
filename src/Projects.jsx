@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Search,
   SearchX,
+  Tablet,
   Trash2,
   X,
 } from 'lucide-react'
@@ -351,7 +352,7 @@ function SyncButton({ cloud }) {
   )
 }
 
-export default function Projects({ projects, setProjects, open, notify, cloud }) {
+export default function Projects({ projects, setProjects, open, notify, cloud, pairOnOpen, setPairOnOpen }) {
   const [section, setSection] = useState('Recents')
   const [folderId, setFolderId] = useState(null)
   const [query, setQuery] = useState('')
@@ -387,6 +388,7 @@ export default function Projects({ projects, setProjects, open, notify, cloud })
 
   const close = () => setDialog(null)
   function navigate(next, id = null) {
+    if (next === 'Trash') setPairOnOpen(false)
     setSection(next)
     setFolderId(id)
     setQuery('')
@@ -652,6 +654,16 @@ export default function Projects({ projects, setProjects, open, notify, cloud })
                 </button>
               )}
             </div>
+            {!trash && (
+              <button
+                className="pr-pair"
+                aria-pressed={pairOnOpen}
+                onClick={() => setPairOnOpen(!pairOnOpen)}
+              >
+                <Tablet aria-hidden="true" />
+                {pairOnOpen ? 'Cancel' : 'Pair iPad'}
+              </button>
+            )}
             <SyncButton cloud={cloud} />
             <div className="pr-switch">
               <button
@@ -672,6 +684,11 @@ export default function Projects({ projects, setProjects, open, notify, cloud })
               </button>
             </div>
           </div>
+          {pairOnOpen && (
+            <p className="pr-pair-hint" role="status">
+              Open or create a sketch to pair your iPad.
+            </p>
+          )}
         </header>
         <div className="pr-scroll" ref={scroll}>
           {!visible.length ? (

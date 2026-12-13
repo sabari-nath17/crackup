@@ -44,12 +44,16 @@ test('Layers and iPad pairing are visible without scrolling in both modes', asyn
         .map((el) => el.outerHTML.slice(0, 136)),
     )
     expect(blocked, String(width)).toEqual([])
-    for (const name of ['Layers', 'iPad drawing pad'])
-      await expect(button(p, name).locator('svg')).toBeVisible()
+    await expect(button(p, 'Layers').locator('svg')).toBeVisible()
+    await expect(button(p, 'Pair iPad').getByText('Pair iPad')).toBeInViewport({
+      ratio: 1,
+    })
     await open(p)
     await expect(rows(p).first()).toBeInViewport()
-    await button(p, 'iPad drawing pad').tap()
-    await expect(button(p, 'Create pairing code')).toBeVisible()
+    await button(p, 'Pair iPad').tap()
+    await expect(button(p, 'Create pairing code')).toBeInViewport({
+      ratio: 0.98,
+    })
     await button(p, 'Close panel').tap()
   }
   await p.getByRole('radio', { name: 'Prototype' }).tap()
@@ -134,4 +138,29 @@ test('tab and touch icons load as raster files', async ({ page: p }) => {
   })
   expect(sizes).toEqual([32, 180, 192, 512])
   expect((await p.request.get('/favicon.ico')).ok()).toBeTruthy()
+})
+
+test('Pair iPad from Projects and direct link open the host without sharing automatically', async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 390, height: 844 })
+  await p.goto('/pair')
+  await expect(button(p, 'Create pairing code')).toBeInViewport()
+  await expect(p.getByLabel('Pairing link')).toHaveCount(0)
+  await button(p, 'Projects').tap()
+  for (const width of [320, 390, 768, 820, 1280]) {
+    await p.setViewportSize({ width, height: 800 })
+    await expect(button(p, 'Pair iPad')).toBeInViewport({ ratio: 1 })
+    expect(await p.locator('.projects main').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  }
+  await button(p, 'Pair iPad').tap()
+  await expect(p.getByText('Open or create a sketch to pair your iPad.')).toBeVisible()
+  await button(p, 'New sketch').tap()
+  await expect(button(p, 'Create pairing code')).toBeInViewport()
+  await button(p, 'Create pairing code').tap()
+  await expect(p.locator('.pair-qr')).toBeVisible({ timeout: 25000 })
+  await button(p, 'Cancel pairing').tap()
+  await button(p, 'Projects').tap()
+  await button(p, 'New sketch').tap()
+  await expect(button(p, 'Create pairing code')).toHaveCount(0)
 })

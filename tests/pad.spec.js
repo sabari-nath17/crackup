@@ -30,7 +30,7 @@ async function pen(p, events) {
   }, events)
 }
 async function openLink(p) {
-  await btn(p, 'iPad drawing pad').click()
+  await btn(p, 'Pair iPad').click()
   await btn(p, 'Create pairing code').click()
   const link = p.getByLabel('Pairing link')
   await expect(link).toBeVisible({ timeout: 17000 })
@@ -136,7 +136,7 @@ test('draw from a second browser, mirror history, reject reuse and keep the Mac 
     await pad.goto(next)
     await btn(pad, 'Connect to Mac').tap()
     await expect(count(pad)).toHaveCount(33, { timeout: 35000 })
-    await btn(p, 'iPad drawing pad').click()
+    await btn(p, 'Connected iPad').click()
     await btn(p, 'Disconnect iPad').click()
     await expect(pad.getByText('Pad disconnected')).toBeVisible({ timeout: 12000 })
     expect(errors).toEqual([])

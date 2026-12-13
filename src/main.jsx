@@ -63,7 +63,8 @@ const write = (k, v) => {
   }
 }
 const clipboard = { current: null }
-function App({ initial, savedCloud, example }) {
+function App({ initial, savedCloud, example, pairing }) {
+  const [pairOnOpen, setPairOnOpen] = useState(pairing)
   const [projects, setProjects] = useState(initial),
     [pid, setPid] = useState(
       initial.find((p) => p.id === read('active') && !p.deleted && !p.isFolder)?.id ||
@@ -119,12 +120,26 @@ function App({ initial, savedCloud, example }) {
         <Scenery />
       </svg>
       {browser || !current ? (
-        <Projects {...{ projects, setProjects, open, notify, cloud }} />
+        <Projects
+          {...{
+            projects,
+            setProjects,
+            open,
+            notify,
+            cloud,
+            pairOnOpen,
+            setPairOnOpen,
+          }}
+        />
       ) : (
         <Editor
           key={pid}
           project={current}
-          back={() => setBrowser(true)}
+          initialPanel={pairOnOpen ? 'pad' : null}
+          back={() => {
+            setPairOnOpen(false)
+            setBrowser(true)
+          }}
           save={(p) => setProjects((prev) => prev.map((o) => (o.id === p.id ? p : o)))}
           notify={notify}
         />
@@ -932,11 +947,19 @@ async function start() {
     )
     return
   }
+  // /pair bypasses older workers that always serve a cached root document.
+  const pairing = /^\/pair\/?$/.test(location.pathname)
+  if (pairing) history.replaceState(null, '', '/')
   const library = await loadLibrary()
   const example = library ? null : trails()
   createRoot(document.getElementById('root')).render(
     <FontProvider>
-      <App initial={library?.projects ?? [example]} savedCloud={library?.cloud} example={example} />
+      <App
+        pairing={pairing}
+        initial={library?.projects ?? [example]}
+        savedCloud={library?.cloud}
+        example={example}
+      />
     </FontProvider>,
   )
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {

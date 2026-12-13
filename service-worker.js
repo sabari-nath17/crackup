@@ -14,6 +14,8 @@ self.addEventListener('install', (event) => {
       await Promise.all(Array.from({ length: 4 }, fill))
       const html = await cache.match('/index.html')
       if ((await html.text()).includes(hostWidget)) await cache.add(hostWidget).catch(() => {})
+      // Take over only once the complete offline build is ready. Never reload an active drawing.
+      await self.skipWaiting()
     }),
   )
 })
@@ -34,6 +36,18 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== location.origin || event.request.method !== 'GET') return
   const widget = url.pathname + url.search === hostWidget
   const path = widget ? hostWidget : url.pathname === '/' ? '/index.html' : url.pathname
+  if (path === '/index.html' && event.request.mode === 'navigate') {
+    // Online launches get the current HTML even with another tab open.
+    event.respondWith(
+      fetch(event.request, { cache: 'no-cache' })
+        .then((response) => {
+          if (!response.ok) throw Error('Navigation unavailable')
+          return response
+        })
+        .catch(async () => (await caches.open(version)).match('/index.html')),
+    )
+    return
+  }
   if (!widget && !resources.includes(path)) return
   event.respondWith(
     caches

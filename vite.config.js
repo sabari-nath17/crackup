@@ -17,24 +17,26 @@ function localPairing() {
       return { modified: true }
     },
   }
+  function attach(server) {
+    server.middlewares.use('/api/pad', async (req, res) => {
+      for (const [key, value] of entries) if (value.metadata.expires < Date.now()) entries.delete(key)
+      const response = await signal(
+        new Request('http://localhost/api/pad', {
+          method: req.method,
+          headers: req.headers,
+          body: req.method === 'PUT' ? req : undefined,
+          duplex: 'half',
+        }),
+        store,
+      )
+      res.writeHead(response.status, Object.fromEntries(response.headers))
+      res.end(Buffer.from(await response.arrayBuffer()))
+    })
+  }
   return {
     name: 'local-pairing',
-    configureServer(server) {
-      server.middlewares.use('/api/pad', async (req, res) => {
-        for (const [key, value] of entries) if (value.metadata.expires < Date.now()) entries.delete(key)
-        const response = await signal(
-          new Request('http://localhost/api/pad', {
-            method: req.method,
-            headers: req.headers,
-            body: req.method === 'PUT' ? req : undefined,
-            duplex: 'half',
-          }),
-          store,
-        )
-        res.writeHead(response.status, Object.fromEntries(response.headers))
-        res.end(Buffer.from(await response.arrayBuffer()))
-      })
-    },
+    configureServer: attach,
+    configurePreviewServer: attach,
   }
 }
 function offline() {

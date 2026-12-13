@@ -9,7 +9,7 @@ Crackup is a browser-based wireframing and prototyping studio. It opens an edita
 ## Use an iPad as the drawing pad for a Mac
 
 1. Join the same Wi-Fi network on both devices. Open the sketch in Chrome on the Mac.
-2. Click the tablet icon or the sketch title → **iPad drawing pad** → **Create pairing code**.
+2. Click **Pair iPad** next to Layers, then **Create pairing code**. From Projects, click **Pair iPad** and choose a sketch. You can also [open the pairing panel directly](https://crackup-studio.netlify.app/pair).
 3. Scan the QR code with the iPad camera, open the link in Safari and tap **Connect to Mac**. Alternatively, copy the link and open it on the iPad. The invitation works once and expires in three minutes. Keep it private. It shares the whole open sketch, including hidden layers, and permits editing.
 4. Use the iPad toolbar to choose the pen, ink, color, width, eraser or pan tool. Tap **Finger on** to reserve drawing for the Pencil. Fingers can still pan or pinch. Undo and redo affect the Mac's sketch history. The Mac saves the sketch.
 5. Tap **Disconnect** on the iPad, click **Disconnect iPad** in the Mac's pairing panel, or close the sketch. Make a fresh code to reconnect.
