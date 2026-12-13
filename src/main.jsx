@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useCanvas } from './input'
 import { useCloud } from './useCloud'
@@ -26,7 +26,8 @@ import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
 import './style.css'
-const Projects = lazy(() => import('./Projects'))
+import Projects from './Projects'
+import { useCamera, matrix, gridStyle } from './camera'
 const defaults = {
   step: 20,
   grid: 'Dots',
@@ -116,9 +117,7 @@ function App({ initial, savedCloud, example }) {
         <Scenery />
       </svg>
       {browser || !current ? (
-        <Suspense>
-          <Projects {...{ projects, setProjects, open, notify, cloud }} />
-        </Suspense>
+        <Projects {...{ projects, setProjects, open, notify, cloud }} />
       ) : (
         <Editor
           key={pid}
@@ -161,10 +160,18 @@ function Editor({ project, save, notify, back }) {
   const [settings, configure] = useState(() => ({ ...defaults, ...read('tools'), ...project.settings }))
   const style = styles[tool] || initialStyle(tool),
     items = project.items,
-    selected = items.filter((o) => ids.includes(o.id)),
+    selectedIds = useMemo(() => new Set(ids), [ids]),
+    selected = useMemo(
+      () => (ids.length ? items.filter((o) => selectedIds.has(o.id)) : []),
+      [items, selectedIds],
+    ),
     first = selected[0],
-    frames = items.filter((o) => o.type === 'frame' && !o.hidden)
-  const world = (p) => ({ x: (p.x - cam.x) / cam.z, y: (p.y - cam.y) / cam.z })
+    frames = useMemo(() => items.filter((o) => o.type === 'frame' && !o.hidden), [items])
+  const camera = useCamera(canvas, cam, setCam, settings.step, locked, !!editor)
+  const world = (p) => {
+    const c = camera.live.cam
+    return { x: (p.x - c.x) / c.z, y: (p.y - c.y) / c.z }
+  }
   const viewport = () => ({ x: canvas.current.clientWidth / 2, y: canvas.current.clientHeight / 2 })
   function fit(list = items, opening = false) {
     const { clientWidth: w, clientHeight: h } = canvas.current
@@ -241,12 +248,12 @@ function Editor({ project, save, notify, back }) {
   }
   function members() {
     const fs = selected.filter((o) => o.type === 'frame')
-    return items.filter((o) => ids.includes(o.id) || fs.some((f) => inFrame(o, f)))
+    return items.filter((o) => selectedIds.has(o.id) || fs.some((f) => inFrame(o, f)))
   }
   function patch(changes, force = false) {
     commit({
       items: items.map((o) => {
-        if (!ids.includes(o.id) || (o.locked && !force)) return o
+        if (!selectedIds.has(o.id) || (o.locked && !force)) return o
         const next = { ...o, ...(typeof changes === 'function' ? changes(o) : changes) }
         if (next.type === 'text') next.h = lines(next).length * next.fontSize * 1.18
         return next
@@ -390,7 +397,7 @@ function Editor({ project, save, notify, back }) {
         break
       case 'front':
       case 'back': {
-        const rest = items.filter((o) => !ids.includes(o.id))
+        const rest = items.filter((o) => !selectedIds.has(o.id))
         commit({ items: action === 'front' ? [...rest, ...selected] : [...selected, ...rest] })
         break
       }
@@ -479,6 +486,7 @@ function Editor({ project, save, notify, back }) {
     }
     setBusy(true)
     try {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
       const regions =
         region === 'each'
           ? frames
@@ -515,7 +523,9 @@ function Editor({ project, save, notify, back }) {
   }
   const E = {
     cam,
-    setCam,
+    setCam: camera.move,
+    camera,
+    selectedIds,
     zoom,
     fit: () => fit(),
     jump: (f) => fit([f]),
@@ -567,7 +577,8 @@ function Editor({ project, save, notify, back }) {
     output,
     busy,
   }
-  const { state, ghost, hover, events } = useCanvas(E)
+  const { state, ghost, events, hoverDot } = useCanvas(E)
+  camera.live.dragging = () => state.drag != null || state.touch.size > 0
 
   useEffect(() => {
     function key(e) {
@@ -679,10 +690,9 @@ function Editor({ project, save, notify, back }) {
       for (let k in all) window.removeEventListener(k, all[k])
     }
   })
-  const display = ghost?.items || items,
-    gap = settings.step * cam.z * Math.pow(2, Math.max(0, Math.ceil(Math.log2(12 / (settings.step * cam.z)))))
+  const display = ghost?.items || items
   const bg = {
-    backgroundColor: settings.background,
+    ...gridStyle(settings.step, cam),
     backgroundImage:
       settings.grid === 'Dots'
         ? 'radial-gradient(' + settings.gridColor + 'bb 0.9px,transparent 1.2px)'
@@ -693,15 +703,13 @@ function Editor({ project, save, notify, back }) {
             settings.gridColor +
             '55 1px,transparent 1px)'
           : 'none',
-    backgroundSize: Math.max(5, gap) + 'px ' + Math.max(5, gap) + 'px',
-    backgroundPosition: cam.x + 'px ' + cam.y + 'px',
   }
   return (
     <main className={'studio ' + (focus ? 'focus' : '')}>
       {!focus && <Header E={E} />}
       <section
         className="stage"
-        style={bg}
+        style={{ backgroundColor: settings.background }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault()
@@ -712,59 +720,60 @@ function Editor({ project, save, notify, back }) {
           else if (e.dataTransfer.getData('text/plain')) textAt(p, e.dataTransfer.getData('text/plain'))
         }}
       >
-        <svg
-          className="board"
-          aria-label="Wireframe canvas"
-          ref={canvas}
-          width="100%"
-          height="100%"
-          {...events}
-          style={{
-            cursor:
-              tool === 'pan'
-                ? 'grab'
-                : tool === 'select'
-                  ? 'default'
-                  : tool === 'text'
-                    ? 'text'
-                    : 'crosshair',
-          }}
-        >
-          <g transform={`translate(${cam.x} ${cam.y}) scale(${cam.z})`}>
-            <Scene items={display} mask={settings.mask} guides={settings} />
-            <Connections E={E} display={display} />
-            <Selection E={E} display={display} />
-            <g pointerEvents="none">
-              {ghost?.ink && <Item o={ghost.ink} />}
-              {ghost?.box && (
-                <rect
-                  x={ghost.box.x}
-                  y={ghost.box.y}
-                  width={ghost.box.w}
-                  height={ghost.box.h}
-                  fill="#9052fc22"
-                  stroke={purple}
-                />
-              )}
-              {ghost?.lasso && (
-                <polygon points={ghost.lasso} stroke={purple} strokeDasharray="6 5" fill="#9052fc22" />
-              )}
-              {hover &&
-                (penTools.includes(tool) ||
+        <div ref={camera.grid} className="grid-paper" style={bg} aria-hidden="true" />
+        <div className="surface" {...events}>
+          <svg
+            className="board"
+            aria-label="Wireframe canvas"
+            ref={canvas}
+            width="100%"
+            height="100%"
+            style={{
+              cursor:
+                tool === 'pan'
+                  ? 'grab'
+                  : tool === 'select'
+                    ? 'default'
+                    : tool === 'text'
+                      ? 'text'
+                      : 'crosshair',
+            }}
+          >
+            <g transform={matrix(cam)}>
+              <Scene items={display} mask={settings.mask} guides={settings} />
+              <Connections E={E} display={display} />
+              <Selection E={E} display={display} />
+              <g pointerEvents="none">
+                {ghost?.ink && <Item o={ghost.ink} />}
+                {ghost?.box && (
+                  <rect
+                    x={ghost.box.x}
+                    y={ghost.box.y}
+                    width={ghost.box.w}
+                    height={ghost.box.h}
+                    fill="#9052fc22"
+                    stroke={purple}
+                  />
+                )}
+                {ghost?.lasso && (
+                  <polygon points={ghost.lasso} stroke={purple} strokeDasharray="6 5" fill="#9052fc22" />
+                )}
+                {(penTools.includes(tool) ||
                   tool === 'eraser' ||
-                  (tool === 'select' && settings.autoPen && hover.pointerType === 'pen')) && (
+                  (tool === 'select' && settings.autoPen)) && (
                   <circle
-                    cx={hover.x}
-                    cy={hover.y}
+                    ref={hoverDot}
+                    visibility="hidden"
                     r={Math.max(3 / cam.z, style.size / 2)}
                     fill={tool === 'eraser' ? '#ffffffbb' : color + '77'}
                     stroke={black}
                     strokeWidth={1 / cam.z}
                   />
                 )}
+              </g>
             </g>
-          </g>
-        </svg>
+          </svg>
+        </div>
         <canvas className="live" ref={live} />
         {editor && (
           <textarea
@@ -808,7 +817,7 @@ function Editor({ project, save, notify, back }) {
         }}
       />
       {preview && <Preview E={E} />}
-      {panel === 'export' && (
+      {busy && (
         <svg ref={exportNode} className="exportArt" xmlns="http://www.w3.org/2000/svg">
           <Scenery />
           <Scene items={items} mask={settings.mask} scope="exp" />

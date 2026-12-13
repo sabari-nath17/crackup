@@ -210,7 +210,7 @@ export function Overlays({ E: e }) {
       <div className="zoom float">
         <B name="Zoom out" icon={Minus} disabled={e.locked} onClick={() => e.zoom(e.cam.z / 1.2)} />
         <B name="Zoom options" onClick={toggle(e, 'zoom')}>
-          {Math.round(e.cam.z * 100)}%
+          <span ref={e.camera.readout}>{Math.round(e.cam.z * 100)}%</span>
         </B>
         <B name="Zoom in" icon={Plus} disabled={e.locked} onClick={() => e.zoom(e.cam.z * 1.2)} />
       </div>
@@ -257,12 +257,12 @@ export function Overlays({ E: e }) {
 }
 export function Selection({ E: e, display }) {
   if (!e.ids.length || e.focus) return null
-  const b = box(display.filter((o) => e.ids.includes(o.id))),
+  const b = box(display === e.items ? e.selected : display.filter((o) => e.selectedIds.has(o.id))),
     z = e.cam.z
   const pad = 4 / z
   const [x, y, w, h] = [b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad]
   return (
-    <g fill="white" stroke={purple} strokeWidth={1.7 / z}>
+    <g data-selection="" fill="white" stroke={purple} strokeWidth={1.7 / z}>
       <rect x={x} y={y} width={w} height={h} fill="none" pointerEvents="none" />
       {e.tool === 'select' &&
         e.mode === 'Design' &&
@@ -285,7 +285,7 @@ export function Selection({ E: e, display }) {
 export function Connections({ E: e, display }) {
   const proto = e.mode === 'Prototype'
   const z = e.cam.z,
-    fs = display.filter((o) => o.type === 'frame' && !o.hidden)
+    fs = display === e.items ? e.frames : display.filter((o) => o.type === 'frame' && !o.hidden)
   const links = new Map()
   if (proto)
     display.forEach((o) => {

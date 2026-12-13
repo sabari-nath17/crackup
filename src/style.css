@@ -986,3 +986,21 @@ body:has(script[data-nf-variant='public']) {
     }
   }
 }
+
+.grid-paper {
+  position: absolute;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.surface {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  overflow: hidden;
+}
+.surface .board {
+  overflow: visible;
+  transform-origin: 0 0;
+  will-change: transform;
+}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { uid, clamp, box, center, inside, inFrame, penTools, resize } from './model.js'
+import { uid, clamp, box, center, inside, inFrame, penTools } from './model.js'
+import { previewDrag, resetDrag, commitDrag } from './dragPreview.js'
 import { strokePath, detectShape } from './ink.js'
 import { inkPoint, appendSamples, startPreview } from './liveInk.js'
 
@@ -100,7 +101,6 @@ function erase(items, p, size, partial) {
 }
 export function useCanvas(E) {
   const {
-    cam,
     setCam,
     locked,
     tool,
@@ -126,7 +126,7 @@ export function useCanvas(E) {
     protoTarget,
   } = E
   const [ghost, setGhost] = useState(null),
-    [hover, setHover] = useState(null)
+    hoverDot = useRef(null)
   const state = useRef({ touch: new Map(), lastPen: 'pen' }).current
   const view = (e, r = canvas.current.getBoundingClientRect()) => ({
     x: e.clientX - r.left,
@@ -142,25 +142,25 @@ export function useCanvas(E) {
     () => () => {
       clearTimeout(state.timer)
       state.drag?.preview?.clear()
+      resetDrag(state.drag)
     },
     [state],
   )
-  useEffect(() => {
-    const node = canvas.current
-    if (!node) return
-    const wheel = (e) => {
-      e.preventDefault()
-      if (locked) return
-      if (e.ctrlKey || e.metaKey || (!e.deltaX && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 50))
-        E.zoom(cam.z * Math.exp(-e.deltaY * 0.0035), view(e))
-      else setCam({ ...cam, x: cam.x - e.deltaX, y: cam.y - e.deltaY })
+  function setHover(p) {
+    const dot = hoverDot.current
+    if (!dot) return
+    if (!p) {
+      dot.setAttribute('visibility', 'hidden')
+      return
     }
-    node.addEventListener('wheel', wheel, { passive: false })
-    return () => node.removeEventListener('wheel', wheel)
-  })
+    dot.setAttribute('cx', p.x)
+    dot.setAttribute('cy', p.y)
+    dot.setAttribute('visibility', 'visible')
+  }
   function cancel() {
     clearTimeout(state.timer)
     state.drag?.preview?.clear()
+    resetDrag(state.drag)
     state.drag = null
     setGhost(null)
     setHover(null)
@@ -172,17 +172,23 @@ export function useCanvas(E) {
   }
   function interrupted(e) {
     releasePen(e)
-    if (state.touch.delete(e.pointerId)) state.moved = true
+    if (state.touch.delete(e.pointerId)) {
+      state.moved = true
+      state.touchBounds = null
+    }
+    if (state.drag?.tool === 'pan' || !state.drag) E.camera?.settle()
     if (state.drag?.id === e.pointerId) cancel()
   }
   function down(e) {
     if (e.button === 2 || (e.button > 2 && e.button !== 5)) return
+    const cam = E.camera?.live.cam ?? E.cam
     const touch = e.pointerType === 'touch',
       pen = e.pointerType === 'pen'
     if (touch && (settings.penOnly || state.penId != null || Date.now() < state.rejectTouchUntil)) return
     if (pen) {
       state.penId = e.pointerId
       state.touch.clear()
+      state.touchBounds = null
       cancel()
     }
     canvas.current.setPointerCapture(e.pointerId)
@@ -190,6 +196,7 @@ export function useCanvas(E) {
     const v = view(e, rect),
       p = inkPoint(e, rect, world)
     if (touch) {
+      state.touchBounds = rect
       state.touch.set(e.pointerId, v)
       if (state.touch.size === 1) {
         state.started = Date.now()
@@ -208,7 +215,7 @@ export function useCanvas(E) {
       }
     }
     const id = e.target.closest('[data-id]')?.dataset.id
-    let o = items.find((o) => String(o.id) === id)
+    const o = id == null ? null : items.find((o) => String(o.id) === id)
     let t = e.button === 1 || state.space ? 'pan' : e.button === 5 ? 'eraser' : tool
     if (
       panel &&
@@ -237,7 +244,18 @@ export function useCanvas(E) {
     const handle = e.target.dataset.handle
     if (handle && t === 'select') t = 'resize'
     if (pen && t === 'select' && mode === 'Design' && settings.autoPen !== false) t = state.lastPen
-    const drag = (state.drag = { p, v, cam, tool: t, pen, id: e.pointerId, points: [p], ids, start: items })
+    const drag = (state.drag = {
+      p,
+      v,
+      cam,
+      rect,
+      tool: t,
+      pen,
+      id: e.pointerId,
+      points: [p],
+      ids,
+      start: items,
+    })
     if (t === 'pan') return
     if (t === 'text') {
       e.preventDefault()
@@ -283,15 +301,17 @@ export function useCanvas(E) {
     }
     if (t === 'select' || t === 'resize') {
       drag.handle = handle
-      const moved = items.filter((i) => drag.ids.includes(i.id))
+      const movingIds = new Set(drag.ids)
+      const moved = items.filter((i) => movingIds.has(i.id))
       if (moved.some((i) => i.locked)) {
         cancel()
         return
       }
       drag.bounds = box(moved)
       const frames = moved.filter((o) => o.type === 'frame')
-      drag.moving = items.filter((i) => drag.ids.includes(i.id) || frames.some((f) => inFrame(i, f)))
-      drag.fixed = items.filter((i) => !drag.moving.includes(i))
+      drag.moving = items.filter((i) => movingIds.has(i.id) || frames.some((f) => inFrame(i, f)))
+      drag.members = new Set(drag.moving)
+      drag.fixed = items.filter((i) => !drag.members.has(i))
     } else if (t === 'eraser') {
       drag.next = erase(items, p, style.size / 2, settings.partial)
       setGhost({ items: drag.next })
@@ -309,7 +329,9 @@ export function useCanvas(E) {
   function move(e) {
     const d = state.drag
     if (e.pointerType === 'touch' && !state.touch.has(e.pointerId)) return
-    const rect = canvas.current.getBoundingClientRect(),
+    if (!d && !state.touch.size && e.pointerType !== 'pen' && tool !== 'eraser') return
+    const rect = d?.rect || state.touchBounds || canvas.current.getBoundingClientRect(),
+      cam = d?.cam ?? E.camera?.live.cam ?? E.cam,
       v = view(e, rect)
     if (e.pointerType === 'touch') {
       state.touch.set(e.pointerId, v)
@@ -391,13 +413,7 @@ export function useCanvas(E) {
         if (h.includes('w')) r.x = b.x + b.w - r.w
         if (h.includes('n')) r.y = b.y + b.h - r.h
       }
-      const changed =
-        t === 'resize'
-          ? resize(d.moving, b, r)
-          : d.moving.map((i) => ({ ...i, x: i.x + r.x - b.x, y: i.y + r.y - b.y }))
-      const map = new Map(changed.map((o) => [o.id, o]))
-      d.next = d.start.map((o) => map.get(o.id) || o)
-      setGhost({ items: d.next })
+      previewDrag(canvas.current, d, r)
       return
     }
     if (t === 'eraser') {
@@ -435,9 +451,11 @@ export function useCanvas(E) {
   }
   function up(e) {
     const d = state.drag
+    if (d?.tool === 'pan' || !d) E.camera?.settle()
     releasePen(e)
     if (e.pointerType === 'touch') {
       if (!state.touch.delete(e.pointerId)) return
+      if (!state.touch.size) state.touchBounds = null
       if (!state.touch.size && !state.moved && Date.now() - state.started < 320) {
         if (state.max === 2) undo()
         if (state.max === 3) redo()
@@ -447,7 +465,7 @@ export function useCanvas(E) {
     if (d?.id !== e.pointerId) return
     if (penTools.includes(d.tool)) {
       try {
-        const end = inkPoint(e, canvas.current.getBoundingClientRect(), world)
+        const end = inkPoint(e, d.rect, world)
         if (length(end, d.points.at(-1)) > 0) d.points.push(end)
         const shape = d.detected || (settings.detect === 'auto' && recognized(d))
         const ink = shape || toInk(d.points, d.tool, d.size, d.color, d.opacity)
@@ -458,6 +476,10 @@ export function useCanvas(E) {
       return
     }
     cancel()
+    if (d.to) {
+      commit({ items: commitDrag(d) })
+      return
+    }
     if (d.next) {
       commit({ items: d.next })
       return
@@ -493,7 +515,7 @@ export function useCanvas(E) {
   }
   return {
     ghost,
-    hover,
+    hoverDot,
     state,
     events: {
       onPointerDown: down,

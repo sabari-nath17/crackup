@@ -116,6 +116,21 @@ function Content({ o, id }) {
 }
 export const Item = memo(function Item({ o, clip, scope = 'main' }) {
   const id = scope + o.id
+  const round = o.radius > 0 && (o.type === 'image' || o.type === 'icon')
+  if (!clip && !round && !o.cuts && !o.shadow && !o.gradient) {
+    const transform =
+      'translate(' +
+      o.x +
+      ' ' +
+      o.y +
+      ')' +
+      (o.rotation ? ' rotate(' + o.rotation + ' ' + o.w / 2 + ' ' + o.h / 2 + ')' : '')
+    return (
+      <g data-id={o.id} transform={transform} opacity={o.opacity}>
+        <Content o={o} id={id} />
+      </g>
+    )
+  }
   return (
     <g clipPath={clip ? `url(#clip${scope}${clip})` : undefined} data-id={o.id}>
       <g
@@ -149,7 +164,7 @@ export const Item = memo(function Item({ o, clip, scope = 'main' }) {
             </filter>
           </defs>
         )}
-        {o.radius > 0 && (
+        {round && (
           <clipPath id={'round' + id}>
             <rect width={o.w} height={o.h} rx={o.radius} />
           </clipPath>
@@ -181,7 +196,12 @@ export const Scenery = memo(() => (
 function Rim({ o, scope }) {
   const { x, y, w, h, radius = 0 } = o
   return (
-    <g transform={`translate(${x} ${y})`} pointerEvents="none" color={o.stroke || black}>
+    <g
+      data-frame-piece={o.id}
+      transform={`translate(${x} ${y})`}
+      pointerEvents="none"
+      color={o.stroke || black}
+    >
       <rect
         width={w}
         height={h}
@@ -216,51 +236,81 @@ export function ordered(items) {
   }
   return { frames, objects, ink }
 }
+// Stable chunks keep a new pen stroke independent of the layout beneath it.
+// Comparing immutable item references avoids a full React reconciliation.
+const same = (a, b) => a === b || !!(a && b && a.length === b.length && a.every((item, i) => item === b[i]))
+const renderItem = (o, scope, frames) => (
+  <Item key={o.id} o={o} scope={scope} clip={frames?.find((f) => inFrame(o, f))?.id} />
+)
+const Block = memo(
+  function Block({ items, scope, frames }) {
+    return <g data-batch="">{items.map((o) => renderItem(o, scope, frames))}</g>
+  },
+  (a, b) => a.scope === b.scope && same(a.frames, b.frames) && same(a.items, b.items),
+)
+function batches(items, scope, frames = null) {
+  if (scope !== 'main' || items.length < 128) return items.map((o) => renderItem(o, scope, frames))
+  const blocks = []
+  for (let i = 0; i < items.length; i += 64)
+    blocks.push(<Block key={i} items={items.slice(i, i + 64)} scope={scope} frames={frames} />)
+  return blocks
+}
 export const Scene = memo(function Scene({ items, mask, scope = 'main', guides }) {
-  let { frames, objects, ink } = ordered(items)
+  const { frames, objects, ink } = ordered(items)
   return (
     <>
-      {frames.map((o) => (
-        <g key={o.id}>
-          <clipPath id={'clip' + scope + o.id}>
-            <rect x={o.x} y={o.y} width={o.w} height={o.h} rx={o.radius} />
-          </clipPath>
-          <Item o={o} scope={scope} />
-        </g>
-      ))}
-      {guides &&
-        frames.map((o) => (
-          <g key={o.id} pointerEvents="none" fill={purple} opacity=".08">
-            {['columns', 'rows'].flatMap((key) => {
-              let n = guides[key] || 0,
-                v = key === 'columns',
-                m = guides.margin || 0,
-                g = guides.gutter || 0,
-                len = ((v ? o.w : o.h) - 2 * m - (n - 1) * g) / n
-              return (
-                len > 0 &&
-                Array.from({ length: n }, (_, i) => (
-                  <rect
-                    key={key + i}
-                    x={o.x + (v ? m + i * (len + g) : 0)}
-                    y={o.y + (!v ? m + i * (len + g) : 0)}
-                    width={v ? len : o.w}
-                    height={v ? o.h : len}
-                  />
-                ))
-              )
-            })}
-          </g>
-        ))}
-      {objects.map((o) => (
-        <Item key={o.id} o={o} scope={scope} clip={mask ? frames.find((f) => inFrame(o, f))?.id : null} />
-      ))}
-      {frames.map((o) => (
-        <Rim key={o.id} o={o} scope={scope} />
-      ))}
-      {ink.map((o) => (
-        <Item key={o.id} scope={scope} o={o} />
-      ))}
+      <Layout frames={frames} objects={objects} mask={mask} scope={scope} guides={guides} />
+      {batches(ink, scope)}
     </>
   )
 })
+const Layout = memo(
+  function Layout({ frames, objects, mask, scope, guides }) {
+    return (
+      <>
+        {frames.map((o) => (
+          <g key={o.id} data-frame-piece={o.id}>
+            <clipPath id={'clip' + scope + o.id}>
+              <rect x={o.x} y={o.y} width={o.w} height={o.h} rx={o.radius} />
+            </clipPath>
+            <Item o={o} scope={scope} />
+          </g>
+        ))}
+        {guides &&
+          frames.map((o) => (
+            <g key={o.id} data-frame-piece={o.id} pointerEvents="none" fill={purple} opacity=".08">
+              {['columns', 'rows'].flatMap((key) => {
+                let n = guides[key] || 0,
+                  v = key === 'columns',
+                  m = guides.margin || 0,
+                  g = guides.gutter || 0,
+                  len = ((v ? o.w : o.h) - 2 * m - (n - 1) * g) / n
+                return (
+                  len > 0 &&
+                  Array.from({ length: n }, (_, i) => (
+                    <rect
+                      key={key + i}
+                      x={o.x + (v ? m + i * (len + g) : 0)}
+                      y={o.y + (!v ? m + i * (len + g) : 0)}
+                      width={v ? len : o.w}
+                      height={v ? o.h : len}
+                    />
+                  ))
+                )
+              })}
+            </g>
+          ))}
+        {batches(objects, scope, mask ? frames : null)}
+        {frames.map((o) => (
+          <Rim key={o.id} o={o} scope={scope} />
+        ))}
+      </>
+    )
+  },
+  (a, b) =>
+    a.mask === b.mask &&
+    a.scope === b.scope &&
+    a.guides === b.guides &&
+    same(a.frames, b.frames) &&
+    same(a.objects, b.objects),
+)
