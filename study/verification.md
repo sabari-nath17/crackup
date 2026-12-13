@@ -2,7 +2,13 @@
 
 Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
 
-## Results
+## iPad drawing pad release `80fdef2`
+
+All 60 unit tests and all 126 Playwright cases passed in the final local run. The two [drawing pad workflows](../tests/pad.spec.js) also passed against the production origin. Each used independent browsers on a single Mac, with real WebRTC and simulated pen events. Chrome hosted a WebKit tablet session and WebKit hosted a Chrome tablet session. Checks included visible ink before lift, erasing, pan, undo and redo from either side, 32 rapid strokes, link reuse rejection, rotation, disconnect, reload, and pairing again with a new key. The Mac and tablet both finished with 33 marks. Both engines also passed the hosted offline editor test. Pairing itself requires an internet connection.
+
+The hosted starter sketch timed out once waiting for the tablet board. Two instrumented reruns with the service worker enabled received the encrypted answer, mirrored the artwork, and disconnected successfully. The original cause was not established. Apple's Core Image QR decoder read the production pairing address from the captured panel. Two WebKit instances on the same Mac timed out connecting directly. Use Chrome on the Mac. Actual iPad Safari, the physical camera, Pencil input and separate-device network latency remain unverified.
+
+## Earlier editor results
 
 | Check | Observed result |
 |---|---|
