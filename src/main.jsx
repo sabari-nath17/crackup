@@ -26,6 +26,8 @@ import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
 import './style.css'
+import { ImageImport } from './ImageImport'
+import { imageGrid } from './imageGrid'
 import { initialStyle } from './toolStyle'
 import { canvasPrefs } from './padEdits'
 import { usePadHost } from './padHost'
@@ -176,6 +178,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     [editor, edit] = useState(null),
     [preview, play] = useState(false),
     [busy, setBusy] = useState(false)
+  const [batch, setBatch] = useState(null)
   const [custom, setCustom] = useState(() => read('my-elements') || [])
   const [localSettings, configure] = useState(() => {
     if (guest) return { ...defaults, ...project.settings, ...guest.tools }
@@ -397,38 +400,31 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     if (isNew) add([next])
     else commit({ items: items.map((i) => (i.id === next.id ? next : i)) })
   }
-  async function addImage(file, p) {
-    if (!file) return
-    if (!/^image\/(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.type) || file.size > 20e6) {
-      notify('Choose a PNG, JPEG, GIF, WebP, AVIF or BMP under 20 MB.')
+  function importImages(files, point) {
+    if (!files.length || batch) return
+    const list = Array.from(files)
+    // Leave room for base64 encoding inside the 100 MiB project file.
+    const bytes = list.reduce((sum, f) => sum + 4 * Math.ceil(f.size / 3), 0)
+    if (bytes + items.reduce((sum,o) => sum + (o.src?.length || 0),0) > 98 * 1024 * 1024)
+      return notify('These images would exceed the project size limit. Choose smaller images.')
+    if (items.length + list.length * (list.length > 1 ? 2 : 1) > 20000)
+      return notify('Choose fewer images to stay under 20,000 layers.')
+    setBatch({ files: list, point })
+  }
+  function placeImages(images, template, columns, gap, padding) {
+    const c = batch.point || world(viewport())
+    setBatch(null)
+    if (!template) {
+      const image = images[0]
+      const w = Math.min(image.width, 360), h = w * image.height / image.width
+      add([{id:uid(), type:'image', name:image.name, src:image.src, x:c.x-w/2, y:c.y-h/2, w,h}])
       return
     }
-    const reader = new FileReader()
-    reader.onload = async () => {
-      try {
-        const image = new Image()
-        image.src = reader.result
-        await image.decode()
-        const w = Math.min(image.naturalWidth, 360),
-          h = (w * image.naturalHeight) / image.naturalWidth,
-          c = p || world(viewport())
-        add([
-          {
-            id: uid(),
-            name: file.name,
-            type: 'image',
-            src: reader.result,
-            x: c.x - w / 2,
-            y: c.y - h / 2,
-            w,
-            h,
-          },
-        ])
-      } catch {
-        notify('Image could not be opened')
-      }
-    }
-    reader.readAsDataURL(file)
+    const list = imageGrid(images, template, columns, gap, padding, c, items)
+    add(list, frames.length ? {} : {start:list[0].id})
+    select([])
+    fit(list)
+    notify('Placed ' + images.length + ' image frames')
   }
   function act(action, arg) {
     switch (action) {
@@ -681,6 +677,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
 
   useEffect(() => {
     function key(e) {
+      if (batch) return
       if (e.target.matches('input,textarea,select,[contenteditable]') || e.defaultPrevented) return
       if (
         e.target.closest('button,[role=radio],[role=switch]') &&
@@ -782,6 +779,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       if (e.key === ' ') state.space = false
     }
     function copy(e) {
+      if (batch) return
       if (ids.length && !editor && !e.target.matches('input,textarea')) {
         e.preventDefault()
         clipboard.current = members()
@@ -791,9 +789,10 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       }
     }
     function paste(e) {
+      if (batch) return
       if (editor || e.target.matches('textarea,input')) return
       const data = e.clipboardData
-      if (data.files.length) addImage(data.files[0])
+      if (data.files.length) importImages(data.files)
       else if (data.getData('application/x-crackup') && clipboard.current) add(duplicate(clipboard.current))
       else if (data.getData('text/plain')) textAt(world(viewport()), data.getData('text/plain'))
     }
@@ -836,7 +835,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           e.preventDefault()
           let r = canvas.current.getBoundingClientRect(),
             p = world({ x: e.clientX - r.left, y: e.clientY - r.top })
-          if (e.dataTransfer.files.length) addImage(e.dataTransfer.files[0], p)
+          if (e.dataTransfer.files.length) importImages(e.dataTransfer.files, p)
           else if (e.dataTransfer.getData('crackup')) insert(JSON.parse(e.dataTransfer.getData('crackup')), p)
           else if (e.dataTransfer.getData('text/plain')) textAt(p, e.dataTransfer.getData('text/plain'))
         }}
@@ -955,12 +954,14 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         hidden
         ref={photo}
         type="file"
+        multiple
         accept="image/*"
         onChange={(e) => {
-          addImage(e.target.files[0])
+          importImages(e.target.files)
           e.target.value = ''
         }}
       />
+      {batch && <ImageImport batch={batch} close={() => setBatch(null)} place={placeImages} notify={notify} />}
       {preview && <Preview E={E} />}
       {busy && (
         <svg ref={exportNode} className="exportArt" xmlns="http://www.w3.org/2000/svg">

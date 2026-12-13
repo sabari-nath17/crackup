@@ -103,11 +103,16 @@ test('draw from a second browser, mirror history, reject reuse and keep the Mac 
     await expect(count(p)).toHaveCount(1)
     const before = await p.locator('.board>g').first().getAttribute('transform')
     await btn(pad, 'Pan').tap()
+    const initialX = await p.locator('.board').evaluate((el) => el.firstElementChild.getScreenCTM().e)
     await pen(pad, [
       ['down', 180, 280],
       ['move', 240, 300],
-      ['up', 260, 345],
     ])
+    // Wait with the pointer still down so the final view can't hide a broken preview.
+    await expect
+      .poll(() => p.locator('.board').evaluate((el) => el.firstElementChild.getScreenCTM().e))
+      .not.toBe(initialX)
+    await pen(pad, [['up', 260, 345]])
     await expect(p.locator('.board>g').first()).not.toHaveAttribute('transform', before)
     await btn(pad, 'Draw').tap()
     await pen(
@@ -228,8 +233,25 @@ test('paired Studio inserts frames, templates and symbols, edits layers and retu
       ['move', 598, 410],
       ['up', 641, 450, 0],
     ])
+    const drawn = await synced()
+    expect(drawn.length).toBe(added.length + 2)
+    await pen(
+      pad,
+      Array.from({ length: 32 }, (_, i) => [
+        ['down', 410, 185 + i * 6],
+        ['move', 480, 200 + i * 6],
+        ['up', 550, 210 + i * 6, 0],
+      ]).flat(),
+    )
+    await expect.poll(async () => (await ids(host)).length, { timeout: 15000 }).toBe(drawn.length + 32)
+    await synced()
+    await pad
+      .locator('input[type=file]')
+      .setInputFiles(['public/icon-192.png', 'src/trails.webp', 'public/icon-512.png'])
+    await tap('Place 3 images')
+    await expect(host.locator('.surface image')).toHaveCount(3, { timeout: 15000 })
     const final = await synced()
-    expect(final.length).toBe(added.length + 2)
+    expect(final.length).toBe(drawn.length + 38)
     await tap('Preview')
     await expect(pad.locator('.screen')).toBeVisible()
     await tap('Close preview')

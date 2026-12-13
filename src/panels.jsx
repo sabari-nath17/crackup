@@ -663,7 +663,7 @@ function LayerList({ E: e }) {
                     e.setPanel('style')
                   }}
                 >
-                  <Icon size={18} aria-hidden="true" />
+                  {v.type === 'image' ? <img className="layer-thumb" src={v.src} alt="" /> : <Icon size={18} aria-hidden="true" />}
                   <span dir="auto">{name}</span>
                   {v.locked && <Lock aria-hidden="true" size={15} />}
                   {selected && <Check aria-hidden="true" size={16} />}
@@ -1114,6 +1114,7 @@ export function Panel({ E: e }) {
   const titles = {
     menu: 'Sketch',
     pad: 'iPad drawing pad',
+    images: 'Image thumbnails',
     zoom: 'Zoom',
     pen: 'Drawing tools',
     style: 'Style',
@@ -1133,6 +1134,22 @@ export function Panel({ E: e }) {
       </div>
       <div className="body">
         {k === 'pad' && <PadPairing pad={e.pad} />}
+        {k === 'images' && (
+          <div className="image-navigator">
+            {e.items.filter(v => v.type === 'image' && !v.hidden).map((v,i) => (
+              <Button key={v.id} title={v.name} onClick={() => {
+                const frame=e.frames.find(f=>inFrame(v,f))
+                e.selectTool('select')
+                e.select([v.id])
+                if (!e.locked) e.jump(frame || v)
+                close()
+              }}>
+                <img loading="lazy" src={v.src} alt="" />
+                <span>{v.name || 'Image ' + (i+1)}</span>
+              </Button>
+            ))}
+          </div>
+        )}
         {k === 'menu' && (
           <>
             <Field label="Title" value={e.project.name} type="text" change={(name) => e.commit({ name })} />
@@ -1145,6 +1162,9 @@ export function Panel({ E: e }) {
               <Row icon={Tablet} onClick={() => go('pad')}>
                 iPad drawing pad
               </Row>
+            )}
+            {e.items.some(v=>v.type==='image' && !v.hidden) && (
+              <Row icon={Image} onClick={()=>go('images')}>Image thumbnails</Row>
             )}
             <Row icon={Books} onClick={() => e.act('library', 'Elements')}>
               Elements

@@ -1,0 +1,210 @@
+.image-import {
+  width: min(820px, 96vw);
+  max-width: 96vw;
+  padding: 0;
+  border: 1px solid #e9e5f3;
+  border-radius: 22px;
+  color: var(--ink);
+  max-height: 92dvh;
+  background: white;
+  box-shadow: 0 16px 90px #1f113a33;
+}
+.image-import[open] {
+  display: flex;
+  flex-direction: column;
+}
+.image-import::backdrop {
+  background: #21193952;
+}
+.image-import header,
+.image-import footer {
+  display: flex;
+  align-items: center;
+  padding: 12px 20px;
+  gap: 8px;
+  flex: none;
+}
+.image-import header > svg {
+  color: #7636d6;
+}
+.image-import h2 {
+  margin: 0 auto 0 2px;
+  font-size: 20px;
+  letter-spacing: -0.04em;
+}
+.image-import header button,
+.image-import footer button {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #f4f2fa;
+  flex: none;
+}
+.image-options {
+  display: grid;
+  grid-template-columns: minmax(0, 2.7fr) repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 20px 16px;
+}
+.image-import label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 580;
+  color: #514960;
+  min-width: 0;
+}
+.studio .image-import select {
+  max-width: none;
+  border-radius: 10px;
+  width: 100%;
+  background: #f4f3f8;
+  height: 40px;
+  padding: 0 8px;
+  color: var(--ink);
+  font-size: 15px;
+}
+.image-scroll {
+  min-height: 130px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background-color: #f6f5fc;
+  background-image: radial-gradient(#d7d0ee 1px, transparent 1px);
+  background-size: 14px 14px;
+  padding: 26px;
+  box-shadow:
+    inset 0 1px #e8e5ed,
+    inset 0 -1px #e8e5ed;
+}
+.image-preview {
+  display: grid;
+  margin: auto;
+  align-items: start;
+}
+.image-preview button {
+  display: grid;
+  min-width: 0;
+  gap: 9px;
+  justify-content: stretch;
+  line-height: 1.4;
+  font-size: 12px;
+  font-weight: 580;
+}
+.image-preview button div {
+  background: white;
+  border: 1px solid #ccc8d8;
+  box-shadow: 0 3px 9px #2e1c540d;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+.image-preview button[aria-pressed='true'] div {
+  outline: 2px solid #8641f3;
+  outline-offset: 2px;
+}
+.image-preview img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.image-import span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.image-import footer span {
+  font-size: 14px;
+  margin-inline: 5px;
+  color: #625e71;
+}
+.image-import footer .place-images {
+  width: auto;
+  margin-left: auto;
+  background: #7434d4;
+  color: white;
+  font-size: 15px;
+  font-weight: 620;
+  padding: 0 16px;
+  height: 44px;
+}
+.image-import p {
+  font-size: 14px;
+  margin: 8px 20px 18px;
+}
+.image-import p[role='alert'] {
+  color: #a74914;
+}
+@media (max-width: 620px) {
+  .image-import header,
+  .image-import footer {
+    padding: 8px 12px;
+  }
+  .image-options {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 0 12px 12px;
+    gap: 7px;
+  }
+  .image-options label:first-child {
+    grid-column: 1 / -1;
+  }
+  .studio .image-options select {
+    font-size: 16px;
+    padding-inline: 4px;
+  }
+  .image-import footer span {
+    display: none;
+  }
+  .image-scroll {
+    padding: 18px;
+  }
+}
+@media (max-height: 500px) {
+  .image-import[open] {
+    display: block;
+  }
+  .image-scroll {
+    max-height: 50dvh;
+  }
+}
+.layer-thumb {
+  width: 26px;
+  height: 30px;
+  flex: none;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #f5f4fa;
+}
+.image-navigator {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.image-navigator button {
+  min-width: 0;
+  display: grid;
+  justify-content: stretch;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.image-navigator button:hover img {
+  outline: 2px solid var(--accent);
+}
+.image-navigator img {
+  width: 100%;
+  height: 104px;
+  object-fit: contain;
+  background: #f6f5fc;
+  border-radius: 10px;
+  padding: 6px;
+}
+.image-navigator span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
