@@ -16,11 +16,6 @@
 .pad-open.pad-waiting::after {
   background: #e68537;
 }
-@media (max-width: 1110px) {
-  .bar .pad-open {
-    display: none;
-  }
-}
 .pairing,
 .pad-welcome section {
   display: flex;

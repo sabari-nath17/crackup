@@ -199,7 +199,7 @@ try {
     node.scrollTop = node.scrollHeight
   })
   await b.locator('.layer-list [data-index="' + (output.items.length - 1) + '"]').waitFor()
-  const mounted = await b.locator('.layer-list button').count()
+  const mounted = await b.locator('.layer-list [data-index]').count()
   assert.ok(mounted < 45)
   console.log('Mounted', mounted, 'rows at end of', output.items.length, 'layers')
   await click('Close panel')

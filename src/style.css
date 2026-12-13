@@ -142,7 +142,9 @@ button svg {
 }
 .bar {
   position: relative;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  column-gap: 6px;
   height: var(--bar);
   padding: 0 clamp(13px, 1.8vw, 30px);
   border-bottom: 1px solid #dddde7;
@@ -156,6 +158,16 @@ button svg {
 }
 .bar > div {
   gap: clamp(4px, 0.9vw, 17px);
+}
+.bar .commands {
+  justify-content: flex-end;
+}
+.bar .sketch-controls,
+.sketch-controls .btn.title {
+  min-width: 0;
+}
+.sketch-controls .btn.title {
+  flex-shrink: 1;
 }
 .btn {
   min-width: 40px;
@@ -202,9 +214,6 @@ button svg {
   flex-shrink: 0;
 }
 .bar .modes {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
   background: #ebebf3;
   border-radius: 17px;
   padding: 4px;
@@ -801,9 +810,6 @@ pre {
   .locks {
     bottom: calc(var(--bottom) + 75px);
   }
-  .bar .modes {
-    left: 46%;
-  }
   .modes button {
     padding: 0 13px;
   }
@@ -908,6 +914,27 @@ pre {
   }
   .bar .btn {
     min-width: 31px;
+  }
+}
+@media (max-width: 760px), (max-height: 540px) {
+  .bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+@media (pointer: coarse) and (min-width: 520px) {
+  .bar .btn:not(.title) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+@media (max-width: 420px) {
+  .bar {
+    padding: 0 4px;
+    column-gap: 2px;
+  }
+  .bar .title {
+    font-size: 14px;
+    gap: 0;
   }
 }
 @media (max-height: 540px) {

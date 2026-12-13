@@ -137,7 +137,7 @@ function App({ initial, savedCloud, example }) {
     </>
   )
 }
-function Editor({ project, save, notify, back }) {
+function Editor({ project, save, notify, back, initialPanel = null }) {
   const canvas = useRef(),
     live = useRef(),
     textInput = useRef(),
@@ -152,7 +152,7 @@ function Editor({ project, save, notify, back }) {
     [mode, setMode] = useState('Design'),
     [protoTarget, target] = useState(null)
   const [tool, setTool] = useState('select'),
-    [panel, setPanel] = useState(null),
+    [panel, setPanel] = useState(initialPanel),
     [tab, setTab] = useState('Frames'),
     [quickInsert, setQuickInsert] = useState(0)
   const [styles, setStyles] = useState({}),
@@ -916,6 +916,13 @@ if (import.meta.env.DEV && location.search === '?ui-test') {
   })
 }
 async function start() {
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has('layers-test')) {
+    const { LayerFixtures } = await import('./LayerFixtures')
+    createRoot(document.getElementById('root')).render(
+      <FontProvider><LayerFixtures Editor={Editor} /></FontProvider>,
+    )
+    return
+  }
   if (location.hash === '#pad' || location.hash.startsWith('#pad=')) {
     const { DrawingPad } = await import('./DrawingPad')
     createRoot(document.getElementById('root')).render(

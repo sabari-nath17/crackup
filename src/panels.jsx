@@ -7,6 +7,10 @@ import {
   Search,
   ChevronRight,
   Square,
+  Layers,
+  Eye,
+  EyeOff,
+  Frame,
   Circle,
   Minus,
   MoveUpRight,
@@ -267,14 +271,14 @@ const Tile = memo(function Tile({ entry, index, frame, rot, data, weight, color,
 
 // One scrolling surface, one spacer and a small overscan on either side.
 // A new search mounts a fresh viewport, always positioned at its first row.
-function Results({ entries, renderLayer, ...tile }) {
+function Results({ entries, renderLayer, reveal = -1, ...tile }) {
   const scroller = useRef(null)
-  const [layout, setLayout] = useState({ row: 0, size: 400, step: tile.data ? 50 : 150 })
+  const [layout, setLayout] = useState({ row: 0, size: 400, step: renderLayer ? 44 : tile.data ? 50 : 150 })
   const pending = useRef(null)
   const { row, size, step } = layout
   const columns = renderLayer ? 1 : tile.data ? 6 : 2
   const rows = Math.ceil(entries.length / columns)
-  const first = Math.max(0, row - 2)
+  const first = Math.max(0, Math.min(row, rows - 1) - 2)
   const last = Math.min(rows, row + Math.ceil(size / step) + 3)
   useLayoutEffect(() => {
     const node = scroller.current
@@ -287,6 +291,15 @@ function Results({ entries, renderLayer, ...tile }) {
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
+  useLayoutEffect(() => {
+    if (reveal < 0) return
+    const node = scroller.current
+    const top = reveal * step
+    if (top < node.scrollTop || top + step > node.scrollTop + node.clientHeight) {
+      node.scrollTop = Math.max(0, top - (node.clientHeight - step) / 2)
+      setLayout((prev) => ({ ...prev, row: Math.floor(node.scrollTop / step) }))
+    }
+  }, [reveal, step])
   useLayoutEffect(() => {
     if (pending.current === null) return
     const button = scroller.current.querySelector('[data-index="' + pending.current + '"]')
@@ -538,6 +551,106 @@ const Picker = memo(function Picker({ tab, editor, custom, color, quick }) {
     </>
   )
 })
+const layerIcons = {
+  frame: Frame,
+  ellipse: Circle,
+  text: Type,
+  ink: PenTool,
+  image: Image,
+  icon: Shapes,
+  line: Minus,
+  arrow: MoveUpRight,
+}
+function layerName(v) {
+  return v.name?.trim() || v.text?.trim() || v.icon?.trim() || (v.type === 'text' ? 'Untitled text' : v.type)
+}
+function LayerList({ E: e }) {
+  const [query, setQuery] = useState('')
+  const term = query.trim().toLowerCase()
+  const entries = useMemo(() => {
+    const list = [...e.items].reverse()
+    if (!term) return list
+    return list.filter((v) =>
+      [layerName(v), v.type, v.text, v.icon].some((s) => s?.toLowerCase().includes(term)),
+    )
+  }, [e.items, term])
+  const reveal = e.selectedIds.size ? entries.findIndex((v) => e.selectedIds.has(v.id)) : -1
+  return (
+    <>
+      {e.items.length > 0 && (
+        <label className="search">
+          <Search aria-hidden="true" size={18} />
+          <input
+            type="search"
+            aria-label="Search layers"
+            placeholder="Search layers"
+            value={query}
+            onChange={(ev) => setQuery(ev.target.value)}
+          />
+          <output aria-label="Matching layers">{entries.length.toLocaleString()}</output>
+        </label>
+      )}
+      {!entries.length ? (
+        <div className="layers-empty">
+          <Layers aria-hidden="true" size={24} />
+          <strong>{term ? 'No matching layers' : 'No layers yet'}</strong>
+          {term ? (
+            <Button onClick={() => setQuery('')}>Clear search</Button>
+          ) : (
+            <p>Draw a stroke or add an element to see it here.</p>
+          )}
+        </div>
+      ) : (
+        <Results
+          key={term}
+          entries={entries}
+          reveal={reveal}
+          renderLayer={(v, i) => {
+            const name = layerName(v)
+            const Icon = layerIcons[v.type] || Square
+            const selected = e.selectedIds.has(v.id)
+            return (
+              <div key={v.id} className={'layer-entry' + (selected ? ' on' : '')}>
+                <Button
+                  className="row"
+                  data-index={i}
+                  aria-pressed={selected}
+                  title={name}
+                  aria-description={['Layer ' + (i + 1), v.type, v.locked && 'Locked', v.hidden && 'Hidden']
+                    .filter(Boolean)
+                    .join(', ')}
+                  onClick={() => {
+                    e.selectTool('select')
+                    e.select([v.id])
+                    e.setPanel('style')
+                  }}
+                >
+                  <Icon size={18} aria-hidden="true" />
+                  <span dir="auto">{name}</span>
+                  {v.locked && <Lock aria-hidden="true" size={15} />}
+                  {selected && <Check aria-hidden="true" size={16} />}
+                </Button>
+                <Button
+                  className="layer-visibility"
+                  aria-label={(v.hidden ? 'Show ' : 'Hide ') + name + ' · ' + (i + 1)}
+                  title={v.hidden ? 'Show layer' : 'Hide layer'}
+                  onClick={() => {
+                    if (!v.hidden && selected) e.select(e.ids.filter((id) => id !== v.id))
+                    e.commit({
+                      items: e.items.map((item) => (item === v ? { ...item, hidden: !v.hidden } : item)),
+                    })
+                  }}
+                >
+                  {v.hidden ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                </Button>
+              </div>
+            )
+          }}
+        />
+      )}
+    </>
+  )
+}
 function Style({ E: e }) {
   const o = e.first
   if (!o) return <p>Select an object to edit its style.</p>
@@ -952,9 +1065,14 @@ export function Panel({ E: e }) {
     canvas: 'Canvas & input',
   }
   return (
-    <aside className={'panel float ' + k} onPointerDown={(evt) => evt.stopPropagation()}>
+    <aside
+      className={'panel float ' + k}
+      aria-label={titles[k] || (k === 'layers' ? 'Layers' : k)}
+      onPointerDown={(evt) => evt.stopPropagation()}
+    >
       <div className="panelhead">
         <b>{titles[k] || k[0].toUpperCase() + k.slice(1)}</b>
+        {k === 'layers' && <B name="Canvas & input" icon={Settings2} onClick={() => go('canvas')} />}
         <B name="Close panel" icon={X} onClick={close} />
       </div>
       <div className="body">
@@ -971,7 +1089,7 @@ export function Panel({ E: e }) {
             <Row icon={Books} onClick={() => e.act('library', 'Elements')}>
               Elements
             </Row>
-            <Row icon={Box} onClick={() => go('layers')}>
+            <Row icon={Layers} onClick={() => go('layers')}>
               Layers
             </Row>
             <Row icon={Shapes} onClick={() => go('colors')}>
@@ -1049,7 +1167,16 @@ export function Panel({ E: e }) {
           </>
         )}
         {k === 'library' && <Library E={e} />}
-        {k === 'style' && <Style E={e} />}
+        {k === 'style' && (
+          <>
+            {e.selected.length === 1 && (
+              <div className="layer-caption" dir="auto">
+                {layerName(o)}
+              </div>
+            )}
+            <Style E={e} />
+          </>
+        )}
         {k === 'canvas' && <Settings E={e} />}
         {k === 'colors' && <Palette E={e} />}
         {k === 'export' && <Export E={e} />}
@@ -1141,31 +1268,7 @@ export function Panel({ E: e }) {
             </Row>
           </>
         )}
-        {k === 'layers' && (
-          <>
-            <Row icon={Settings2} onClick={() => go('canvas')}>
-              Canvas & input
-            </Row>
-            <Results
-              entries={[...e.items].reverse()}
-              renderLayer={(v, i) => (
-                <Row
-                  key={v.id}
-                  index={i}
-                  active={e.selectedIds.has(v.id)}
-                  icon={v.locked ? Lock : v.type === 'text' ? Type : v.type === 'ink' ? PenTool : Square}
-                  onClick={() => {
-                    e.selectTool('select')
-                    e.select([v.id])
-                    go('style')
-                  }}
-                >
-                  {v.text || v.name || v.icon || v.type}
-                </Row>
-              )}
-            />
-          </>
-        )}
+        {k === 'layers' && <LayerList E={e} />}
         {k === 'prototype' && (
           <>
             <Row

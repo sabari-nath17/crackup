@@ -202,6 +202,9 @@
   }
 }
 
+.panel.layers {
+  background: white;
+}
 .layers .body {
   display: flex;
   flex-direction: column;
@@ -209,19 +212,108 @@
   padding: 4px 10px 8px;
 }
 .layers .panelhead,
-.layers .body > .row {
+.layers .body > .search {
   flex: none;
 }
+.layers .panelhead b {
+  margin-right: auto;
+}
+.studio .layers .search {
+  margin: 6px 0;
+  padding: 0 9px;
+  min-height: 40px;
+  border: 1px solid #898595;
+}
+.layers .search:focus-within {
+  outline: 2px solid var(--accent);
+}
+.studio .layers .search input {
+  max-width: none;
+  background: transparent;
+  padding: 0;
+  line-height: 1.5;
+}
+.layers output {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #555060;
+}
 .layers .picker-results {
-  --pitch: 42px;
+  --pitch: 44px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  min-height: 42px;
+  min-height: var(--pitch);
   overflow-anchor: none;
 }
-.layers .layer-list .row {
+.layer-entry {
+  display: flex;
+  align-items: center;
   height: var(--pitch);
+  border-radius: 10px;
+}
+.layer-entry.on {
+  background: var(--soft);
+  color: #5323a2;
+}
+.layer-entry .row {
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+}
+.layer-entry .row span {
+  min-width: 0;
+  line-height: 1.55;
+  text-align: start;
+}
+.layer-entry .row[aria-pressed='true'] {
+  font-weight: 650;
+}
+.layer-entry button:focus-visible {
+  outline-offset: -2px;
+}
+.layer-entry svg {
+  flex: none;
+}
+.layer-entry svg > * {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 2px;
+}
+.layer-visibility {
+  width: var(--pitch);
+  height: var(--pitch);
+  flex: none;
+  color: #635d70;
+  border-radius: 10px;
+}
+@media (hover: hover) {
+  .layer-visibility:hover {
+    background: #efecf7;
+  }
+}
+.layers-empty {
+  text-align: center;
+  padding: 20px 12px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.layers-empty button {
+  color: #6627bd;
+  min-height: 44px;
+}
+.layers-empty p {
+  margin: 0;
+  line-height: 1.5;
+}
+.layer-caption {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-weight: 600;
+  margin-bottom: 6px;
 }
 @media (max-height: 490px) {
   .studio .panel.layers {

@@ -25,6 +25,12 @@ Keep both tabs open and awake. Pairing needs internet and the direct WebRTC conn
 5. For a resting palm, turn on **Ignore all touch on canvas** before drawing. This also disables touch pan and pinch, so use the zoom controls. With it off, pen input suppresses competing touches during a stroke and for 250 ms after lift. Try **Draw with Pencil in Select** to switch automatically between pen input and mouse selection.
 6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently. Keep each editable backup within the import limits of 20,000 layers and 100 MiB. Split larger projects before relying on a file backup.
 
+## Find a layer
+
+In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent tablet icon opens iPad pairing. Both controls stay in the header in Design and Prototype.
+
+The [layer test report](study/layers.md) documents the development fixtures and the edge cases.
+
 ## Draw on a phone or tablet
 
 Choose Pen, Pencil or Marker, then drag one finger. Two fingers move the canvas or pinch to zoom. With Select, drag empty space with one finger to pan, or drag an object to move it. Choose Pan to navigate from anywhere, including over artwork. If an older device preference blocks touch, tap **Enable touch** or **Enable finger drawing** on the canvas. Tap the active pen again to change this setting. Touch preferences follow the device when you open a synced project.

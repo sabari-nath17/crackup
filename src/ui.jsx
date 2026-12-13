@@ -58,7 +58,7 @@ export function B({ name, icon: Icon, onClick, active, children, className = '',
       className={'btn ' + className + (active ? ' active' : '')}
       {...rest}
     >
-      {Icon && <Icon />}
+      {Icon && <Icon aria-hidden="true" />}
       {children}
     </Control>
   )
@@ -73,13 +73,28 @@ export function Header({ E: e }) {
   }
   return (
     <header className="bar">
-      <div>
+      <div className="sketch-controls">
         <B name="Projects" icon={ChevronLeft} onClick={e.back} />
         <i />
         <B name="Sketch menu" className="title" onClick={toggle(e, 'menu')}>
           <span>{e.project.name}</span>
           <ChevronDown />
         </B>
+        <B
+          name="Layers"
+          icon={Layers}
+          onClick={toggle(e, 'layers')}
+          active={e.panel === 'layers'}
+          aria-expanded={e.panel === 'layers'}
+        />
+        <B
+          name="iPad drawing pad"
+          className={'pad-open pad-' + e.pad.phase}
+          icon={Tablet}
+          active={e.panel === 'pad' || e.pad.phase === 'live'}
+          aria-expanded={e.panel === 'pad'}
+          onClick={toggle(e, 'pad')}
+        />
       </div>
       <SegmentedControl aria-label="Editor mode" className="modes" value={e.mode} onValueChange={switchMode}>
         {['Design', 'Prototype'].map((m) => (
@@ -89,13 +104,6 @@ export function Header({ E: e }) {
         ))}
       </SegmentedControl>
       <div className="commands">
-        <B
-          name="iPad drawing pad"
-          className={'pad-open pad-' + e.pad.phase}
-          icon={Tablet}
-          active={e.panel === 'pad' || e.pad.phase === 'live'}
-          onClick={toggle(e, 'pad')}
-        />
         <B name="Undo" icon={Undo2} disabled={!e.history.past.length} onClick={e.undo} />
         <B name="Redo" icon={Redo2} disabled={!e.history.future.length} onClick={e.redo} />
         <i />
@@ -184,7 +192,6 @@ export function Toolbar({ E: e }) {
         />
         {tool('Text', 'text', Type)}
         <B name="Insert image" icon={Image} onClick={() => e.act('image')} />
-        <B name="Layers" icon={Layers} onClick={toggle(e, 'layers')} active={e.panel === 'layers'} />
         <ToolbarSeparator />
         <B name="Colors" onClick={toggle(e, 'colors')}>
           <span className="swatch" style={{ background: e.color }} />
