@@ -42,6 +42,7 @@ import {
 } from 'lucide-react'
 import { B } from './ui'
 import { Scene } from './art'
+import { PencilTest } from './PencilTest'
 import { frames, elements } from './catalog'
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -869,10 +870,19 @@ function Settings({ E: e }) {
       {check('align', 'Snap to objects')}
       {check('mask', 'Mask in frames')}
       <h4>Apple Pencil & touch</h4>
+      <PencilTest />
       {check('autoPen', 'Draw with Pencil in Select')}
+      <Toggle
+        label="Palm rejection"
+        value={s.palmGuard !== false}
+        change={(palmGuard) => e.prefs({ palmGuard })}
+      />
       {check('penOnly', 'Ignore all touch on canvas')}
       {check('finger', 'Finger drawing')}
-      <p>Ignore all touch blocks palms before Pencil contact. Use the zoom controls to navigate.</p>
+      <p>
+        Palm rejection filters broad touches and contact near pen use. If the canvas still moves under your
+        hand, turn on Ignore all touch and navigate with the zoom controls.
+      </p>
       <p>
         With finger drawing off, use one finger to pan while drawing. Pinch to zoom. Tap with two fingers to
         undo or three to redo.

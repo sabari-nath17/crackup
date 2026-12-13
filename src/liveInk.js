@@ -1,27 +1,39 @@
 import { strokePath } from './ink.js'
+import { penReading } from './pen.js'
 
 export function inkPoint(event, rect, world, source = event) {
   const native = source.nativeEvent ?? source
-  return {
-    ...world({ x: event.clientX - rect.left, y: event.clientY - rect.top }),
-    pointerType: event.pointerType || source.pointerType || native.pointerType,
-    pressure: event.pressure ?? source.pressure ?? native.pressure,
-    tiltX: event.tiltX ?? source.tiltX ?? native.tiltX,
-    tiltY: event.tiltY ?? source.tiltY ?? native.tiltY,
-    twist: event.twist ?? source.twist ?? native.twist,
-  }
+  const pointerType = event.pointerType || source.pointerType || native.pointerType
+  const point = world({ x: event.clientX - rect.left, y: event.clientY - rect.top })
+  point.pointerType = pointerType
+  if (pointerType === 'pen') Object.assign(point, penReading(event, source))
+  return point
 }
 
-// Read layout once per dispatched event. Safari and synthetic pointer events
-// may lack getCoalescedEvents or return an empty collection.
-export function appendSamples(points, event, rect, world) {
+// A coalesced list normally includes the dispatched endpoint. Some wrappers
+// omit it, return an empty list or expose an unavailable native method.
+export function eachSample(event, rect, world, accept) {
   const native = event.nativeEvent ?? event
-  const batch = native.getCoalescedEvents?.()
-  if (batch?.length) {
-    for (const sample of batch) points.push(inkPoint(sample, rect, world, event))
-  } else {
-    points.push(inkPoint(event, rect, world))
+  let batch
+  try {
+    batch = native.getCoalescedEvents?.()
+  } catch {
+    // Fall back to the dispatched event.
   }
+  if (batch?.length) {
+    let last
+    for (const sample of batch) {
+      if (!Number.isFinite(sample.clientX) || !Number.isFinite(sample.clientY)) continue
+      accept(inkPoint(sample, rect, world, event))
+      last = sample
+    }
+    if (last?.clientX === event.clientX && last.clientY === event.clientY) return
+  }
+  accept(inkPoint(event, rect, world))
+}
+
+export function appendSamples(points, event, rect, world) {
+  eachSample(event, rect, world, (p) => points.push(p))
 }
 
 // Only the preview can skip samples when the browser hands us a backlog.

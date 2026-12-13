@@ -21,17 +21,29 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 const number = (n) => Math.round(n * 1000) / 1000
 const xy = (x, y) => `${number(x)} ${number(y)}`
 
-function imprint(p, dx, dy, nib, size) {
+function profile(p, nib, size) {
   const stylus = !p.pointerType || p.pointerType === 'pen'
   const pressure = stylus && Number.isFinite(p.pressure) ? Math.max(0, Math.min(1, p.pressure)) : 0.5
   const radius = size * (0.5 + nib.pressure * (pressure - 0.5))
   const tiltX = stylus && Number.isFinite(p.tiltX) ? p.tiltX : 0
   const tiltY = stylus && Number.isFinite(p.tiltY) ? p.tiltY : 0
-  const tilt = nib.tilt * Math.min(1, Math.hypot(tiltX, tiltY) / 90)
+  // The reported tilts are projections, not components of an angle vector.
+  const sx = Math.tan(tiltX * degrees)
+  const sy = Math.tan(tiltY * degrees)
+  const tilt = nib.tilt * Math.atan(Math.hypot(sx, sy)) / (Math.PI / 2)
   const twist = stylus && Number.isFinite(p.twist) ? p.twist : 0
-  const angle = ((nib.angle || 0) + twist) * degrees + (tilt && !nib.aspect ? Math.atan2(tiltY, tiltX) : 0)
+  const angle = ((nib.angle || 0) + twist) * degrees + (tilt && !nib.aspect ? Math.atan2(sy, sx) : 0)
   const a = radius * (1 + tilt)
   const b = radius * (nib.aspect || 1) * (1 + 0.2 * tilt)
+  return { a, b, angle }
+}
+
+export function nibProfile(p, tool, size) {
+  return profile(p, Object.hasOwn(nibs, tool) ? nibs[tool] : nibs.pen, size)
+}
+
+function imprint(p, dx, dy, nib, size) {
+  const { a, b, angle } = profile(p, nib, size)
   const c = Math.cos(angle)
   const s = Math.sin(angle)
 

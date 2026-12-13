@@ -36,6 +36,7 @@ const defaults = {
   snap: false,
   align: false,
   autoPen: true,
+  palmGuard: true,
   detect: 'hold',
   finger: false,
   mask: false,
@@ -224,7 +225,9 @@ function Editor({ project, save, notify, back }) {
     configure(data)
     write(
       'tools',
-      Object.fromEntries(['finger', 'autoPen', 'detect', 'partial', 'penOnly'].map((k) => [k, data[k]])),
+      Object.fromEntries(
+        ['finger', 'autoPen', 'detect', 'partial', 'penOnly', 'palmGuard'].map((k) => [k, data[k]]),
+      ),
     )
     save({ ...project, settings: data })
   }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { uid, clamp, box, center, inside, inFrame, penTools } from './model.js'
 import { previewDrag, resetDrag, commitDrag } from './dragPreview.js'
-import { strokePath, detectShape } from './ink.js'
-import { inkPoint, appendSamples, startPreview } from './liveInk.js'
+import { strokePath, detectShape, nibProfile } from './ink.js'
+import { inkPoint, appendSamples, eachSample, startPreview } from './liveInk.js'
+import { broadContact } from './pen.js'
 
 function vector(p, q, type) {
   return {
@@ -142,7 +143,6 @@ export function useCanvas(E) {
     selectTool,
     ids,
     items,
-    project,
     commit,
     panel,
     setPanel,
@@ -162,7 +162,8 @@ export function useCanvas(E) {
   const [ghost, setGhost] = useState(null),
     hoverDot = useRef(null)
   const state = useRef({ touch: new Map(), lastPen: 'pen' }).current
-  const view = (e, r = canvas.current.getBoundingClientRect()) => ({
+  const guard = settings.palmGuard !== false
+  const view = (e, r) => ({
     x: e.clientX - r.left,
     y: e.clientY - r.top,
   })
@@ -180,6 +181,21 @@ export function useCanvas(E) {
     },
     [state],
   )
+  useEffect(() => {
+    // History travel or switching tools invalidates an in-flight edit.
+    if (state.drag && (state.drag.start !== items || state.drag.activeTool !== tool)) abort()
+    function key(e) {
+      if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) abort()
+    }
+    window.addEventListener('blur', abort)
+    window.addEventListener('resize', abort)
+    window.addEventListener('keydown', key, true)
+    return () => {
+      window.removeEventListener('blur', abort)
+      window.removeEventListener('resize', abort)
+      window.removeEventListener('keydown', key, true)
+    }
+  })
   function setHover(p) {
     const dot = hoverDot.current
     if (!dot) return
@@ -189,6 +205,18 @@ export function useCanvas(E) {
     }
     dot.setAttribute('cx', p.x)
     dot.setAttribute('cy', p.y)
+    const nib = tool === 'select' ? state.lastPen : tool
+    if (p.pointerType === 'pen' && penTools.includes(nib) && state.drag?.tool !== 'eraser') {
+      const size = (tool === 'select' && state.lastPenStyle?.size) || style.size
+      const { a, b, angle } = nibProfile({ ...p, pressure: 0.5 }, nib, size)
+      const minimum = 3 / (E.camera?.live.cam ?? E.cam).z
+      dot.setAttribute('r', Math.max(a, minimum))
+      dot.setAttribute('transform',
+        `translate(${p.x} ${p.y}) rotate(${angle * 180 / Math.PI}) scale(1 ${b / a}) translate(${-p.x} ${-p.y})`)
+    } else {
+      dot.removeAttribute('transform')
+      dot.setAttribute('r', Math.max(3 / (E.camera?.live.cam ?? E.cam).z, style.size / 2))
+    }
     dot.setAttribute('visibility', 'visible')
   }
   function cancel() {
@@ -199,52 +227,91 @@ export function useCanvas(E) {
     setGhost(null)
     setHover(null)
   }
-  function releasePen(e) {
-    if (e.pointerId !== state.penId) return
+  function releasePen(id) {
+    if (state.penId == null || id !== state.penId) return
     state.penId = null
     state.rejectTouchUntil = Date.now() + 250
   }
+  function rebasePinch() {
+    const [a, b] = state.touch.values()
+    state.pinch = b ? {
+      distance: length(a, b) || 1,
+      mid: world({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }),
+      z: (E.camera?.live.cam ?? E.cam).z,
+    } : null
+    if (!a) state.touchBounds = null
+  }
+  function abort() {
+    releasePen(state.penId)
+    if (state.pinch || state.drag?.tool === 'pan') E.camera?.settle()
+    state.touch.clear()
+    rebasePinch()
+    state.hoverRect = state.last = null
+    state.space = false
+    cancel()
+  }
+  function rejectPalm() {
+    // A small initial contact may already have moved the camera before
+    // growing or before the Pencil arrives. Restore that one-finger pan.
+    const d = state.drag
+    if (d?.touch && d.tool === 'pan' && d.panned) setCam(d.cam)
+    abort()
+  }
+  function proximity(e) {
+    if (!guard || e.pointerType !== 'pen' || state.penId != null) return
+    state.rejectTouchUntil = Date.now() + 250
+    if (state.touch.size === 1) rejectPalm()
+  }
   function interrupted(e) {
-    releasePen(e)
+    releasePen(e.pointerId)
     if (state.touch.delete(e.pointerId)) {
-      state.moved = true
-      state.touchBounds = null
+      state.noTap = true
+      state.last = null
+      if (state.pinch) E.camera?.settle()
+      rebasePinch()
     }
-    if (state.drag?.tool === 'pan' || !state.drag) E.camera?.settle()
-    if (state.drag?.id === e.pointerId) cancel()
+    if (state.drag?.id === e.pointerId) {
+      if (state.drag.tool === 'pan') E.camera?.settle()
+      cancel()
+    }
   }
   function down(e) {
     if (e.button === 2 || (e.button > 2 && e.button !== 5)) return
-    const cam = E.camera?.live.cam ?? E.cam
     const touch = e.pointerType === 'touch',
       pen = e.pointerType === 'pen'
-    if (touch && (settings.penOnly || state.penId != null || Date.now() < state.rejectTouchUntil)) return
-    if (pen) {
-      state.penId = e.pointerId
-      state.touch.clear()
-      state.touchBounds = null
-      cancel()
+    if (state.penId != null && state.penId !== e.pointerId) {
+      e.preventDefault?.()
+      return
     }
+    if (touch && rejectTouch(e)) {
+      e.preventDefault?.()
+      return
+    }
+    if (pen) {
+      if (state.touch.size) {
+        if (guard) rejectPalm()
+        else abort()
+      } else cancel()
+      state.penId = e.pointerId
+    }
+    const cam = E.camera?.live.cam ?? E.cam
     canvas.current.setPointerCapture(e.pointerId)
     const rect = canvas.current.getBoundingClientRect()
     const v = view(e, rect),
       p = inkPoint(e, rect, world)
     if (touch) {
       state.touchBounds = rect
-      state.touch.set(e.pointerId, v)
+      state.touch.set(e.pointerId, { ...v, origin: v })
       if (state.touch.size === 1) {
         state.started = Date.now()
-        state.moved = false
+        state.max = 1
+        state.noTap = state.moved = false
       }
-      state.max = state.touch.size
-      if (state.max > 1) {
+      if (state.touch.size > 1) {
+        state.max = Math.max(state.max, state.touch.size)
+        state.last = null
         cancel()
-        const [a, b] = state.touch.values()
-        state.pinch = {
-          distance: length(a, b) || 1,
-          mid: world({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }),
-          z: cam.z,
-        }
+        rebasePinch()
         return
       }
     }
@@ -284,7 +351,9 @@ export function useCanvas(E) {
       cam,
       rect,
       tool: t,
+      activeTool: tool,
       pen,
+      touch,
       id: e.pointerId,
       points: [p],
       ids,
@@ -357,22 +426,38 @@ export function useCanvas(E) {
       if (ids.length) select([])
       if (penTools.includes(t)) {
         // A pen can report zero pressure until its first move, even for a tap.
-        if (pen && p.pressure === 0) p.pressure = 0.5
+        if (pen && p.pressure === 0) {
+          drag.waitingForPressure = true
+          p.pressure = 0.5
+        }
         const nib = (tool === 'select' && state.lastPenStyle) || style
         Object.assign(drag, { size: nib.size, color, opacity: nib.opacity })
         drag.preview = startPreview(E.live?.current, rect, drag)
       }
     }
   }
+  function rejectTouch(e) {
+    return settings.penOnly || (guard && (broadContact(e) || Date.now() < state.rejectTouchUntil))
+  }
+  function validTouch(e) {
+    if (!state.touch.has(e.pointerId)) return false
+    if (!settings.penOnly && !(guard && broadContact(e))) return true
+    if (state.touch.size === 1) rejectPalm()
+    else interrupted(e)
+    return false
+  }
   function move(e) {
+    proximity(e)
     const d = state.drag
-    if (e.pointerType === 'touch' && !state.touch.has(e.pointerId)) return
+    if (e.pointerType === 'touch' && !validTouch(e)) return
     if (!d && !state.touch.size && e.pointerType !== 'pen' && tool !== 'eraser') return
-    const rect = d?.rect || state.touchBounds || canvas.current.getBoundingClientRect(),
+    const rect = d?.rect || state.touchBounds || (state.hoverRect ??= canvas.current.getBoundingClientRect()),
       cam = d?.cam ?? E.camera?.live.cam ?? E.cam,
       v = view(e, rect)
     if (e.pointerType === 'touch') {
-      state.touch.set(e.pointerId, v)
+      const contact = state.touch.get(e.pointerId)
+      if (length(contact.origin, v) > 6) state.noTap = true
+      Object.assign(contact, v)
       if (state.touch.size >= 2) {
         const [a, b] = state.touch.values(),
           { distance, mid, z } = state.pinch
@@ -396,11 +481,24 @@ export function useCanvas(E) {
     const t = d.tool
     if (length(d.v, v) > 3) state.moved = d.moved = true
     if (t === 'pan') {
-      if (!locked) setCam({ ...cam, x: d.cam.x + v.x - d.v.x, y: d.cam.y + v.y - d.v.y })
+      if (!locked && (!d.touch || d.moved)) {
+        d.panned = true
+        setCam({ ...cam, x: d.cam.x + v.x - d.v.x, y: d.cam.y + v.y - d.v.y })
+      }
       return
     }
     if (penTools.includes(t)) {
+      const start = d.points.length
       appendSamples(d.points, e, rect, world)
+      if (d.waitingForPressure) {
+        for (let i = start; i < d.points.length; i++) {
+          if (d.points[i].pressure > 0) {
+            d.p.pressure = d.points[i].pressure
+            d.waitingForPressure = false
+            break
+          }
+        }
+      }
       d.preview?.schedule()
       // Small contact jitter should neither reset a hold nor dismiss its preview.
       if (d.anchor && length(v, d.anchor) <= 2) return
@@ -456,7 +554,7 @@ export function useCanvas(E) {
     }
     if (t === 'eraser') {
       setHover(p)
-      erase(d, p, style.size / 2, settings.partial, setGhost)
+      eachSample(e, rect, world, (sample) => erase(d, sample, style.size / 2, settings.partial, setGhost))
       return
     }
     if (t === 'box') {
@@ -479,23 +577,26 @@ export function useCanvas(E) {
   }
   function up(e) {
     const d = state.drag
-    if (d?.tool === 'pan' || !d) E.camera?.settle()
-    releasePen(e)
+    releasePen(e.pointerId)
     if (e.pointerType === 'touch') {
-      if (!state.touch.delete(e.pointerId)) return
-      if (!state.touch.size) state.touchBounds = null
-      if (!state.touch.size && !state.moved && Date.now() - state.started < 320) {
+      if (!validTouch(e)) return
+      state.touch.delete(e.pointerId)
+      if (state.pinch) E.camera?.settle()
+      rebasePinch()
+      if (!state.touch.size && !state.noTap && !state.moved && Date.now() - state.started < 320) {
         if (state.max === 2) undo()
         if (state.max === 3) redo()
         if (state.max === 4) setFocus(!focus)
       }
     }
     if (d?.id !== e.pointerId) return
+    if (d.tool === 'pan') E.camera?.settle()
     if (penTools.includes(d.tool)) {
       try {
         const end = inkPoint(e, d.rect, world)
         if (length(end, d.points.at(-1)) > 0) d.points.push(end)
-        const shape = d.detected || (settings.detect === 'auto' && recognized(d))
+        const held = d.detected && length(view(e, d.rect), d.anchor) <= 2
+        const shape = (held && d.detected) || (settings.detect === 'auto' && recognized(d))
         const ink = shape || toInk(d.points, d.tool, d.size, d.color, d.opacity)
         commit({ items: [...items, { ...ink, id: uid() }] })
       } finally {
@@ -548,14 +649,20 @@ export function useCanvas(E) {
     hoverDot,
     state,
     events: {
+      onPointerEnter: proximity,
       onPointerDown: down,
       onPointerMove: move,
       onPointerUp: up,
       onPointerCancel: interrupted,
       onLostPointerCapture: interrupted,
-      onPointerLeave: () => setHover(null),
+      onPointerLeave: (e) => {
+        if (e.pointerType === 'touch') return
+        state.hoverRect = null
+        setHover(null)
+      },
       onContextMenu: (e) => {
         e.preventDefault()
+        if (state.penId != null || (e.nativeEvent?.pointerType === 'touch' && rejectTouch(e))) return
         const o = items.find((o) => String(o.id) === e.target.closest('[data-id]')?.dataset.id)
         if (o) {
           select(E.related(o))
