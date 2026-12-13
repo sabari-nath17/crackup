@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { clamp } from './model.js'
 
 export function wheelCamera(c, e, r) {
@@ -70,7 +71,10 @@ export function useCamera(canvas, cam, setCam, step, locked, editing) {
     if (live.pending) {
       live.pending = false
       paint()
-      setCam(live.cam)
+      // Finish this gesture before accepting another. A deferred React layout
+      // effect would clear the next wheel burst or incoming tablet view.
+      // Only the final position goes through React, never the live frames.
+      flushSync(() => setCam(live.cam))
     }
   }
   function move(c) {
