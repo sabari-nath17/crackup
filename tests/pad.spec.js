@@ -252,6 +252,20 @@ test('paired Studio inserts frames, templates and symbols, edits layers and retu
     await expect(host.locator('.surface image')).toHaveCount(3, { timeout: 15000 })
     const final = await synced()
     expect(final.length).toBe(drawn.length + 38)
+    await tap('Sketch menu')
+    await tap('Image thumbnails')
+    await pad.locator('.image-navigator button').filter({ hasText: 'trails.webp' }).tap()
+    const photo = (page) =>
+      page.locator('.surface image').nth(1).evaluate((el) => {
+        const transform = el.parentNode.transform.baseVal.getItem(0)
+        return [transform.matrix.e, el.getAttribute('href').length]
+      })
+    const [x, bytes] = await photo(host)
+    expect(bytes).toBeGreaterThan(100000)
+    await pad.keyboard.press('Shift+ArrowRight')
+    await expect.poll(() => photo(host)).toEqual([x + 10, bytes])
+    await btn(host, 'Undo').click()
+    await expect.poll(() => photo(pad)).toEqual([x, bytes])
     await tap('Preview')
     await expect(pad.locator('.screen')).toBeVisible()
     await tap('Close preview')
