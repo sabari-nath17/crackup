@@ -999,7 +999,11 @@ body:has(script[data-nf-variant='public']) {
   touch-action: none;
   overflow: hidden;
 }
-.surface .board {
+/* Keep both surfaces composited between gestures. WebKit otherwise
+   rasterizes the entire SVG on the first 3D transform of each pinch. */
+.surface .board,
+.surface .layout-plane {
+  transform: translateZ(0);
   overflow: visible;
   transform-origin: 0 0;
   will-change: transform;
@@ -1009,9 +1013,6 @@ body:has(script[data-nf-variant='public']) {
 .layout-plane {
   position: absolute;
   inset: 0;
-  transform-origin: 0 0;
-  will-change: transform;
-  overflow: visible;
 }
 .ink-plane {
   pointer-events: none;

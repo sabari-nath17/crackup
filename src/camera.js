@@ -47,13 +47,13 @@ export function useCamera(canvas, cam, setCam, step, locked, editing) {
       if (!live.pending) layout.firstElementChild.setAttribute('transform', matrix(c))
     }
     if (grid.current) Object.assign(grid.current.style, gridStyle(step, c))
-    if (readout.current) readout.current.textContent = Math.round(c.z * 100) + '%'
+    const percent = Math.round(c.z * 100) + '%'
+    if (readout.current && readout.current.textContent !== percent) readout.current.textContent = percent
   }
   function settle() {
-    if (live.frame != null) {
-      cancelAnimationFrame(live.frame)
-      paint()
-    }
+    // A pending motion preview is obsolete once the final matrix is known.
+    if (live.frame != null) cancelAnimationFrame(live.frame)
+    live.frame = null
     clearTimeout(live.timer)
     live.bounds = null
     if (live.pending) {

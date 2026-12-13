@@ -10,7 +10,8 @@
     "test": "node --test tests/*.test.mjs",
     "test:browser": "playwright test --workers=2",
     "test:offline": "node tests/offline.mjs",
-    "test:stress": "node tests/stress.mjs"
+    "test:stress": "node tests/stress.mjs",
+    "test:zoom": "node tests/zoom.mjs"
   },
   "dependencies": {
     "@fontsource-variable/caveat": "^5.3.1",
