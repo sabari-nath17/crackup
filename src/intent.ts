@@ -368,9 +368,23 @@ const known = new Set([
   'annotations',
   'references',
   'links',
+  'acks',
   ...Object.keys(entityLists),
   ...plainLists,
 ])
+/** A compile issue the user accepted: its code, the codes it is about and any
+ * discriminator (`W-LINK-CONFLICT:REF-001,REF-002,SCR-001:colors`). */
+export const ackPattern = /^[EW]-[A-Z][A-Z-]{1,40}:[\w.,:-]{0,240}$/
+export const ackLimit = 2000
+const cleanAcks = (v: unknown): string[] =>
+  Array.isArray(v) ? [...new Set(v.filter((k): k is string => typeof k === 'string' && ackPattern.test(k)))].sort().slice(0, ackLimit) : []
+/** Intent with these acknowledged compile issues, sorted; none removes the field. */
+export function setAcks(intent: Intent, keys: string[]): Intent {
+  const acks = cleanAcks(keys)
+  const { acks: _old, ...rest } = intent as Intent & { acks?: string[] }
+  if (sameJson(_old || [], acks)) return intent
+  return withinBudget((acks.length ? { ...rest, acks } : rest) as Intent)
+}
 const reserved = new Set(['__proto__', 'constructor', 'prototype'])
 
 export const emptyIntent = (): Intent => ({
@@ -1310,6 +1324,8 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     extra += 1 + entries(v, limits.extra)
     if (extra <= limits.extra) out[k] = v
   }
+  const acks = cleanAcks(src.acks)
+  if (acks.length) (out as Intent & { acks?: string[] }).acks = acks
   verified.add(out)
   verifiedWith.set(out, items)
   return out
@@ -1429,6 +1445,8 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     // Before v4 rules were reserved loose records: anything an M3 reader took is
     // read, and upgradesCleanly decides whether it upgrades or stays opaque.
   }
+  if (raw.acks != null && (!Array.isArray(raw.acks) || raw.acks.length > ackLimit || !raw.acks.every((k) => typeof k === 'string' && k.length <= 300)))
+    return false
   if (raw.groups != null) {
     if (!Array.isArray(raw.groups) || raw.groups.length > limits.list) return false
     for (const g of raw.groups) {
@@ -1619,6 +1637,16 @@ export function ensureScreens(project: ProjectLike): Intent {
       if (evictTombstones(screens, intent, over)) throw capacity()
     }
     edit()
+    // Several frames without codes take them in reading order (top to bottom,
+    // then left to right, then by ID), never in layer order.
+    if (missing.length > 1) {
+      const at = new Map(project.items.filter((o) => o.type === 'frame').map((o) => [String(o.id), o]))
+      missing.sort((a, b) => {
+        const fa = at.get(a)!,
+          fb = at.get(b)!
+        return fa.y - fb.y || fa.x - fb.x || (a < b ? -1 : a > b ? 1 : 0)
+      })
+    }
     for (const key of missing)
       screens[key] = { ...screens[key], id: screens[key]?.id || ('screen-' + key).slice(0, 128), code: pad('SCR', ++seq) }
   }
@@ -2518,6 +2546,8 @@ function localEdit(current: Intent, proposed: Intent, project: ProjectLike): Int
   let cost = intentCost(current)
   for (const [k, key, old, nu] of changed) {
     if (!plain(nu) || nu.id !== old.id || nu.code !== old.code) return null
+    // An own key set to undefined is not canonical: the full path drops it.
+    if (Object.values(nu).some((v) => v === undefined)) return null
     const kind = localKinds[k]
     for (const f of kind.rel) if (!sameJson(nu[f], old[f])) return null
     if (!sameJson(kind.clean(nu, key, project.items), nu)) return null
@@ -2542,7 +2572,10 @@ function localEdit(current: Intent, proposed: Intent, project: ProjectLike): Int
 /** Each layer's owner: the smallest frame holding its centre as drawn. Frames
  * can own frames, but never themselves or a frame at least as large. */
 export function ownership(items: Item[]): Map<Item, Item> {
-  const frames = items.filter((o) => o.type === 'frame').sort((a, b) => a.w * a.h - b.w * b.h)
+  // Smallest first; equal sizes by ID, so ownership never depends on layer order.
+  const frames = items
+    .filter((o) => o.type === 'frame')
+    .sort((a, b) => a.w * a.h - b.w * b.h || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0))
   const out = new Map<Item, Item>()
   for (const o of items)
     for (const f of frames) {

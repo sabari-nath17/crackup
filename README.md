@@ -40,7 +40,7 @@ Open the sketch title and choose **Image thumbnails** to jump to a photo. Unlock
 4. Add notes about intent, states or open questions. Each field you change is one undo step. Press Escape to discard the edit in a field. If a route can't be saved, the reason appears under the field.
 5. Switch to **Prototype** to see each screen's code next to its frame label.
 
-Screen details are saved with the sketch and included in the `.crackup` file. Undo never frees a code: a frame made after an undo gets a new one. Sketches made before screen codes existed open normally, and their frames get codes in canvas order on the first edit. Screen details saved by a newer version of Crackup are kept as they are and shown read-only.
+Screen details are saved with the sketch and included in the `.crackup` file. Undo never frees a code: a frame made after an undo gets a new one. Sketches made before screen codes existed open normally, and their frames get codes in reading order (top to bottom, then left to right) on the first edit, whatever the layer order. Screen details saved by a newer version of Crackup are kept as they are and shown read-only.
 
 ## Mark up a screen
 
@@ -116,7 +116,7 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
    - **Persistent rules**: design memory only.
 
    Component and motion specifications arrive later.
-3. The panel lists blocking errors and warnings, each with its code. Examples are an annotation whose screen was deleted, a reference whose image is gone, an open question, an edit that overlaps a Preserve region, conflicting rules or references, or an outdated screenshot. Click one to jump to it. Fix it and the list updates. Tick **Acknowledge** on a warning you accept. With no errors and every warning acknowledged, the panel shows **Ready to hand over**.
+3. The panel lists blocking errors and warnings, each with its code. Examples are an annotation whose screen was deleted, a reference whose image is gone, an open question, an edit that overlaps a Preserve region, conflicting rules or references, or an outdated screenshot. Click one to jump to it. Fix it and the list updates. Tick **Acknowledge** on a warning you accept. Acknowledgements are saved with the sketch, so they survive reloads and travel with the file. Each tick is a step you can undo. With no errors and every warning acknowledged, the panel shows **Ready to hand over**.
 4. Preview the three files and copy them:
    - `intent.json`, for agents.
    - `instructions.md`, grouped by screen and annotation.
@@ -124,7 +124,7 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
 
    Strict annotations become required criteria. Preserve regions become "Do not modify" items. Design rules and things to avoid become checks.
 
-The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. Packaging as a ZIP with images and redaction comes with Handover.
+The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
 
 ## Find a layer
 

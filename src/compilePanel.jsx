@@ -1,11 +1,12 @@
 // The Compile panel (Milestone 5): mode, live errors and warnings that jump to
 // their object, acknowledgements, and a preview of the three generated files
 // with Copy. Packaging, the ZIP and redaction are Milestone 6 (Handover).
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Copy, CircleAlert, TriangleAlert, CircleCheck } from 'lucide-react'
 import { modes, modeNames, reservedModes } from './compiler.ts'
 import { compileAsync } from './compileClient.js'
+import { setAcks } from './intent.ts'
 import { Pick } from './panels'
 
 const fileNames = ['intent.json', 'instructions.md', 'acceptance-criteria.md']
@@ -35,30 +36,42 @@ export function CompilePanel({ E: e }) {
   useEffect(() => {
     if (!screens.some((s) => s.id === screen)) setScreen(selectedFrame || screens[0]?.id || '')
   }, [screens])
-  const [acknowledged, setAcknowledged] = useState(() => new Set())
   const [file, setFile] = useState('instructions.md')
-  const [result, setResult] = useState(null)
-  const [failed, setFailed] = useState('')
+  // Acknowledgements live in the sketch (intent.acks), so they survive reloads and handover.
+  const acks = e.intent?.acks || []
   const options = useMemo(
     () => ({
       mode,
       ...(mode === 'quick' ? { selection: e.note ? [e.note] : [] } : {}),
       ...(mode === 'screen' || mode === 'responsive' ? { screens: screen ? [screen] : [] } : {}),
-      acknowledged: [...acknowledged],
     }),
-    [mode, screen, e.note, acknowledged],
+    [mode, screen, e.note],
   )
-  // Recompile whenever the project or the options change; the latest request wins.
+  // Every compile is tagged with a request number. Only the result of the latest
+  // request (this project revision and these options) is shown as current, so
+  // a slow answer for an earlier mode or revision can never be copied as this one.
+  const asked = useRef(0)
+  const [want, setWant] = useState(0)
+  const [answer, setAnswer] = useState(null)
   useEffect(() => {
-    let live = true
+    const id = ++asked.current
+    setWant(id)
     compileAsync(e.project, options).then(
-      (r) => live && (setResult(r), setFailed('')),
-      (error) => live && setFailed(error.message || 'The compiler failed.'),
+      (result) => id === asked.current && setAnswer({ id, result, failed: '' }),
+      (error) => id === asked.current && setAnswer({ id, result: null, failed: error.message || 'The compiler failed.' }),
     )
-    return () => {
-      live = false
-    }
   }, [e.project, options])
+  const current = answer && answer.id === want ? answer : null
+  const result = current?.result || null
+  const failed = current?.failed || ''
+  const shown = result || answer?.result || null
+  const stale = !result
+  const acknowledge = (key, on) => {
+    const next = new Set(acks)
+    if (on) next.add(key)
+    else next.delete(key)
+    e.change((i) => setAcks(i, [...next]))
+  }
   const jump = (target) => {
     if (!target) return
     const intent = e.intent
@@ -82,6 +95,7 @@ export function CompilePanel({ E: e }) {
     } else if (target.kind === 'rule') e.openRule(target.id)
   }
   const copy = async (name) => {
+    if (!result) return
     try {
       await navigator.clipboard.writeText(result.files[name])
       e.notify('Copied ' + name + '.')
@@ -89,7 +103,7 @@ export function CompilePanel({ E: e }) {
       e.notify('Copy is not available here. Select the preview text instead.')
     }
   }
-  const issues = result ? [...result.errors, ...result.warnings] : []
+  const issues = shown ? [...shown.errors, ...shown.warnings] : []
   const open = result ? result.warnings.filter((w) => !w.acknowledged).length : 0
   return (
     <section className="compile-panel" aria-label="Compile">
@@ -109,7 +123,7 @@ export function CompilePanel({ E: e }) {
       <p className={'compile-status' + (result?.ready ? ' ready' : '')} role="status" aria-live="polite">
         {failed
           ? failed
-          : !result
+          : stale
             ? 'Compiling…'
             : result.ready
               ? 'Ready to hand over.'
@@ -121,10 +135,10 @@ export function CompilePanel({ E: e }) {
                   .join(', ') + '.'}
       </p>
       {issues.length > 0 && (
-        <ul className="compile-issues" aria-label="Issues">
+        <ul className={'compile-issues' + (stale ? ' stale' : '')} aria-label="Issues" aria-busy={stale}>
           {issues.map((i) => (
             <li key={i.key} className={i.severity} data-issue={i.code}>
-              <Button className="row issue" onClick={() => jump(i.target)} disabled={!i.target}>
+              <Button className="row issue" onClick={() => jump(i.target)} disabled={!i.target || stale}>
                 {i.severity === 'error' ? (
                   <CircleAlert size={16} aria-hidden="true" />
                 ) : i.acknowledged ? (
@@ -141,14 +155,9 @@ export function CompilePanel({ E: e }) {
                   <input
                     type="checkbox"
                     checked={!!i.acknowledged}
-                    onChange={(ev) =>
-                      setAcknowledged((prev) => {
-                        const next = new Set(prev)
-                        if (ev.target.checked) next.add(i.key)
-                        else next.delete(i.key)
-                        return next
-                      })
-                    }
+                    disabled={stale || !e.intent}
+                    title={!e.intent ? 'This sketch is read-only here.' : undefined}
+                    onChange={(ev) => acknowledge(i.key, ev.target.checked)}
                   />
                   Acknowledge
                 </label>
@@ -165,10 +174,13 @@ export function CompilePanel({ E: e }) {
         ))}
       </div>
       <div className="compile-preview" role="tabpanel" aria-label={file}>
-        <Button className="row copy" onClick={() => copy(file)} disabled={!result}>
+        <Button className="row copy" onClick={() => copy(file)} disabled={stale}>
           <Copy size={16} aria-hidden="true" /> Copy {file}
         </Button>
-        <pre tabIndex={0}>{result ? result.files[file] : ''}</pre>
+        {stale && shown && <p className="compile-note stale-note">Out of date: compiling the current sketch and mode…</p>}
+        <pre tabIndex={0} className={stale ? 'stale' : undefined} aria-busy={stale}>
+          {shown ? shown.files[file] : ''}
+        </pre>
       </div>
       <p className="compile-note">Packaging, the ZIP download and redaction arrive with Handover.</p>
     </section>

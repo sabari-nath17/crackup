@@ -82,12 +82,18 @@ test('compile: issues, jump and fix, modes, copy, undo/redo, reload and round tr
   await panel(p).locator('li[data-issue="W-PROTECTED-OVERLAP"]').getByLabel('Acknowledge').check()
   await expect(panel(p).locator('.compile-status')).toHaveText('Ready to hand over.')
 
-  // Undo brings the question back; redo clears it, and the output follows.
+  // The acknowledgement is stored in the sketch, so it is one undo step; the
+  // answer before it is another. The output follows each.
+  expect((await download(p)).intent.acks).toEqual(['W-PROTECTED-OVERLAP:ANN-001,ANN-002'])
+  await btn(p, 'Undo').click()
+  await expect(panel(p).locator('.compile-status')).toHaveText('1 warning to acknowledge.')
   await btn(p, 'Undo').click()
   await expect.poll(() => issueCodes(p)).toEqual(['W-OPEN-QUESTION', 'W-PROTECTED-OVERLAP'])
-  await sameAsSaved(p, { mode: 'screen', screens: ['home'], acknowledged: ['W-PROTECTED-OVERLAP:ANN-001,ANN-002'] })
+  await sameAsSaved(p, { mode: 'screen', screens: ['home'] })
   await btn(p, 'Redo').click()
-  await expect.poll(() => issueCodes(p)).toEqual(['W-PROTECTED-OVERLAP'])
+  await btn(p, 'Redo').click()
+  await expect(panel(p).locator('.compile-status')).toHaveText('Ready to hand over.')
+  await sameAsSaved(p, { mode: 'screen', screens: ['home'] })
 
   // Modes: responsive covers the variant group; rules is design memory only; component is reserved.
   await panel(p).getByLabel('Mode').selectOption('responsive')
@@ -100,8 +106,8 @@ test('compile: issues, jump and fix, modes, copy, undo/redo, reload and round tr
   await expect.poll(() => issueCodes(p)).toEqual(['E-MODE-UNAVAILABLE'])
   await panel(p).getByLabel('Mode').selectOption('project')
   await expect.poll(() => preview(p, 'intent.json')).toContain('"mode": "project"')
-  // Acknowledgements carry across modes.
-  const project = await sameAsSaved(p, { mode: 'project', acknowledged: ['W-PROTECTED-OVERLAP:ANN-001,ANN-002'] })
+  // Acknowledgements carry across modes, from the sketch itself.
+  const project = await sameAsSaved(p, { mode: 'project' })
 
   // Copy puts exactly the previewed file on the clipboard.
   await panel(p).getByRole('tab', { name: 'acceptance-criteria.md' }).click()
@@ -109,11 +115,10 @@ test('compile: issues, jump and fix, modes, copy, undo/redo, reload and round tr
   await expect(p.locator('.toast')).toContainText('Copied acceptance-criteria.md')
   if (readable) expect(await p.evaluate(() => navigator.clipboard.readText())).toBe(project.files['acceptance-criteria.md'])
 
-  // Reload, then a .crackup round trip: the compile output is identical.
-  // Acknowledgements belong to the session, so clear it first.
-  await panel(p).locator('li[data-issue="W-PROTECTED-OVERLAP"]').getByLabel('Acknowledge').uncheck()
-  await expect(panel(p).locator('.compile-status')).toHaveText('1 warning to acknowledge.')
+  // Reload, then a .crackup round trip: the compile output is identical,
+  // acknowledgements included, since they are saved with the sketch.
   const before = await preview(p, 'intent.json')
+  expect(before).toContain('"acknowledged": true')
   await p.waitForTimeout(300)
   await p.reload()
   await expect(btn(p, 'Preview')).toBeVisible()
@@ -179,4 +184,41 @@ test('compile: a large project compiles in a worker, off the main thread, with t
   console.log('worker compile', ms + ' ms to preview, longest task', Math.round(await p.evaluate(() => window.__longest)) + ' ms')
   const want = compile(await download(p), { mode: 'project' })
   expect(await preview(p, 'intent.json')).toBe(want.files['intent.json'])
+})
+
+test('compile: while a newer compile is pending, the old output is marked stale and cannot be copied', async ({ page: p }) => {
+  await p.addInitScript(() => {
+    window.__hold = false
+    window.__queued = []
+    const Real = window.Worker
+    window.Worker = class extends Real {
+      set onmessage(handler) {
+        super.onmessage = (event) => (window.__hold ? window.__queued.push(() => handler(event)) : handler(event))
+      }
+    }
+  })
+  await p.reload()
+  await expect(btn(p, 'Preview')).toBeVisible()
+  const s = sketch()
+  for (let n = 0; n < 3200; n++) s.items.push({ id: 'dot' + n, type: 'rect', name: 'Dot', x: 2000 + (n % 80) * 10, y: (n / 80) * 10, w: 4, h: 4, fill: '#ddd' })
+  await upload(p, s)
+  await openCompile(p)
+  await panel(p).getByLabel('Mode').selectOption('screen')
+  await expect.poll(() => preview(p, 'intent.json')).toContain('"mode": "screen"')
+  await expect(panel(p).getByRole('button', { name: /^Copy/ })).toBeEnabled()
+  // Hold the worker's next answer, then switch mode.
+  await p.evaluate(() => (window.__hold = true))
+  await panel(p).getByLabel('Mode').selectOption('rules')
+  await expect(panel(p).locator('.compile-status')).toHaveText('Compiling…')
+  await expect(panel(p).getByRole('button', { name: /^Copy/ })).toBeDisabled()
+  await expect(panel(p).locator('.stale-note')).toBeVisible()
+  await expect(panel(p).locator('.compile-issues input[type=checkbox]').first()).toBeDisabled()
+  // The answer arrives: current again, for the mode on screen.
+  await p.evaluate(() => {
+    window.__hold = false
+    for (const f of window.__queued.splice(0)) f()
+  })
+  await expect.poll(() => preview(p, 'intent.json')).toContain('"mode": "rules"')
+  await expect(panel(p).getByRole('button', { name: /^Copy/ })).toBeEnabled()
+  await expect(panel(p).locator('.stale-note')).toHaveCount(0)
 })
