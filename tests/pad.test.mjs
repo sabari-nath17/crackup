@@ -106,3 +106,45 @@ test('a pasted pairing link or bare code yields the invitation secret', async ()
   assert.equal(pairingCode('https://example.org/?pad#pad=' + code + 'ff'), null)
   assert.equal(pairingCode('hello'), null)
 })
+
+test('probes and views use the control channel while bulk data is queued', () => {
+  const channel = () => ({
+    readyState: 'open',
+    bufferedAmount: 0,
+    sent: [],
+    send(data) {
+      this.sent.push(data)
+      this.bufferedAmount += data.length
+    },
+  })
+  const bulk = channel(),
+    ctl = channel()
+  const send = packets(bulk, () => {}, assert.fail)
+  send.attach(ctl)
+  send({ type: 'scene', src: 'a'.repeat(300000) })
+  send({ type: 'ping', id: 1, t: 0 })
+  send({ type: 'view', x: 0, y: 0, scale: 1 })
+  assert.deepEqual(
+    ctl.sent.map((c) => JSON.parse(c.slice(1)).type),
+    ['ping', 'view'],
+  )
+  // Bulk stays bounded by the send buffer limit; the rest waits in the app.
+  assert.ok(bulk.bufferedAmount < 128 * 1024 + 12002)
+  const before = send.backlog()
+  bulk.bufferedAmount = 0
+  bulk.onbufferedamountlow()
+  assert.ok(send.backlog() < before)
+  // The control channel only carries whole priority frames.
+  const got = []
+  const other = channel()
+  const recv = packets(
+    other,
+    (m) => got.push(m.type),
+    () => got.push('fail'),
+  )
+  const ctl2 = channel()
+  recv.attach(ctl2)
+  ctl2.onmessage({ data: '!' + JSON.stringify({ type: 'pong', id: 1 }) })
+  ctl2.onmessage({ data: '.' + JSON.stringify({ type: 'scene' }) })
+  assert.deepEqual(got, ['pong', 'fail'])
+})

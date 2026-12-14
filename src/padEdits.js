@@ -121,6 +121,55 @@ export const canvasPrefs = (settings) =>
     Object.entries(settings).filter(([key, v]) => Object.hasOwn(sharedPrefs, key) && sharedPrefs[key](v)),
   )
 
+// Three-way merge of a held tablet edit. `base` is the project the tablet
+// edited, `changes` its result and `current` the Mac's project now. Layers are
+// matched by id. A layer both sides changed keeps the Mac's version and counts
+// as a conflict, as does a reorder that cannot be replayed.
+export function mergeItems(base, changes, current) {
+  const out = {}
+  let conflicts = 0
+  for (const key of metadata)
+    if (Object.hasOwn(changes, key)) {
+      if (current[key] === base[key]) out[key] = changes[key]
+      else if (current[key] !== changes[key]) conflicts++
+    }
+  if (changes.items) {
+    const id = (o) => String(o.id)
+    const before = new Map(base.items.map((o) => [id(o), o]))
+    const after = new Map(changes.items.map((o) => [id(o), o]))
+    const items = []
+    for (const o of current.items) {
+      const k = id(o),
+        b = before.get(k)
+      const a = after.get(k)
+      if (!b || a === b) items.push(o)
+      else if (o !== b) {
+        conflicts++
+        items.push(o)
+      } else if (a) items.push(a)
+    }
+    const present = new Set(items.map(id))
+    changes.items.forEach((a, i) => {
+      if (before.has(id(a)) || present.has(id(a))) return
+      let at = 0
+      for (let j = i - 1; j >= 0; j--) {
+        const p = items.findIndex((o) => id(o) === id(changes.items[j]))
+        if (p >= 0) {
+          at = p + 1
+          break
+        }
+      }
+      items.splice(at, 0, a)
+      present.add(id(a))
+    })
+    const order = (list) => list.map(id).filter((k) => before.has(k) && after.has(k))
+    if (order(base.items).join() !== order(changes.items).join()) conflicts++
+    if (items.length !== current.items.length || items.some((o, i) => o !== current.items[i]))
+      out.items = items
+  }
+  return { changes: out, conflicts }
+}
+
 // Pipeline up to eight edits on the ordered channel while the Mac validates
 // the first change. If another writer wins the revision, abandon the dependent
 // edits together instead of applying their indexes to a different document.
@@ -160,8 +209,20 @@ export function studioQueue(send, display, notify) {
       return confirmed.items
     },
     reject(m) {
-      if (edits.length && m.seq === edits[0].request.seq)
+      if (!edits.length || m.seq !== edits[0].request.seq) return
+      const dropped = edits.length > 1
+      if (m.merged)
+        reset(
+          m.conflicts || dropped
+            ? 'Merged with changes from the Mac. Some of your edits conflicted and were not applied.'
+            : 'Merged with changes made on the Mac.',
+        )
+      else
         reset(m.busy ? 'Mac is editing. Please try again.' : 'Edit not applied. The Mac copy was restored.')
+    },
+    // The Mac holds the edit until it is idle. Keep showing it.
+    busy(m) {
+      if (edits.length && m.seq === edits[0].request.seq) notify('Waiting for the Mac to finish editing…')
     },
     commit(changes, baseItems = current.items) {
       // Several strokes can finish before the UI renders the first one. Append

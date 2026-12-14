@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-test.use({ baseURL: process.env.STRESS_URL || 'http://localhost:5173', hasTouch: true, isMobile: true })
+test.use({ hasTouch: true, isMobile: true })
 const btn = (p, name) => p.getByRole('button', { name, exact: true })
 const files = ['public/icon-192.png', 'src/trails.webp', 'public/icon-512.png', 'public/apple-touch-icon.png']
 test('thumbnail preview rearranges mixed images, uses a consistent grid, undoes once and survives reload', async ({

@@ -12,7 +12,8 @@
     "test:offline": "node tests/offline.mjs",
     "test:stress": "node tests/stress.mjs",
     "test:soak": "node tests/soak.mjs",
-    "test:zoom": "node tests/zoom.mjs"
+    "test:zoom": "node tests/zoom.mjs",
+    "test:update": "node tests/swUpdate.mjs"
   },
   "dependencies": {
     "@fontsource-variable/caveat": "^5.3.1",

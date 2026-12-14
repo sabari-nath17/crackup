@@ -1,13 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Check, Copy, Unplug } from 'lucide-react'
+import { Check, Copy, RotateCw, Unplug } from 'lucide-react'
 import { penTools, uid, clamp } from './model'
 import { recognized, toInk } from './input'
 import { startPreview } from './liveInk'
-import { startErase, erase, erasedItems } from './eraser'
-import { connectPad, invite } from './padLink'
+import { startErase, erase, rebaseErase } from './eraser'
+import { connectPad, invite, mismatch } from './padLink'
 import { padStats } from './padStats'
-import { applyDelta, canvasPrefs, editDelta } from './padEdits'
+import { applyDelta, canvasPrefs, editDelta, mergeItems } from './padEdits'
 import './pad.css'
 
 const finite = (v, max = 1e7) => Number.isFinite(v) && Math.abs(v) <= max
@@ -29,33 +29,20 @@ function receive(s, m) {
     return
   }
   if (m.type === 'edit') {
-    const busy = e.camera.live.dragging() || !!e.textInput.current || !!e.busy
-    const refuse = () => s.send({ type: 'rejected', seq: m.seq, busy })
-    if (
-      busy ||
-      (m.parent != null && m.parent !== s.previous) ||
-      m.revision !== s.revision ||
-      !Number.isSafeInteger(m.seq)
-    )
-      return refuse()
-    let changes
-    try {
-      changes = applyDelta(e.project, m.delta)
-    } catch {
-      return refuse()
-    }
-    s.previous = s.receipt = m.seq
-    try {
-      flushSync(() => {
-        if (changes.items && e.ids.length) {
-          const ids = new Set(changes.items.filter((o) => !o.hidden).map((o) => o.id))
-          e.select(e.ids.filter((id) => ids.has(id)))
-        }
-        e.commit(changes)
-      })
-    } finally {
-      s.receipt = undefined
-    }
+    if (!Number.isSafeInteger(m.seq)) return s.send({ type: 'rejected', seq: m.seq })
+    // A repeated request is idempotent.
+    if (s.done.has('e' + m.seq) || s.held.some((o) => o.seq === m.seq)) return
+    // Capture the base now. If the Mac changes the sketch while this edit
+    // waits for it to become idle, the edit is merged rather than lost.
+    if (m.revision === s.revision && (m.parent == null || m.parent === s.previous) && !s.held.length)
+      try {
+        m.base = e.project
+        m.changes = applyDelta(e.project, m.delta)
+      } catch {
+        return s.send({ type: 'rejected', seq: m.seq })
+      }
+    s.held.push(m)
+    drain(s)
     return
   }
   if (m.type === 'canvas') {
@@ -75,7 +62,7 @@ function receive(s, m) {
     if (e.locked || e.camera.live.dragging()) return
     const { x, y, scale } = m
     check(finite(x) && finite(y) && finite(scale, 100) && scale > 0)
-    s.heard = { x, y, scale }
+    s.shown = { x, y, scale }
     const { clientWidth: w, clientHeight: h } = e.canvas.current
     const z = clamp(scale * Math.min(w, h), 0.04, 6)
     e.setCam({ x: w / 2 - x * z, y: h / 2 - y * z, z })
@@ -114,13 +101,13 @@ function receive(s, m) {
     for (const key of ['pressure', 'tiltX', 'tiltY', 'twist']) if (finite(p[key], 360)) pt[key] = p[key]
     d.points.push(pt)
     // Erase as samples arrive so lifting the pen does not replay the whole
-    // gesture in one long task. A changed document restarts from scratch.
+    // gesture in one long task. The host has no preview, so no callback.
     if (d.tool === 'eraser') {
       if (!d.eraser) {
         d.eraser = { points: [pt], start: e.items }
         startErase(d.eraser, e.items, d.size / 2, { partial: d.partial })
       }
-      erase(d.eraser, pt, () => {})
+      erase(d.eraser, pt)
     }
   }
   if (finite(m.pressure, 1)) d.points[0].pressure = m.pressure
@@ -151,27 +138,84 @@ function receive(s, m) {
     return
   }
   clear(s)
+  // A retried finish for a committed stroke only needs its acknowledgement.
+  if (s.done.has('f' + m.id)) return s.send({ type: 'ack', id: m.id })
+  const t = performance.now()
   let items
   if (d.tool === 'eraser') {
-    let eraser = d.eraser
-    if (eraser?.raf != null) cancelAnimationFrame(eraser.raf)
-    if (eraser?.start !== e.items) {
-      eraser = { points: [d.points[0]], start: e.items }
-      startErase(eraser, e.items, d.size / 2, { partial: d.partial })
-      for (const sample of d.points) erase(eraser, sample, () => {})
-      if (eraser.raf != null) cancelAnimationFrame(eraser.raf)
-    }
-    if (eraser.changes.size) items = erasedItems(eraser)
+    // Rebase onto the current layers instead of replaying the whole sweep.
+    const result = d.eraser && rebaseErase(d.eraser, e.items)
+    if (result?.changed) items = result.items
+    if (result?.skipped) e.notify('Some layers changed during the iPad erase and kept their new shape.')
   } else {
     const mark = (m.shape && recognized(d)) || toInk(d.points, d.tool, d.size, d.color, d.opacity)
     items = [...e.items, { ...mark, id: uid() }]
   }
+  if (m.id != null) s.done.add('f' + m.id)
   // The acknowledgement travels inside the resulting scene message, so the pad
   // retires its temporary mark in the same render that shows the Mac copy.
   s.ack = m.id
   if (items) flushSync(() => e.commit({ items }))
   if (s.ack != null) s.send({ type: 'ack', id: s.ack })
   s.ack = null
+  s.stats?.time('lift', performance.now() - t)
+}
+
+const busy = (e) => e.camera.live.dragging() || !!e.textInput.current || !!e.busy
+
+// Apply held Studio edits in order once the Mac is idle. An edit whose base is
+// still current applies as sent. Otherwise it is merged with the Mac's newer
+// changes, and the pad hears that its copy was replaced, including conflicts.
+function drain(s) {
+  const e = s.editor
+  clearTimeout(s.waiting)
+  s.waiting = null
+  while (s.held.length) {
+    if (!s.send) return (s.held.length = 0)
+    if (busy(e)) {
+      if (s.told !== s.held[0].seq) s.send({ type: 'busy', seq: (s.told = s.held[0].seq) })
+      s.waiting = setTimeout(() => drain(s), 200)
+      return
+    }
+    apply(s, s.held.shift())
+  }
+}
+
+function apply(s, m) {
+  const e = s.editor
+  const refuse = () => s.send({ type: 'rejected', seq: m.seq })
+  if (m.parent != null && m.parent !== s.previous) return refuse()
+  let changes = m.changes,
+    merged = 0
+  if (m.revision === s.revision && e.project === m.base) {
+    // Unchanged base: exactly what the pad already shows.
+  } else if (m.revision === s.revision && !m.base) {
+    try {
+      changes = applyDelta(e.project, m.delta)
+    } catch {
+      return refuse()
+    }
+  } else if (m.base && changes) {
+    const result = mergeItems(m.base, changes, e.project)
+    changes = result.changes
+    merged = 1 + result.conflicts
+    if (!Object.keys(changes).length) return s.send({ type: 'rejected', seq: m.seq, merged, conflicts: 1 })
+  } else return refuse()
+  s.done.add('e' + m.seq)
+  if (!merged) s.previous = s.receipt = m.seq
+  try {
+    flushSync(() => {
+      if (changes.items && e.ids.length) {
+        const ids = new Set(changes.items.filter((o) => !o.hidden).map((o) => o.id))
+        e.select(e.ids.filter((id) => ids.has(id)))
+      }
+      e.commit(changes)
+    })
+  } finally {
+    s.receipt = undefined
+  }
+  // The merged scene went out with full layers. Replace the pad's pending copy.
+  if (merged) s.send({ type: 'rejected', seq: m.seq, merged, conflicts: merged - 1 })
 }
 
 function share(s) {
@@ -230,10 +274,14 @@ function share(s) {
       y: (h / 2 - cam.y) / cam.z,
       scale: cam.z / Math.min(w, h),
     }
-    // Do not echo a view the pad just sent. It already shows it.
-    const v = s.heard,
+    // s.shown is the view the pad is known to display: the one it last sent,
+    // or the one last sent to it. Skip only an exact repeat of that.
+    const v = s.shown,
       near = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b))
-    if (!(v && near(v.x, view.x) && near(v.y, view.y) && near(v.scale, view.scale))) s.send(view)
+    if (!(v && near(v.x, view.x) && near(v.y, view.y) && near(v.scale, view.scale))) {
+      s.send(view)
+      s.shown = view
+    }
     Object.assign(s, { cam, w, h })
   }
 }
@@ -242,10 +290,13 @@ export function usePadHost(editor) {
   const [state, set] = useState({ phase: 'idle' })
   const live = useRef(),
     tip = useRef()
-  const s = useRef({ live, tip }).current
+  const s = useRef({ live, tip, held: [], done: new Set() }).current
   s.editor = editor
   useLayoutEffect(() => {
     share(s)
+    // A finished text edit or export frees held iPad edits. Not from inside
+    // React's commit: drain() commits itself.
+    if (s.held.length && !s.waiting) s.waiting = setTimeout(() => drain(s), 0)
   })
   useEffect(() => {
     s.mounted = true
@@ -255,6 +306,7 @@ export function usePadHost(editor) {
       s.mounted = false
       window.removeEventListener('resize', resize)
       s.close?.()
+      s.stats?.stop()
     }
   }, [s])
   function start() {
@@ -270,8 +322,12 @@ export function usePadHost(editor) {
       status(phase, error) {
         if (phase !== 'live') {
           clear(s)
-          s.send = s.items = s.cam = s.previous = s.heard = s.ack = null
+          clearTimeout(s.waiting)
+          s.send = s.items = s.cam = s.previous = s.shown = s.ack = s.told = null
+          s.held = []
+          s.done = new Set()
           s.compact = false
+          if (phase === 'error' || phase === 'idle') s.stats?.stop()
         }
         if (!s.mounted) return
         set({ phase, error, url: phase === 'waiting' ? url : null })
@@ -281,6 +337,7 @@ export function usePadHost(editor) {
           s.editor.notify('Drawing pad connected')
         }
       },
+      health: (stalled) => s.mounted && set((v) => ({ ...v, stalled })),
       receive: (m) => receive(s, m),
       ready(send) {
         s.send = send
@@ -316,6 +373,7 @@ export function PadPairing({ pad }) {
         <strong>
           <i /> Drawing pad connected
         </strong>
+        {pad.stalled && <p role="status">The iPad is not responding. Waiting for it to reconnect…</p>}
         <p>
           The iPad can draw, add templates, edit layers and preview this sketch. Closing this sketch ends the
           connection.
@@ -361,6 +419,12 @@ export function PadPairing({ pad }) {
           <strong>Draw here from your iPad</strong>
           <p>Anyone with the code can view hidden layers and edit this sketch. Keep it private.</p>
           {pad.error && <p role="alert">{pad.error}</p>}
+          {pad.error === mismatch && (
+            <button className="pair-action" onClick={() => location.reload()}>
+              <RotateCw size={18} />
+              Reload this page
+            </button>
+          )}
           <button className="pair-action" onClick={pad.start}>
             {pad.error ? 'Make a new link' : 'Create pairing code'}
           </button>

@@ -4,7 +4,7 @@ import { previewDrag, resetDrag, commitDrag } from './dragPreview.js'
 import { strokePath, detectShape, nibProfile } from './ink.js'
 import { inkPoint, appendSamples, eachSample, startPreview } from './liveInk.js'
 import { broadContact } from './pen.js'
-import { startErase, erase, erasedItems } from './eraser.js'
+import { startErase, erase, rebaseErase } from './eraser.js'
 
 function vector(p, q, type) {
   return {
@@ -144,12 +144,15 @@ export function useCanvas(E) {
       clearTimeout(state.timer)
       state.drag?.preview?.clear()
       resetDrag(state.drag)
+      marking(false)
     },
     [state],
   )
   useEffect(() => {
     // History travel or switching tools invalidates an in-flight edit.
-    if (state.drag && (((!E.stream || E.guest) && state.drag.start !== items) || state.drag.activeTool !== tool)) abort()
+    // An eraser gesture survives: it is rebased onto the current layers on lift.
+    const stale = state.drag?.tool !== 'eraser' && (!E.stream || E.guest) && state.drag?.start !== items
+    if (state.drag && (stale || state.drag.activeTool !== tool)) abort()
     function key(e) {
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) abort()
     }
@@ -365,7 +368,7 @@ export function useCanvas(E) {
       if (E.selected?.length && inside(p, box(E.selected), 3 / cam.z)) o = E.selected[0]
       else if (!o || !ids.includes(o.id)) t = state.lastPen
     }
-    marking(true)
+    if (e.pointerType !== 'mouse') marking(true)
     const drag = (state.drag = {
       p,
       v,
@@ -678,7 +681,9 @@ export function useCanvas(E) {
       return
     }
     if (d.changes?.size) {
-      commit({ items: erasedItems(d) })
+      const { items: next, changed, skipped } = rebaseErase(d, items)
+      if (changed) commit({ items: next })
+      if (skipped) E.notify?.('Some layers changed during this erase and kept their new shape.')
       return
     }
     let t = d.tool

@@ -124,3 +124,26 @@ test('erasing sends only the new cuts and the receiver rebuilds the stroke', asy
   assert.equal(editDelta({ items: [ink] }, { items: [moved] }).patch[0][1], moved)
   assert.throws(() => restoreImage([{ ...ink, id: 'b' }], delta.patch[0][1]))
 })
+
+test('a held tablet edit merges with newer Mac changes and reports conflicts', async () => {
+  const { mergeItems } = await import('../src/padEdits.js')
+  const a = { id: 'a' },
+    b = { id: 'b' },
+    c = { id: 'c' }
+  const base = { name: 'S', items: [a, b, c] }
+  // The tablet erased b and added d after c. The Mac then added text t.
+  const d = { id: 'd' },
+    t = { id: 't' }
+  const merged = mergeItems(base, { items: [a, c, d] }, { name: 'S', items: [a, b, c, t] })
+  assert.deepEqual(merged.changes.items, [a, c, d, t])
+  assert.equal(merged.conflicts, 0)
+  // Both sides changed c: the Mac's version wins and the conflict counts.
+  const c1 = { id: 'c', x: 1 },
+    c2 = { id: 'c', x: 2 }
+  const clash = mergeItems(base, { items: [a, b, c1] }, { name: 'S', items: [a, b, c2] })
+  assert.equal(clash.conflicts, 1)
+  assert.equal(clash.changes.items, undefined)
+  // Renames merge when the Mac kept the old name.
+  assert.deepEqual(mergeItems(base, { name: 'New' }, base).changes, { name: 'New' })
+  assert.equal(mergeItems(base, { name: 'New' }, { ...base, name: 'Mac' }).conflicts, 1)
+})

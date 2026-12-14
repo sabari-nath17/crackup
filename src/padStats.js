@@ -12,9 +12,13 @@ const pct = (list, p) => {
   return Math.round(s[Math.min(s.length - 1, Math.floor(p * s.length))] * 10) / 10
 }
 
+// Remember the address flag from page load: pairing cleans up the address.
+const requested = typeof location !== 'undefined' && /[?&]paddiag\b/.test(location.search)
 export function diagnosticsEnabled() {
   try {
-    return /[?&]paddiag\b/.test(location.search) || localStorage.getItem('crackup.paddiag') === '1'
+    return (
+      requested || /[?&]paddiag\b/.test(location.search) || localStorage.getItem('crackup.paddiag') === '1'
+    )
   } catch {
     return false
   }
@@ -32,6 +36,7 @@ export function padStats() {
     handler: [],
     gaps: [],
     longtasks: [],
+    lift: [],
     disconnects: 0,
     count(dir, type, bytes) {
       const t = (s[dir][type] ??= { n: 0, bytes: 0 })
@@ -44,7 +49,7 @@ export function padStats() {
     time: (list, ms) => push(s[list], ms),
     reset() {
       Object.assign(s, { started: performance.now(), out: {}, in: {}, maxBuffered: 0 })
-      for (const k of ['rtt', 'ack', 'handler', 'gaps', 'longtasks']) s[k] = []
+      for (const k of ['rtt', 'ack', 'handler', 'gaps', 'longtasks', 'lift']) s[k] = []
       s.disconnects = 0
     },
     summary() {
@@ -68,6 +73,8 @@ export function padStats() {
         frameGapMax: r(Math.max(0, ...s.gaps)),
         frameGapP95: pct(s.gaps, 0.95),
         longTaskMax: r(Math.max(0, ...s.longtasks)),
+        liftP95: pct(s.lift, 0.95),
+        liftMax: r(Math.max(0, ...s.lift)),
         disconnects: s.disconnects,
         out: s.out,
         in: s.in,
@@ -79,7 +86,7 @@ export function padStats() {
   const frame = (now) => {
     push(s.gaps, now - last)
     last = now
-    s.raf = requestAnimationFrame(frame)
+    if (!s.stopped) s.raf = requestAnimationFrame(frame)
   }
   s.raf = requestAnimationFrame(frame)
   try {
@@ -91,6 +98,7 @@ export function padStats() {
     // Not supported in WebKit.
   }
   s.stop = () => {
+    s.stopped = true
     cancelAnimationFrame(s.raf)
     s.observer?.disconnect()
   }

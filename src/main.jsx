@@ -916,6 +916,11 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           <>
             <canvas className="live remote-ink" ref={E.pad.live} />
             <span hidden className="pad-tip" ref={E.pad.tip} />
+            {E.pad.stalled && (
+              <div className="pad-stalled" role="status">
+                The iPad is not responding. Reconnecting…
+              </div>
+            )}
           </>
         )}
         {editor && (

@@ -94,24 +94,26 @@ test('the pad pairs from a pasted link, keeps chrome inert and offers full scree
             document.documentElement.scrollWidth <= innerWidth,
             document.documentElement.scrollHeight <= innerHeight,
           ],
-          gutter: [stage.left, innerWidth - stage.right],
+          // The touch gutter is drawn inside the stage, which spans the width.
+          gutter: getComputedStyle(document.querySelector('.pad-studio .stage'), '::after').left,
           badgeHit: hit?.id === 'nl-badge-frame',
         }
       })
       expect(layout.scroll).toEqual([true, true])
-      expect(Math.min(...layout.gutter)).toBeGreaterThanOrEqual(10)
-      expect(layout.badgeHit).toBe(false)
+      expect(layout.gutter).toBe('12px')
+      // Outside a stroke the badge stays visible and usable.
+      expect(layout.badgeHit).toBe(true)
       for (const name of ['Full screen', 'Studio', 'Disconnect', 'Eraser', 'Finger drawing'])
         await expect(btn(pad, name)).toBeInViewport({ ratio: 0.98 })
       await pad.screenshot({ path: `test-results/pad-${width}x${height}.png` })
     }
-    // The badge hides while the pen is down.
-    const shown = () => pad.locator('#nl-badge-frame').evaluate((el) => getComputedStyle(el).visibility)
+    // The badge ignores input only while the pen is down.
+    const shown = () => pad.locator('#nl-badge-frame').evaluate((el) => getComputedStyle(el).pointerEvents)
     await pen(pad, 'down', 300, 300)
     await pen(pad, 'move', 360, 330)
-    expect(await shown()).toBe('hidden')
+    expect(await shown()).toBe('none')
     await pen(pad, 'up', 420, 340)
-    expect(await shown()).toBe('visible')
+    expect(await shown()).toBe('auto')
     await expect(mac.locator('.board [data-id]')).toHaveCount(1)
     // Full screen covers the app root, which leaves body-level overlays out.
     await btn(pad, 'Full screen').tap()

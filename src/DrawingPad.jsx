@@ -16,10 +16,11 @@ import {
   Expand,
   Shrink,
   ClipboardPaste,
+  RotateCw,
 } from 'lucide-react'
 import { fullscreenHint, fullscreenSupported, installed, toggleFullscreen, useFullscreen } from './fullscreen'
 import { restoreImage, studioQueue } from './padEdits'
-import { connectPad, pairingCode } from './padLink'
+import { connectPad, mismatch, pairingCode } from './padLink'
 import { padStats } from './padStats'
 import { validateProject } from './io'
 import { Scene, Scenery, Item } from './art'
@@ -29,6 +30,7 @@ import { penTools, purple, clamp } from './model'
 import { initialStyle } from './toolStyle'
 
 const empty = { items: [], settings: { step: 20, background: '#faf9ff' } }
+const gutter = 12
 export function DrawingPad({ secret, Editor }) {
   // Opening another invitation in the same Safari tab can be a fragment-only
   // navigation. Dispose the previous session and start with an empty mirror.
@@ -105,6 +107,7 @@ function Session({ secret, auto, Editor, pair }) {
   const [ack, setAck] = useState(0)
   const [studio, openStudio] = useState(null)
   const [message, setMessage] = useState('')
+  const [stalled, setStalled] = useState(false)
   const link = useRef({
     seq: 0,
     tools: { finger: true, penOnly: false, palmGuard: true, eraseObjects: false },
@@ -119,6 +122,7 @@ function Session({ secret, auto, Editor, pair }) {
     () => () => {
       clearTimeout(link.timer)
       link.stop?.()
+      link.stats?.stop()
     },
     [link],
   )
@@ -126,6 +130,8 @@ function Session({ secret, auto, Editor, pair }) {
     if (auto && secret && !link.stop) join()
   }, [])
   function join() {
+    // Read ?paddiag before the address is cleaned up below.
+    link.stats ??= padStats()
     // Avoid retaining a spent key in browser history. The pad never opens
     // the local project database or requests a cloud account.
     history.replaceState(null, '', location.pathname + '#pad')
@@ -159,7 +165,6 @@ function Session({ secret, auto, Editor, pair }) {
         opacity: d.opacity,
       })
     }
-    link.stats = padStats()
     link.stop = connectPad({
       host: false,
       secret,
@@ -170,14 +175,18 @@ function Session({ secret, auto, Editor, pair }) {
           link.send = null
           setScene(empty)
           setView(null)
+          setStalled(false)
+          if (phase === 'error' || phase === 'idle') link.stats?.stop()
         }
       },
+      health: setStalled,
       ready: (send) => {
         link.send = send
         send({ type: 'studio' })
       },
       receive(m) {
         if (m.type === 'rejected') return link.queue.reject(m)
+        if (m.type === 'busy') return link.queue.busy(m)
         const acked = (id) => {
           const t = link.finished?.get(id)
           if (t != null) link.stats?.time('ack', performance.now() - t)
@@ -260,6 +269,11 @@ function Session({ secret, auto, Editor, pair }) {
         ) : (
           <Surface {...{ link, scene, view, ack, switchMode }} />
         )}
+        {stalled && (
+          <div className="pad-stalled" role="status">
+            The Mac is not responding. Reconnecting…
+          </div>
+        )}
         {message && (
           <div className="toast" role="status">
             {message}
@@ -288,6 +302,11 @@ function Session({ secret, auto, Editor, pair }) {
         {start ? (
           <button className="pair-action" onClick={join}>
             Connect to Mac
+          </button>
+        ) : status.error === mismatch ? (
+          <button className="pair-action" onClick={() => location.reload()}>
+            <RotateCw size={18} />
+            Reload this page
           </button>
         ) : ended ? (
           <>
@@ -498,7 +517,19 @@ function Surface({ link, scene, view, ack, switchMode }) {
                   : 'none',
           }}
         />
-        <div className="surface" {...events} onContextMenu={(e) => e.preventDefault()}>
+        <div
+          className="surface"
+          {...events}
+          onPointerDown={(e) => {
+            // Touches that start in the edge gutter belong to the system's edge
+            // gestures and the resting hand. A Pencil can start anywhere.
+            const r = e.currentTarget.getBoundingClientRect()
+            if (e.pointerType === 'touch' && (e.clientX < r.left + gutter || e.clientX > r.right - gutter))
+              return
+            events.onPointerDown(e)
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
           <svg className="board" aria-label="Drawing pad" ref={canvas} width="100%" height="100%">
             <g transform={matrix(cam)}>
               <Scene items={ghost?.items || items} mask={settings.mask} guides={scene.settings} />

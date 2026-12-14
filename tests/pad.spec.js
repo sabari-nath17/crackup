@@ -1,6 +1,5 @@
 import { test, expect, chromium, webkit } from '@playwright/test'
 test.use({
-  baseURL: process.env.STRESS_URL || 'http://localhost:' + (process.env.PORT || 5173),
   viewport: { width: 1340, height: 900 },
   serviceWorkers: 'block',
 })
@@ -256,10 +255,13 @@ test('paired Studio inserts frames, templates and symbols, edits layers and retu
     await tap('Image thumbnails')
     await pad.locator('.image-navigator button').filter({ hasText: 'trails.webp' }).tap()
     const photo = (page) =>
-      page.locator('.surface image').nth(1).evaluate((el) => {
-        const transform = el.parentNode.transform.baseVal.getItem(0)
-        return [transform.matrix.e, el.getAttribute('href').length]
-      })
+      page
+        .locator('.surface image')
+        .nth(1)
+        .evaluate((el) => {
+          const transform = el.parentNode.transform.baseVal.getItem(0)
+          return [transform.matrix.e, el.getAttribute('href').length]
+        })
     const [x, bytes] = await photo(host)
     expect(bytes).toBeGreaterThan(100000)
     await pad.keyboard.press('Shift+ArrowRight')

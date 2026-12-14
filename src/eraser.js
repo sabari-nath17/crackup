@@ -161,7 +161,8 @@ export function erase(d, p, setGhost) {
     d.changes.set(o, cuts)
   }
   d.points.push(p)
-  if (d.rebuild && d.raf == null)
+  // A host-only draft has no preview: skip the per-frame rebuild entirely.
+  if (setGhost && d.rebuild && d.raf == null)
     d.raf = requestAnimationFrame(() => {
       d.raf = null
       setGhost({ items: erasedItems(d) })
@@ -203,4 +204,39 @@ export function erasedItems(d) {
     result.push(next)
   }
   return (d.next = result)
+}
+
+// Apply a finished gesture to the document as it is now, not as it was when
+// the gesture began. Layers added meanwhile stay. A layer changed meanwhile
+// keeps that change and also receives this gesture's cuts, unless it moved or
+// was resized, which would misplace them: those count as skipped.
+export function rebaseErase(d, items) {
+  if (!d.changes?.size) return { items, changed: false, skipped: 0 }
+  if (items === d.start) return { items: erasedItems(d), changed: true, skipped: 0 }
+  const edits = new Map()
+  for (const [o, edit] of d.changes) edits.set(String(o.id), [o, edit])
+  const fixed = ['x', 'y', 'w', 'h', 'rotation']
+  let changed = false,
+    skipped = 0
+  const result = []
+  for (const o of items) {
+    const hit = edits.get(String(o.id))
+    if (!hit) {
+      result.push(o)
+      continue
+    }
+    const [original, edit] = hit
+    if (edit === null) {
+      changed = true
+      continue
+    }
+    if (o !== original && fixed.some((k) => o[k] !== original[k])) {
+      skipped++
+      result.push(o)
+      continue
+    }
+    changed = true
+    result.push({ ...o, cuts: [...(o.cuts || []), ...edit.map((c) => [...c])] })
+  }
+  return { items: changed ? result : items, changed, skipped }
 }
