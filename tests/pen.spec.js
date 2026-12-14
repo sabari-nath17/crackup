@@ -38,7 +38,7 @@ async function send(page, ...sequence) {
   }, sequence)
 }
 
-const layers = (page) => page.locator('.board > g > g[data-id]:not([cursor])')
+const layers = (page) => page.locator('.board > g > g[data-id]:not([cursor]), .board > g > g[data-ink-run] > g[data-id]:not([cursor])')
 const preview = (page, x, y) =>
   page.locator('canvas.live').evaluate(
     (canvas, [x, y]) => {
