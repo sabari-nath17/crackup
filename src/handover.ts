@@ -77,6 +77,8 @@ function frameOf(project: ProjectLike, code: string): Item | null {
 }
 
 /** What the package will hold. Pure. */
+const componentSpec = /^components\/CMP-\d{3,6}\.spec\.json$/
+
 export function planPackage(project: ProjectLike, result: CompileResult, options: PackageOptions = {}): PackagePlan {
   const o = withDefaults(options)
   const intent = canonicalIntent(project)
@@ -101,7 +103,11 @@ export function planPackage(project: ProjectLike, result: CompileResult, options
     const code = safeCode(r.code, 'REF')
     if (code) add(`references/${code}.png`, 'reference', o.includeReferences, code)
   }
-  add('components/', 'folder', o.includeComponents)
+  // M9: the compiler's component specifications, exactly as compiled. Paths come
+  // from codes only; anything else the compiler might name is never packaged.
+  const specs = Object.keys(result.files || {}).filter((k) => componentSpec.test(k)).sort()
+  if (specs.length) for (const path of specs) add(path, 'data', o.includeComponents, path.slice(11, -10))
+  else add('components/', 'folder', o.includeComponents)
   return { files, screens, redacted: screens.filter((s) => s.masks > 0), unredacted: o.unredacted }
 }
 
@@ -167,7 +173,8 @@ export async function buildPackage(
       if (png) put(f.path, png)
     }
   }
-  // An empty folder, ready for the component library (Milestone 9).
+  for (const f of plan.files) if (f.kind === 'data' && componentSpec.test(f.path)) put(f.path, strToU8(result.files[f.path]))
+  // An empty folder when the sketch has no components.
   if (on.has('components/')) files['components/'] = [new Uint8Array(0), { mtime }]
   return zipSync(files)
 }

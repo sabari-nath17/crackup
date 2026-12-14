@@ -491,3 +491,29 @@ describe('Stale redactions', () => {
     assert.equal(compile(confirmed, { mode: 'project' }).errors.some((x) => x.code === 'E-REDACTION-REVIEW'), false)
   })
 })
+
+// Integrator (M6 × M9): the package carries the compiler's component
+// specifications exactly as compiled, under their codes.
+describe('Component specifications in the package', () => {
+  test('each CMP spec file is planned and zipped byte for byte; without components the folder stays', async () => {
+    const { addComponent } = await import('../src/intent.ts')
+    const { registry } = await import('../src/components/registry.ts')
+    const tabs = registry.find((r) => r.id === 'nav-tabs-01')
+    const p = project()
+    const [cmp, intent] = addComponent(canonicalIntent(p), { source: tabs.id, category: 'navigation', name: 'Tabs', props: tabs.defaultProps }, 1)
+    const q = { ...p, intent }
+    const r = ready(q)
+    const path = 'components/' + cmp.code + '.spec.json'
+    assert.ok(r.files[path], 'the compiler wrote the spec')
+    const plan = planPackage(q, r)
+    assert.deepEqual(plan.files.filter((f) => f.path.startsWith('components/')).map((f) => [f.path, f.kind, f.included]), [[path, 'data', true]])
+    const raster = { screen: async () => null, layer: async () => null }
+    const files = unzipSync(await buildPackage(q, r, {}, raster))
+    assert.equal(strFromU8(files[path]), r.files[path])
+    assert.equal('components/' in files, false)
+    // Excluded on request.
+    assert.equal(path in unzipSync(await buildPackage(q, r, { exclude: [path] }, raster)), false)
+    // A sketch without components keeps the empty folder.
+    assert.ok('components/' in unzipSync(await buildPackage(p, ready(p), {}, raster)))
+  })
+})
