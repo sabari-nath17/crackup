@@ -101,6 +101,20 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
 
 The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
 
+## Review implementation (preview)
+
+Check what an agent built against what you drew.
+
+1. Open **Sketch menu → Implementation Review** and pick a screen.
+2. **Add revision** (or drop a screenshot on the panel) to attach a screenshot of the built screen. Each one gets a code like `REV-001` and joins that screen's timeline. PNG, JPEG, WebP, GIF, BMP and AVIF up to about 9 MB are accepted. Anything else, including an SVG renamed to `.png`, is refused. Your annotations stay where you drew them.
+3. Compare the design and the revision **side by side**, with a **split** slider or as an **overlay**, and scrub the timeline between revisions. Annotations and protected regions are drawn on the revision. Select one to zoom into its region.
+4. Mark each annotation **Approve**, **Needs adjustment** or **Reopen**, with an optional note. The panel shows partial approval, such as "1 of 2 approved". Each result is saved as a review record that names the revision, and sets the annotation's status.
+5. Tick the **Protected regions** list (one item per Preserve annotation, with a highlight on the revision) and the **Acceptance checklist** (the compiler's acceptance criteria, each marked with its code). Ticks save with the revision.
+6. **Export unresolved only** compiles a revision request for open, reopened and needs-adjustment annotations, so only work that is still open goes back to the agent. Preserve regions travel with it.
+7. On an approved annotation, **Promote to design memory** creates an approved rule.
+
+Revisions and results save with the sketch and travel in `.crackup` files. Every step is one undo step. Revision screenshots are stored in the sketch file, so a file with many large revisions grows accordingly.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.

@@ -172,12 +172,13 @@ test('every mode scopes as the spec says', () => {
   // Project: every screen, and the orphan.
   assert.deepEqual(scope(compile(p, { mode: 'project' })).screens, ['SCR-001', 'SCR-002', 'SCR-003', 'SCR-004'])
   assert.ok(scope(compile(p, { mode: 'project' })).changes.includes('ANN-005'))
-  // Revision: open and reopened only, from status; protections still travel.
+  // Revision: open, reopened and needs-adjustment only, from status; protections still travel.
   const rev = compile(p, { mode: 'revision' })
   assert.ok(!scope(rev).changes.includes('ANN-009'))
   assert.ok(scope(rev).changes.includes('ANN-008'))
   assert.deepEqual(scope(rev).preserve, ['ANN-002'])
-  assert.ok(codes(rev.warnings).includes('W-REVISION-PREVIEW'))
+  // M7 supplies revisions, so the preview notice is gone.
+  assert.ok(!codes(rev.warnings).includes('W-REVISION-PREVIEW'))
   // Rules: design memory only.
   const rules = compile(p, { mode: 'rules' })
   assert.deepEqual(scope(rules), { screens: [], changes: [], preserve: [] })

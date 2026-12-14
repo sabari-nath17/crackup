@@ -6,7 +6,7 @@
 // validIntent and canonicalProject. After that, in-memory intent is canonical,
 // so ensureScreens can take a cheap fast path on every commit.
 import { uid, clamp, inFrame } from './model.js'
-import { checkIntentData } from './safeData.js'
+import { checkIntentData, isRaster } from './safeData.js'
 
 export const schemaVersion = 4
 export const kinds = ['SCR', 'ANN', 'REF', 'RUL', 'REV', 'CMP'] as const
@@ -43,8 +43,10 @@ export const actions = [
   'Question',
 ] as const
 export const priorities = ['low', 'normal', 'high'] as const
-export const statuses = ['open', 'in_review', 'approved', 'reopened'] as const
+export const statuses = ['open', 'in_review', 'approved', 'reopened', 'needs_adjustment'] as const
 export const scopes = ['visual', 'layout', 'logic', 'accessibility'] as const
+// M7: Verification results for implementation review.
+export const verificationResults = ['approved', 'needs_adjustment', 'reopened'] as const
 // Suggested property chips. Custom properties match propertyPattern.
 export const properties = [
   'layout',
@@ -148,6 +150,7 @@ export type LinkScope = (typeof linkScopes)[number]
 export type RuleLevel = (typeof ruleLevels)[number]
 export type RuleCategory = (typeof ruleCategories)[number]
 export type RuleStatus = (typeof ruleStatuses)[number]
+export type VerificationResult = (typeof verificationResults)[number]
 /** A design decision. `scope.target` is '' at project level, a group ID, a
  * frame ID (screen), an annotation ID (region) or a reserved component,
  * instance or state ID. Negative rules (category `negative`) carry free text in
@@ -256,6 +259,29 @@ export interface Annotation {
   created: number
   updated: number
 }
+/** M7: A screen revision for implementation review. The image is a data URL
+ * validated as a raster format. Revisions are stored in intent.revisions and
+ * create `supersedes` edges to their screen. */
+export interface Revision {
+  id: string
+  code: string
+  screen: string
+  image: string
+  created: number
+  note?: string
+  /** Checklist items ticked on this revision, by key (protect:ANN-001, accept:...). */
+  checked?: string[]
+}
+/** M7: A verification record for an annotation's implementation status. Stored
+ * in intent.verifications and creates `verifies` edges from verification to annotation. */
+export interface Verification {
+  id: string
+  annotation: string
+  revision: string
+  result: VerificationResult
+  note?: string
+  created: number
+}
 export interface Entity {
   id?: string
   code?: string
@@ -269,10 +295,11 @@ export interface Intent {
   references: Reference[]
   links: Link[]
   rules: Record<string, Rule>
-  revisions: Entity[]
+  revisions: Revision[]
   components: Entity[]
   groups: Group[]
   redactions: Entity[]
+  verifications: Verification[]
   // v1 extension fields are kept within limits.extra.
   [extension: string]: unknown
 }
@@ -342,7 +369,7 @@ export type NPoint = [number, number]
 
 type Raw = Record<string, unknown>
 type End = { kind: EndpointKind; id: string; code?: string }
-const entityLists = { revisions: 'REV', components: 'CMP' } as const
+const entityLists = { revisions: 'REV', components: 'CMP' } as const // revisions: see cleanRevision (M7)
 const plainLists = ['redactions'] as const
 const known = new Set([
   'schemaVersion',
@@ -353,6 +380,7 @@ const known = new Set([
   'annotations',
   'references',
   'links',
+  'verifications',
   'acks',
   ...Object.keys(entityLists),
   ...plainLists,
@@ -384,6 +412,7 @@ export const emptyIntent = (): Intent => ({
   components: [],
   groups: [],
   redactions: [],
+  verifications: [],
 })
 
 const plain = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -521,6 +550,21 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
     }
   for (const [k, sc] of Object.entries(screens))
     if (plain(sc) && validKey(k) && isScreen(sc.variantOf) && n.screens[k]?.variantOf !== sc.variantOf) return 'lossy'
+  // M7: revisions and verifications keep their records, IDs and relationships.
+  const V = list(m.revisions),
+    W = list(m.verifications)
+  if (n.revisions.length !== V.length) return lost('REV')
+  if (n.verifications.length !== W.length) return 'lossy'
+  const vIds = counts(V.map((o) => o.id)),
+    wIds = counts(W.map((o) => o.id))
+  if (!kept(V, n.revisions, vIds) || !kept(W, n.verifications, wIds)) return 'lossy'
+  for (const [i, r] of V.entries()) if (validKey(r.screen) && n.revisions[i].screen !== r.screen) return 'lossy'
+  for (const [i, w] of W.entries())
+    if (
+      (validKey(w.annotation) && n.verifications[i].annotation !== w.annotation) ||
+      (validKey(w.revision) && n.verifications[i].revision !== w.revision)
+    )
+      return 'lossy'
   // Links are records too: each one is kept, under its ID, with the same reference and target.
   if (n.links.length !== L.length) return 'lossy'
   const lIds = counts(L.map((o) => o.id))
@@ -982,6 +1026,60 @@ export function cleanRule(o: Raw, key?: string): Rule {
   if (unsafeValue(raw) || o.valueRemoved === true) out.valueRemoved = true
   return out
 }
+export const checkKey = /^[\w.:|-]{1,160}$/
+/** M7: Largest revision image, as a data URL (characters). */
+export const revisionImageLimit = 12_000_000
+/** M7: Canonical revision fields. The image is checked by validIntent, so only
+ * a raster data URL ever reaches a cleaner. */
+export function cleanRevision(o: Raw): Revision {
+  const out: Revision = {
+    id: validKey(o.id) ? o.id : uid(),
+    code: typeof o.code === 'string' ? o.code : '',
+    screen: validKey(o.screen) ? o.screen : '',
+    image: typeof o.image === 'string' ? o.image : '',
+    created: finiteTime(o.created),
+  }
+  const note = text(o.note, limits.notes)
+  if (note) out.note = note
+  if (Array.isArray(o.checked)) {
+    const keys = uniq(o.checked.filter((k): k is string => typeof k === 'string' && checkKey.test(k))).slice(0, 500)
+    if (keys.length) out.checked = keys
+  }
+  return out
+}
+/** M7: Canonical verification fields. */
+export function cleanVerification(o: Raw): Verification {
+  const out: Verification = {
+    id: validKey(o.id) ? o.id : uid(),
+    annotation: validKey(o.annotation) ? o.annotation : '',
+    revision: validKey(o.revision) ? o.revision : '',
+    result: has(verificationResults, o.result) ? o.result : 'reopened',
+    created: finiteTime(o.created),
+  }
+  const note = text(o.note, limits.notes)
+  if (note) out.note = note
+  return out
+}
+function revisionOk(o: Raw) {
+  return (
+    isRaster(o.image) &&
+    (o.image as string).length <= revisionImageLimit &&
+    validKey(o.screen) &&
+    (o.note == null || (typeof o.note === 'string' && o.note.length <= limits.notes)) &&
+    (o.checked == null || (Array.isArray(o.checked) && o.checked.length <= 500 && o.checked.every((k) => typeof k === 'string' && checkKey.test(k)))) &&
+    (o.created == null || (typeof o.created === 'number' && o.created >= 0))
+  )
+}
+function verificationOk(o: Raw) {
+  return (
+    validKey(o.annotation) &&
+    validKey(o.revision) &&
+    has(verificationResults, o.result) &&
+    (o.note == null || (typeof o.note === 'string' && o.note.length <= limits.notes)) &&
+    (o.created == null || (typeof o.created === 'number' && o.created >= 0))
+  )
+}
+
 /** Canonical group fields. Screen IDs are unique and valid. */
 export function cleanGroup(o: Raw): Group {
   return {
@@ -1221,7 +1319,35 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     }
     out.links = [...pairs.values()].sort(byLink)
   }
+  // M7: revisions and verifications are cleaned records, keyed by ID and code.
+  if (Array.isArray(src.revisions)) {
+    const raw = src.revisions.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'revision',
+    )
+    const list = raw.map((o, n) => {
+      const r = cleanRevision({ ...o, id: ids[n] })
+      r.code = keep(r.code, 'REV')
+      return r
+    })
+    out.revisions = list.filter((r) => {
+      if (r.code) return true
+      if (out.seq.REV >= limits.seq) return false
+      r.code = pad('REV', ++out.seq.REV)
+      return true
+    })
+  }
+  if (Array.isArray(src.verifications)) {
+    const raw = src.verifications.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'verification',
+    )
+    out.verifications = raw.map((o, n) => cleanVerification({ ...o, id: ids[n] }))
+  }
   for (const [k, kind] of Object.entries(entityLists) as [keyof typeof entityLists, Kind][]) {
+    if (k === 'revisions') continue
     const list = src[k]
     if (Array.isArray(list))
       out[k] = list
@@ -1368,6 +1494,12 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     for (const o of list)
       if (!plain(o) || (kind && !code(o.code, kind)) || !str(o.id, limits.id)) return false
   }
+  // M7: a revision holds a raster image and a screen; a verification names an annotation, a revision and a result.
+  if (raw.revisions != null) for (const o of raw.revisions as Raw[]) if (!revisionOk(o)) return false
+  if (raw.verifications != null) {
+    if (!Array.isArray(raw.verifications) || raw.verifications.length > limits.list) return false
+    for (const o of raw.verifications) if (!plain(o) || !str(o.id, limits.id) || !verificationOk(o)) return false
+  }
   if (raw.rules != null) {
     if (!plain(raw.rules)) return false
     const rules = Object.entries(raw.rules)
@@ -1440,7 +1572,7 @@ export const isCanonical = (i: unknown): i is Intent =>
   kinds.every((k) => Number.isSafeInteger((i.seq as Raw)[k])) &&
   plain(i.screens) &&
   plain(i.rules) &&
-  ['annotations', 'references', 'links', 'groups', ...Object.keys(entityLists), ...plainLists].every((k) =>
+  ['annotations', 'references', 'links', 'groups', 'verifications', ...Object.keys(entityLists), ...plainLists].every((k) =>
     Array.isArray(i[k]),
   )
 
@@ -1922,6 +2054,32 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
       if (e.via) data.via = e.via
       if (r.crop) data.crop = [...r.crop]
       push('references', from, to, data)
+    }
+  }
+  // M7: supersedes edges from revisions to screens
+  if (want('supersedes')) {
+    for (const r of intent.revisions) {
+      if (!r || !r.id || !r.code) continue
+      const rev = r as Revision
+      if (!rev.screen || !live.has(rev.screen)) continue
+      const from: End = { kind: 'revision', id: rev.id, code: rev.code }
+      push('supersedes', from, screen(rev.screen), { note: rev.note, created: rev.created })
+    }
+  }
+  // M7: verifies edges from verifications to annotations
+  if (want('verifies')) {
+    const annots = new Map(intent.annotations.map((a) => [a.id, a]))
+    const revs = new Map(intent.revisions.map((r) => [r.id, r]))
+    for (const v of intent.verifications) {
+      if (!v || !v.id || !v.annotation) continue
+      const a = annots.get(v.annotation)
+      const r = revs.get(v.revision)
+      if (!a || a.orphaned || !r) continue
+      const from: End = { kind: 'revision', id: r.id, code: r.code }
+      const to: End = a.code
+        ? { kind: 'annotation', id: a.id, code: a.code }
+        : { kind: 'annotation', id: a.id }
+      push('verifies', from, to, { result: v.result, note: v.note, created: v.created })
     }
   }
   const match = (v: string, kind: EndpointKind, id?: Id, k?: EndpointKind) =>

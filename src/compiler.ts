@@ -322,16 +322,10 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
     if (mode !== 'quick' && mode !== 'rules')
       for (const a of intent.annotations)
         if (scopeScreens.has(a.screen) || ((mode === 'project' || mode === 'revision') && !options.screens?.length && !isScreen(a.screen)))
-          if (mode !== 'revision' || a.action === 'Preserve' || a.status === 'open' || a.status === 'reopened')
+          // M7: revision mode filters open, reopened, and needs_adjustment annotations, plus Preserve regions
+          if (mode !== 'revision' || a.action === 'Preserve' || a.status === 'open' || a.status === 'reopened' || a.status === 'needs_adjustment')
             scopeNotes.add(a.id)
   }
-  if (mode === 'revision')
-    issue(
-      'W-REVISION-PREVIEW',
-      'warning',
-      [],
-      'Revision requests come from Implementation Review, which arrives in Milestone 7. Until then this lists open and reopened annotations.',
-    )
 
   // Stage 2: resolve targets, actions and protections.
   const inScope = [...scopeNotes].map((id) => notes.get(id)!).sort(byCode)
