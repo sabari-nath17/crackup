@@ -201,14 +201,14 @@ test('references and links have a canonical, validated shape', () => {
 })
 
 test('schema 3 migrates loose v2 references into references and links', () => {
-  assert.equal(schemaVersion, 4)
+  assert.equal(schemaVersion, 5)
   const v2 = {
     schemaVersion: 2,
     screens: { s1: { code: 'SCR-001' } },
     references: [{ code: 'REF-004', targets: ['s1'], id: 'old' }],
   }
   const m = migrateIntent(v2)
-  assert.equal(m.schemaVersion, 4)
+  assert.equal(m.schemaVersion, 5)
   assert.deepEqual(m.links, [{ id: 'link-1', ref: 'old', target: { kind: 'screen', id: 's1' } }])
   const list = items()
   assert.ok(validIntent(v2, list))
@@ -305,8 +305,8 @@ test('hostile and malformed references and links are refused or repaired', async
   assert.equal(repaired.links.length, 1)
   assert.deepEqual(repaired.links[0].adopt, ['layout', 'motion'])
   // Newer schemas stay opaque, legacy loose records get generic checks.
-  assert.ok(validateProject(base(list, { schemaVersion: 5, links: [{ any: { shape: 1 } }] })))
-  assert.throws(() => validateProject(base(list, { schemaVersion: 5, links: [{ n: Infinity }] })), /Invalid/)
+  assert.ok(validateProject(base(list, { schemaVersion: 6, links: [{ any: { shape: 1 } }] })))
+  assert.throws(() => validateProject(base(list, { schemaVersion: 6, links: [{ n: Infinity }] })), /Invalid/)
   assert.throws(
     () =>
       validateProject(base(list, { schemaVersion: 2, references: [{ code: 'REF-001', title: 'url(x)' }] })),
@@ -574,7 +574,7 @@ test('1: what the guard accepts survives export, import and cloud, for every tar
   // The generic data rule is the import rule: a reserved key is refused here too.
   assert.equal(applyIntent(p, { ...intent, widget: { href: 'https://example.test' } }).ok, false)
   // Opaque newer intent is never mutated.
-  const future = base(list, { schemaVersion: 5, references: [{ id: 'f', title: { plain: 'kept' } }] })
+  const future = base(list, { schemaVersion: 6, references: [{ id: 'f', title: { plain: 'kept' } }] })
   assert.equal(applyIntent(future, (x) => x).ok, false)
 })
 
@@ -895,7 +895,7 @@ test('1 (round 2): v2 links to annotations survive migration with their kind and
     ],
   }
   const p = await readProject(new Blob([JSON.stringify(base(layer, v2))]))
-  assert.equal(p.intent.schemaVersion, 4)
+  assert.equal(p.intent.schemaVersion, 5)
   const own = (l) => p.intent.references.find((r) => r.id === l.ref).code
   assert.deepEqual(p.intent.links.map((l) => [own(l), l.target.kind, l.target.id]).sort(), [
     ['REF-001', 'annotation', 'm2-note'],

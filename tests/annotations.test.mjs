@@ -234,7 +234,7 @@ test('M1 data migrates: v1 annotations keep their code and gain a screen and def
   assert.equal(migrateIntent(m1).annotations[0].screen, 'b')
   const p = canonicalProject(base(items, m1))
   const [first, second, dup, bare] = p.intent.annotations
-  assert.equal(p.intent.schemaVersion, 4)
+  assert.equal(p.intent.schemaVersion, 5)
   assert.deepEqual(
     [first.code, first.screen, first.action, first.note],
     ['ANN-003', 'b', 'Preserve', undefined],
@@ -589,7 +589,7 @@ test('legacy and newer annotation payloads get the generic data checks', async (
     annotations: [{ id: 'old', code: 'ANN-019', target: 'f', text: { value: 'old' } }],
   }
   const future = {
-    schemaVersion: 5,
+    schemaVersion: 6,
     annotations: [{ id: 'x', code: 'ANN-022', screen: 'f', text: { plain: 'Rich' } }],
   }
   assert.ok(validateProject(base(items, legacy)))
@@ -597,9 +597,9 @@ test('legacy and newer annotation payloads get the generic data checks', async (
   assert.equal(canonicalProject(base(items, legacy)).intent.annotations[0].code, 'ANN-019')
   assert.equal(canonicalProject(base(items, future)).intent, future)
   for (const bad of [
-    { schemaVersion: 5, annotations: [{ id: 'x', text: Infinity }] },
+    { schemaVersion: 6, annotations: [{ id: 'x', text: Infinity }] },
     { schemaVersion: 1, annotations: [{ code: 'ANN-001', text: NaN }] },
-    { schemaVersion: 5, annotations: [{ id: 'x', text: { css: 'url(evil)' } }] },
+    { schemaVersion: 6, annotations: [{ id: 'x', text: { css: 'url(evil)' } }] },
     { schemaVersion: 1, annotations: [{ code: 'ANN-001', style: 'url(evil)' }] },
   ])
     assert.throws(() => validateProject(base(items, bad)), /Invalid/, JSON.stringify(bad))
@@ -624,7 +624,7 @@ test('legacy and newer annotation payloads get the generic data checks', async (
     { ...base(items, future), id: 'n' },
   ])
   const [l, n] = (await exchange({ code }, 'GET')).projects
-  assert.equal(l.intent.schemaVersion, 4)
+  assert.equal(l.intent.schemaVersion, 5)
   assert.deepEqual(n.intent, future)
 })
 

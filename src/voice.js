@@ -1,4 +1,7 @@
 // M11: Voice notes with Web Speech API and audio recording
+import { voiceLimits, validVoice, dataUrlSize } from './intent.ts'
+export { voiceLimits, validVoice, dataUrlSize }
+
 
 /**
  * Check if Web Speech API is available
@@ -207,26 +210,6 @@ export async function createAudioRecorder(options = {}) {
 }
 
 /**
- * Estimate the size of a data URL
- * @param {string} dataUrl
- * @returns {number} Size in bytes
- */
-export function dataUrlSize(dataUrl) {
-  if (!dataUrl || typeof dataUrl !== 'string') return 0
-
-  // Data URL format: data:[<mime>][;base64],<data>
-  const idx = dataUrl.indexOf(',')
-  if (idx === -1) return 0
-
-  const data = dataUrl.slice(idx + 1)
-
-  // Base64 encoding: 4 characters per 3 bytes
-  // But we need to account for padding
-  const padding = (data.match(/=/g) || []).length
-  return Math.floor((data.length * 3) / 4) - padding
-}
-
-/**
  * Validate that a data URL is within size limits and is audio
  * @param {string} dataUrl
  * @param {number} maxSizeBytes
@@ -296,23 +279,7 @@ export function useSpeechRecognition() {
 // A voice note is kept in the one M11 intent field, `voice`, keyed by annotation
 // id: { mime, data, ms }. It is bounded per note and per sketch, and `data` must
 // be a base64 audio data URL, so it is safe to hand to an <audio> element.
-export const voiceLimits = { bytes: 500 * 1024, ms: 60000, count: 20, total: 4 * 1024 * 1024 }
-const audioUrl = /^data:audio\/(?:webm|ogg|mp4|mpeg|wav|x-m4a)(?:;codecs=[a-z0-9.]+)?;base64,[A-Za-z0-9+/]+={0,2}$/i
-
-/** True when `v` is a well-formed, bounded voice note. */
-export function validVoice(v) {
-  return (
-    !!v &&
-    typeof v === 'object' &&
-    typeof v.data === 'string' &&
-    v.data.length <= voiceLimits.bytes * 1.4 &&
-    audioUrl.test(v.data) &&
-    dataUrlSize(v.data) <= voiceLimits.bytes &&
-    Number.isFinite(v.ms) &&
-    v.ms >= 0 &&
-    v.ms <= voiceLimits.ms + 500
-  )
-}
+// The limits and the validator live in intent.ts, which types the field from v5.
 /** The audio source of a stored note, or '' when it is not safe to play. */
 export const voiceSrc = (v) => (validVoice(v) ? v.data : '')
 const used = (intent) => Object.values(intent.voice || {}).reduce((n, v) => n + dataUrlSize(v?.data), 0)

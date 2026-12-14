@@ -8,7 +8,7 @@
 import { uid, clamp, inFrame } from './model.js'
 import { checkIntentData, isRaster } from './safeData.js'
 
-export const schemaVersion = 4
+export const schemaVersion = 5
 export const kinds = ['SCR', 'ANN', 'REF', 'RUL', 'REV', 'CMP'] as const
 export const platforms = ['web', 'ios', 'android', 'desktop', 'other'] as const
 export const themes = ['light', 'dark'] as const
@@ -431,6 +431,125 @@ export interface Component {
   updated: number
 }
 
+/** M10: DOM context of one element on a captured page (see `src/bridge.js`). */
+export interface CaptureElement {
+  sel: string
+  tag: string
+  role: string
+  box: NRect
+  px?: [number, number, number, number]
+  styles?: Record<string, string>
+  parent?: { tag: string; display: string; direction: string; columns: string }
+  sensitive?: true
+  text?: string
+  label?: string
+  testid?: string
+  type?: string
+  attrs?: [string, string][]
+}
+/** M10: what the browser extension recorded about a captured screen. */
+export interface CaptureRecord {
+  source: 'extension'
+  mode: (typeof captureModes)[number]
+  captured: number
+  step?: number
+  label?: string
+  url?: string
+  route?: string
+  title?: string
+  viewport?: { width: number; height: number } | null
+  dpr?: number
+  theme?: 'light' | 'dark'
+  elements?: CaptureElement[]
+  image?: { w: number; h: number }
+}
+export const captureModes = ['viewport', 'fullpage', 'element', 'region', 'delayed', 'responsive', 'sequential'] as const
+const captureStyleKeys = ['color', 'background', 'font', 'size', 'weight', 'line', 'padding', 'margin', 'radius', 'display', 'position']
+const optStr = (v: unknown, max: number) => v === undefined || (typeof v === 'string' && v.length <= max)
+const finite = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max
+const only = (o: Raw, keys: string[]) => Object.keys(o).every((k) => keys.includes(k))
+const nums = (v: unknown, min: number, max: number) => Array.isArray(v) && v.length === 4 && v.every((n) => finite(n, min, max))
+function captureElementOk(e: unknown) {
+  if (!plain(e) || !only(e, ['sel', 'tag', 'role', 'box', 'px', 'styles', 'parent', 'sensitive', 'text', 'label', 'testid', 'type', 'attrs'])) return false
+  if (typeof e.sel !== 'string' || !e.sel || e.sel.length > 240) return false
+  if (typeof e.tag !== 'string' || !/^[a-z][a-z0-9-]{0,29}$/.test(e.tag) || !optStr(e.role, 30) || !nums(e.box, 0, 1)) return false
+  if (e.px !== undefined && !nums(e.px, -1e6, 1e6)) return false
+  if (e.styles !== undefined && (!plain(e.styles) || !Object.entries(e.styles).every(([k, v]) => captureStyleKeys.includes(k) && optStr(v, 60))))
+    return false
+  if (e.parent !== undefined && (!plain(e.parent) || !only(e.parent, ['tag', 'display', 'direction', 'columns']) || !Object.values(e.parent).every((v) => optStr(v, 60))))
+    return false
+  if (e.sensitive !== undefined && e.sensitive !== true) return false
+  if (![optStr(e.text, 80), optStr(e.label, 80), optStr(e.testid, 80), optStr(e.type, 20)].every(Boolean)) return false
+  if (e.attrs !== undefined && (!Array.isArray(e.attrs) || e.attrs.length > 12 || !e.attrs.every((a) => Array.isArray(a) && a.length === 2 && optStr(a[0], 40) && typeof a[0] === 'string' && optStr(a[1], 80) && typeof a[1] === 'string')))
+    return false
+  return true
+}
+/** M10: the shape the bridge writes for one captured screen. Anything else is malformed. */
+export function captureOk(o: unknown) {
+  if (!plain(o) || !only(o, ['source', 'mode', 'captured', 'step', 'label', 'url', 'route', 'title', 'viewport', 'dpr', 'theme', 'elements', 'image'])) return false
+  if (o.source !== 'extension' || !has(captureModes, o.mode) || !finite(o.captured, 0, Number.MAX_SAFE_INTEGER)) return false
+  if (o.step !== undefined && !(Number.isInteger(o.step) && finite(o.step, 1, 100))) return false
+  if (![optStr(o.label, 80), optStr(o.url, 300), optStr(o.route, 200), optStr(o.title, 120)].every(Boolean)) return false
+  if (o.viewport !== undefined && o.viewport !== null) {
+    const vp = o.viewport
+    if (!plain(vp) || !only(vp, ['width', 'height']) || !Number.isInteger(vp.width) || !Number.isInteger(vp.height) || !finite(vp.width, 1, 20000) || !finite(vp.height, 1, 20000))
+      return false
+  }
+  if (o.dpr !== undefined && !finite(o.dpr, 0.5, 8)) return false
+  if (o.theme !== undefined && o.theme !== 'light' && o.theme !== 'dark') return false
+  if (o.elements !== undefined && (!Array.isArray(o.elements) || o.elements.length > 40 || !o.elements.every(captureElementOk))) return false
+  if (o.image !== undefined && (!plain(o.image) || !only(o.image, ['w', 'h']) || !finite(o.image.w, 0, 30000) || !finite(o.image.h, 0, 30000))) return false
+  return true
+}
+/** M10: every frame-keyed capture record is well formed, within the old extra-field budget. */
+export function capturesOk(v: unknown) {
+  return plain(v) && entries(v, limits.extra) <= limits.extra && Object.entries(v).every(([k, r]) => validKey(k) && captureOk(r))
+}
+/** M11: a bounded audio note attached to an annotation (see `src/voice.js`). */
+export interface VoiceNote {
+  mime: string
+  data: string
+  ms: number
+}
+export const voiceLimits = { bytes: 500 * 1024, ms: 60000, count: 20, total: 4 * 1024 * 1024 }
+const audioUrl = /^data:audio\/(?:webm|ogg|mp4|mpeg|wav|x-m4a)(?:;codecs=[a-z0-9.]+)?;base64,[A-Za-z0-9+/]+={0,2}$/i
+/** Decoded size in bytes of a base64 data URL. */
+export function dataUrlSize(dataUrl: unknown) {
+  if (!dataUrl || typeof dataUrl !== 'string') return 0
+  const idx = dataUrl.indexOf(',')
+  if (idx === -1) return 0
+  const data = dataUrl.slice(idx + 1)
+  const padding = (data.match(/=/g) || []).length
+  return Math.floor((data.length * 3) / 4) - padding
+}
+/** True when `v` is a well-formed, bounded voice note: a base64 audio data URL only. */
+export function validVoice(v: unknown): v is VoiceNote {
+  return (
+    plain(v) &&
+    (v.mime === undefined || (typeof v.mime === 'string' && /^audio\/[a-z0-9.+-]{1,40}$/i.test(v.mime))) &&
+    typeof v.data === 'string' &&
+    v.data.length <= voiceLimits.bytes * 1.4 &&
+    audioUrl.test(v.data) &&
+    dataUrlSize(v.data) <= voiceLimits.bytes &&
+    typeof v.ms === 'number' &&
+    Number.isFinite(v.ms) &&
+    v.ms >= 0 &&
+    v.ms <= voiceLimits.ms + 500
+  )
+}
+/** M11: every note is valid and the sketch stays within the count and total size. */
+export function voiceOk(v: unknown) {
+  if (!plain(v)) return false
+  const notes = Object.entries(v)
+  if (notes.length > voiceLimits.count) return false
+  let total = 0
+  for (const [k, n] of notes) {
+    if (!validKey(k) || !validVoice(n) || !only(n as unknown as Raw, ['mime', 'data', 'ms'])) return false
+    total += dataUrlSize(n.data)
+  }
+  return total <= voiceLimits.total
+}
+const sortedRecord = <T>(v: Record<string, T>) => Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
 export interface Entity {
   id?: string
   code?: string
@@ -452,6 +571,10 @@ export interface Intent {
   /** M8: the latest agent report per annotation code. Optional, absent when empty. */
   agentReports?: Record<string, AgentReport>
   reviews: Review[] // M12: guest review comments and approvals
+  /** M10: page context of captured screens, keyed by frame ID. Optional, typed from v5. */
+  extensionCaptures?: Record<string, CaptureRecord>
+  /** M11: one voice note per annotation, keyed by annotation ID. Optional, typed from v5. */
+  voice?: Record<string, VoiceNote>
   // v1 extension fields are kept within limits.extra.
   [extension: string]: unknown
 }
@@ -534,6 +657,8 @@ const known = new Set([
   'links',
   'verifications',
   'agentReports',
+  'extensionCaptures',
+  'voice',
   'acks',
   'redactions', // M6
   'reviews', // M12
@@ -758,6 +883,9 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   // M8: every agent report keeps its annotation code.
   if (plain(m.agentReports))
     for (const [k, o] of Object.entries(m.agentReports)) if (agentReportKey.test(k) && plain(o) && !n.agentReports?.[k]) return 'lossy'
+  // M10 and M11: every capture record and voice note keeps its key.
+  for (const k of ['extensionCaptures', 'voice'] as const)
+    if (plain(m[k])) for (const key of Object.keys(m[k] as Raw)) if (!(n[k] as Raw | undefined)?.[key]) return 'lossy'
   // Links are records too: each one is kept, under its ID, with the same reference and target.
   if (n.links.length !== L.length) return 'lossy'
   const lIds = counts(L.map((o) => o.id))
@@ -821,6 +949,10 @@ export function opaqueReason(raw: unknown, items?: Item[]): OpaqueReason {
     }
     // Reserved rule and group fields from before v4 must come through cleaning as they were.
     if (!reason && v < 4 && !reservedUpgrade(m)) reason = 'older'
+    // Before v5 the capture and voice fields were extension data: they upgrade
+    // only when they already have the typed shape.
+    if (!reason && v < 5 && ((m.extensionCaptures != null && !capturesOk(m.extensionCaptures)) || (m.voice != null && !voiceOk(m.voice))))
+      reason = 'older'
     if (!reason) {
       const n = normalizeIntent(raw, items)
       reason = preserves(m, n, items)
@@ -855,6 +987,14 @@ export const isFutureIntent = (raw: unknown) =>
 
 // Each step upgrades one schema version. Add the next step, never edit old ones.
 const migrations: Record<number, (raw: Raw) => Raw> = {
+  // v5 (integrator, after M6 to M12) types every field those milestones added
+  // while v4 was current: redactions, revisions, verifications, reviews,
+  // components and agentReports, plus extensionCaptures (M10) and voice (M11),
+  // which v4 kept as extension data. The builds that wrote them used the typed
+  // shapes already, so the data moves as it is; canonicalization fills empty
+  // lists. A v4 capture or voice field that does not fit stays opaque
+  // (opaqueReason), and preserves checks every record of every field.
+  4: (raw) => ({ ...raw, schemaVersion: 5 }),
   // Pre-release drafts used `version`. A missing intent becomes an empty one.
   0: ({ version, ...rest }) => ({ ...rest, schemaVersion: 1 }),
   // v1 reserved annotations as loose records aimed by `target` or `targets`.
@@ -1726,6 +1866,11 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
   if (acks.length) (out as Intent & { acks?: string[] }).acks = acks
   const reports = cleanAgentReports(src.agentReports)
   if (reports) out.agentReports = reports
+  // M10 and M11: typed from v5. validIntent has checked them; before v5 they were
+  // extension data, and opaqueReason keeps a file whose data does not fit opaque.
+  if (capturesOk(src.extensionCaptures) && Object.keys(src.extensionCaptures as Raw).length)
+    out.extensionCaptures = sortedRecord(src.extensionCaptures as Record<string, CaptureRecord>)
+  if (voiceOk(src.voice) && Object.keys(src.voice as Raw).length) out.voice = sortedRecord(src.voice as Record<string, VoiceNote>)
   verified.add(out)
   verifiedWith.set(out, items)
   return out
@@ -1858,6 +2003,13 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     const reports = Object.entries(raw.agentReports)
     if (reports.length > agentReportLimits.entries) return false
     for (const [k, o] of reports) if (!agentReportKey.test(k) || !agentReportOk(o)) return false
+  }
+  // M10 and M11: typed from v5. Earlier they were extension data in the extra budget.
+  for (const k of ['extensionCaptures', 'voice'] as const) {
+    if (raw[k] == null) continue
+    if ((v as number) >= 5) {
+      if (!(k === 'voice' ? voiceOk(raw[k]) : capturesOk(raw[k]))) return false
+    } else if (entries(raw[k], limits.extra) + 1 > limits.extra) return false
   }
   // M6: redactions are records keyed by ID. Before v4 they were reserved loose records.
   if (raw.redactions != null) {

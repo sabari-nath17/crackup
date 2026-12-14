@@ -89,7 +89,7 @@ const freeText = {
 // Rule value, note and prior values are free text from v3, when rules were reserved.
 const ruleTextFrom = 3
 // The schema this build writes (intent.ts schemaVersion; safeData stays import-free).
-export const currentSchema = 4
+export const currentSchema = 5
 const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o)
 // In a supported schema a free-text field is a string. In a newer one only a
 // string is exempt; anything else there gets the generic checks.

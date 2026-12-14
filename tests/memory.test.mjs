@@ -327,7 +327,7 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
   )
   // A v3 file from before the bump gets the same repair rather than staying opaque.
   const v3 = await readProject(new Blob([JSON.stringify(base(list, { schemaVersion: 3, rules: { e: loose.rules.e } }))]))
-  assert.equal(v3.intent.schemaVersion, 4)
+  assert.equal(v3.intent.schemaVersion, 5)
   assert.equal(v3.intent.rules.e.code, 'RUL-001')
   // Duplicate codes are still refused, as for every other record.
   assert.equal(
@@ -365,8 +365,8 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
     /Invalid/,
   )
   // Newer schemas stay opaque.
-  assert.deepEqual(canonicalProject(base(list, { schemaVersion: 5, rules: { a: { any: 1 } } })).intent, {
-    schemaVersion: 5,
+  assert.deepEqual(canonicalProject(base(list, { schemaVersion: 6, rules: { a: { any: 1 } } })).intent, {
+    schemaVersion: 6,
     rules: { a: { any: 1 } },
   })
   assert.equal(cleanRule({ value: 'x', scope: { level: 'project', target: 'ignored' } }).scope.target, '')
@@ -498,7 +498,7 @@ test('1: typed v3 links upgrade to v4 even when a frame and an annotation share 
   }
   assert.equal(isOpaqueIntent(raw, items), false)
   const up = normalizeIntent(raw, items)
-  assert.equal(up.schemaVersion, 4)
+  assert.equal(up.schemaVersion, 5)
   assert.deepEqual(up.links.map((l) => l.target.kind).sort(), ['annotation', 'screen'])
 })
 
@@ -508,7 +508,7 @@ test('A: this build keeps free text as written, and the released build syncs its
   const { createCode, exchange } = await import('../src/cloud.js')
   const { isOpaqueIntent, schemaVersion } = await import('../src/intent.ts')
   const { currentSchema } = await import('../src/safeData.js')
-  assert.equal(schemaVersion, 4)
+  assert.equal(schemaVersion, 5)
   assert.equal(currentSchema, schemaVersion)
   const { list, intent, g } = world()
   // Free text in the listed fields is stored and read back exactly, with no encoding.
@@ -548,7 +548,7 @@ test('A: this build keeps free text as written, and the released build syncs its
   await prodCloud.exchange({ code }, 'PUT', [old])
   assert.equal((await exchange({ code }, 'GET')).projects[0].items.length, list.length)
   // Newer intent passes through verbatim, free text included.
-  const v5 = { schemaVersion: 5, rules: { n: { note: 'url(x) prose', value: { rich: true } } }, annotations: [{ text: 'url(y)' }] }
+  const v5 = { schemaVersion: 6, rules: { n: { note: 'url(x) prose', value: { rich: true } } }, annotations: [{ text: 'url(y)' }] }
   assert.deepEqual((await readProject(new Blob([JSON.stringify(base(list, v5))]))).intent, v5)
   assert.equal(isOpaqueIntent(v5, list), true)
 })
@@ -583,7 +583,7 @@ test('B: legacy reserved rules and groups upgrade, or stay opaque, deterministic
   // Lossless reserved data upgrades, with deterministic IDs on every open.
   const clean = { schemaVersion: 3, groups: [{ name: 'Checkout', screens: ['s1'] }], rules: { a: rule('a', 1) } }
   const [a, b] = [await open(clean), await open(clean)]
-  assert.equal(a.intent.schemaVersion, 4)
+  assert.equal(a.intent.schemaVersion, 5)
   assert.deepEqual(a.intent.groups, [{ id: 'group-1', name: 'Checkout', screens: ['s1'] }])
   assert.deepEqual(a.intent, b.intent)
   // In this build's own files a repeated ID is repaired, the same way on every read.
