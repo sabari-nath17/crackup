@@ -12,6 +12,7 @@ import {
   pickFrame,
   setField,
 } from './annotate.helpers.js'
+import { filler } from './filler.helpers.mjs'
 
 test.beforeEach(async ({ page: p }) => {
   p.on('pageerror', (err) => {
@@ -395,13 +396,12 @@ test('A: a thin raster and a replacement past capacity are refused, and accepted
   expect((await download(p)).intent.screens.a.alignment.next).toBe(1 / 999)
 
   // At capacity: the replacement would not re-import, so nothing changes.
-  const filler = (n) => [{ fill: new Array(n).fill(0) }]
   const base = { ...sketch([frame('a', 0), { ...shot, src }], [ann(1)]), id: 'full', name: 'Full' }
   await upload(p, base)
   data = await download(p)
   const { intentCost, limits, ensureScreens } = await import('../src/intent.ts')
   // Opening never writes, so count the screen record the first edit adds.
-  const room = limits.total - intentCost(ensureScreens(data)) - 2
+  const room = limits.total - intentCost(ensureScreens(data))
   await upload(p, { ...data, intent: { ...data.intent, revisions: filler(room) } })
   expect(intentCost(ensureScreens(await download(p)))).toBe(limits.total)
   await choose(p, await png(p, 500, 800))

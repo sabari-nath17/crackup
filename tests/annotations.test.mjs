@@ -38,6 +38,7 @@ import {
 } from '../src/intent.ts'
 import { validateProject } from '../src/io.js'
 import { applyDelta, editDelta } from '../src/padEdits.js'
+import { filler } from './filler.helpers.mjs'
 
 const frame = (id, x = 0, extra = {}) => ({ id, type: 'frame', name: id, x, y: 0, w: 400, h: 800, ...extra })
 const base = (items, intent) => ({ id: 'p', name: 'P', updated: 1, items, ...(intent ? { intent } : {}) })
@@ -498,7 +499,7 @@ test('budgets cover the canonical project, and near capacity frames still delete
       code: 'ANN-' + String(n + 1).padStart(3, '0'),
     })),
   }
-  near.revisions = [{ fill: new Array(Math.max(0, limits.total - intentCost(near) - 5)).fill(0) }]
+  near.revisions = filler(limits.total - intentCost(near) - 3)
   assert.ok(intentCost(near) <= limits.total && intentCost(near) > limits.total - 10)
   const file = base(items, near)
   const first = await readProject(new Blob([JSON.stringify(file)]))
@@ -719,14 +720,14 @@ test('A: lifecycle edits at capacity are refused, ratios keep full precision and
   const { createCode, exchange } = await import('../src/cloud.js')
   const items = [frame('f'), { id: 'r', type: 'rect', x: 1, y: 1, w: 20, h: 20 }]
   const [, bare] = addAnnotation(coded(items), { screen: 'f' })
-  const full = { ...bare, revisions: [{ fill: new Array(limits.total - intentCost(bare) - 2).fill(0) }] }
+  const full = { ...bare, revisions: filler(limits.total - intentCost(bare)) }
   assert.equal(intentCost(full), limits.total)
   assert.equal(intentProblem(full, items), '')
   // Replacing the screenshot adds aspect and alignment, which would not re-import.
   // The pure helper refuses on its own, whoever calls it.
   assert.throws(() => replaceShot(full, 'f', 0.5, 500 / 800), (e) => e.name === 'IntentCapacity')
   // Room for the replacement but not its dismissal.
-  const roomy = { ...bare, revisions: [{ fill: new Array(limits.total - intentCost(bare) - 2 - 4).fill(0) }] }
+  const roomy = { ...bare, revisions: filler(limits.total - intentCost(bare) - 4) }
   const once = replaceShot(roomy, 'f', 0.5, 500 / 800)
   assert.equal(intentProblem(once, items), '')
   assert.throws(() => dismissAlignment(once, 'f'), /as much intent/)

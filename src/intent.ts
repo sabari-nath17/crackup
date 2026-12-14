@@ -1607,7 +1607,9 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
       if (!plain(o) || (kind && !code(o.code, kind)) || !str(o.id, limits.id)) return false
   }
   // M7: a revision holds a raster image and a screen; a verification names an annotation, a revision and a result.
-  if (raw.revisions != null) for (const o of raw.revisions as Raw[]) if (!revisionOk(o)) return false
+  // Before v4 revisions were reserved loose records: the entity check above is all
+  // they need, and reservedUpgrade keeps any that would not clean up opaque.
+  if (raw.revisions != null && (v as number) >= 4) for (const o of raw.revisions as Raw[]) if (!revisionOk(o)) return false
   if (raw.verifications != null) {
     if (!Array.isArray(raw.verifications) || raw.verifications.length > limits.list) return false
     for (const o of raw.verifications) if (!plain(o) || !str(o.id, limits.id) || !verificationOk(o)) return false
@@ -3226,6 +3228,18 @@ function reservedUpgrade(m: Raw): boolean {
     for (const r of m.redactions) {
       if (!plain(r)) return false
       const c = cleanRedaction(r) as unknown as Raw
+      for (const [f, v] of Object.entries(r)) {
+        if (f === 'code') continue // reissued when missing or malformed
+        if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
+      }
+    }
+  }
+  // M7: a reserved revision upgrades only when it already has the M7 shape.
+  if (m.revisions != null) {
+    if (!Array.isArray(m.revisions)) return false
+    for (const r of m.revisions) {
+      if (!plain(r) || !revisionOk(r)) return false
+      const c = cleanRevision(r) as unknown as Raw
       for (const [f, v] of Object.entries(r)) {
         if (f === 'code') continue // reissued when missing or malformed
         if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false

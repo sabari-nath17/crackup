@@ -40,6 +40,7 @@ import {
   tokenLimit,
 } from '../src/memory.ts'
 import { validateProject, readProject } from '../src/io.js'
+import { filler } from './filler.helpers.mjs'
 
 const frame = (id, x = 0, extra = {}) => ({
   id,
@@ -282,7 +283,7 @@ test('every helper refuses growth past budget, and the guard round-trips every l
   assert.deepEqual((await exchange({ code }, 'GET')).projects[0].intent, res.intent)
   assert.equal(Object.keys(back.intent.rules).length, 7)
   // At capacity every persisting helper refuses on its own.
-  const full = { ...i, revisions: [{ fill: new Array(limits.total - intentCost(i) - 2).fill(0) }] }
+  const full = { ...i, revisions: filler(limits.total - intentCost(i)) }
   const r1 = Object.keys(i.rules)[0]
   for (const [name, f] of Object.entries({
     addRule: () => addRule(full, { category: 'colors', key: 'x', value: 'red' }),
