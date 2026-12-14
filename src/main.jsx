@@ -239,12 +239,18 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   const style = styles[tool] || initialStyle(tool),
     items = project.items,
-    // In Focus Mode only visible layers count as selected, so no edit, nudge,
-    // delete or shortcut reaches artwork the user cannot see.
-    ids = useMemo(
-      () => (focus?.set ? allIds.filter((id) => focus.set.items.has(String(id))) : allIds),
-      [allIds, focus],
+    // In Focus Mode only what the editor renders counts: members of the focus
+    // set that the user has not hidden. This one predicate drives selection,
+    // group expansion and every mutation, so nothing invisible can change.
+    focusable = useMemo(
+      () => (focus?.set ? (o) => !!o && !o.hidden && focus.set.items.has(String(o.id)) : () => true),
+      [focus],
     ),
+    ids = useMemo(() => {
+      if (!focus?.set) return allIds
+      const byId = new Map(items.map((o) => [o.id, o]))
+      return allIds.filter((id) => focusable(byId.get(id)))
+    }, [allIds, focus, items]),
     selectedIds = useMemo(() => new Set(ids), [ids]),
     selected = useMemo(
       () => (ids.length ? items.filter((o) => selectedIds.has(o.id)) : []),
@@ -715,14 +721,13 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   // In Focus Mode only visible layers can change. Every input path that edits
   // or expands a selection (groups, drags, the eraser, box and lasso) checks this.
-  const inFocus = (o) => !focus?.set || focus.set.items.has(String(o.id))
+  const inFocus = focusable
   function related(o) {
     return o.group ? items.filter((i) => i.group === o.group && inFocus(i)).map((i) => i.id) : [o.id]
   }
   function members() {
     const fs = selected.filter((o) => o.type === 'frame')
-    const seen = (o) => !focus?.set || focus.set.items.has(String(o.id))
-    return items.filter((o) => (selectedIds.has(o.id) || fs.some((f) => inFrame(o, f))) && seen(o))
+    return items.filter((o) => (selectedIds.has(o.id) || fs.some((f) => inFrame(o, f))) && focusable(o))
   }
   function alignmentUnits() {
     const groups = new Map()
@@ -1182,7 +1187,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
                     !i.hidden &&
                     (!i.hotspot || mode === 'Prototype') &&
                     i.type !== 'frame' &&
-                    (!focus?.set || focus.set.items.has(String(i.id))),
+                    focusable(i),
                 )
                 .map((i) => i.id),
             )

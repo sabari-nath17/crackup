@@ -247,6 +247,8 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
   - Otherwise it drops the source and sets `sourceRemoved: true`, which shows as **Source removed** in Style and in the References list. Entering a valid source clears it.
   - The editor's input rule (`sourceProblem`) stays strict.
 
+**Review fixes (round 3).** Focus Mode has one predicate, `focusable`: a layer is editable only if it is in the focus set and the user has not hidden it, which is exactly what the editor renders. It drives selection filtering, `related()` group expansion and mutation membership: delete, nudge, align and distribute, style patch, duplicate, cut and copy, drag, box and lasso, and the eraser. Outside Focus nothing changes, and hidden flags are never written.
+
 **Deferred, with the milestone that owns each.**
 - M9: editing for component and state link targets. The kinds are reserved and validated, and `addLink` refuses them until then.
 - M10: a Duplicate as reference workflow, if capture workflows need it. Copying a reference layer copies only the artwork.
@@ -266,7 +268,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | --- | --- | --- |
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
-| 3 | Done (second review fixes) | db65d27, 8564e1a, 3fa5280 |
+| 3 | Done | db65d27, 8564e1a, 3fa5280, see `git log` for the round 3 fix |
 | 4 | Planned | |
 | 5 | Planned | |
 | 6 | Planned | |

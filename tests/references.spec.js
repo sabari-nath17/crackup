@@ -655,3 +655,73 @@ test('A stale source from an older sketch imports with a visible flag', async ({
   await btn(p, 'Style').click()
   await expect(p.locator('.ref-meta')).toContainText('Source removed')
 })
+
+// Round 3: a member the user hid stays out of reach in Focus.
+async function hiddenGroup(p) {
+  await upload(p, {
+    id: 'hg',
+    name: 'Hidden group',
+    updated: 1,
+    items: [
+      { id: 's1', type: 'frame', name: 'Home', x: 0, y: 0, w: 400, h: 800, fill: '#ffffff' },
+      { id: 'seen', type: 'rect', name: 'Seen', x: 60, y: 200, w: 60, h: 60, fill: '#2563eb', group: 'G' },
+      {
+        id: 'gone',
+        type: 'rect',
+        name: 'Gone',
+        x: 220,
+        y: 420,
+        w: 60,
+        h: 60,
+        fill: '#dc2626',
+        group: 'G',
+        hidden: true,
+      },
+    ],
+  })
+  await pickFrame(p, 's1')
+  await btn(p, 'Close panel').click()
+  await p.keyboard.press('f')
+  await expect(btn(p, 'Exit focus')).toBeVisible()
+  await expect(p.locator('.board g[data-id="gone"]')).toHaveCount(0)
+  const b = await p.locator('.board g[data-id="seen"]').first().boundingBox()
+  await p.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+}
+const leave = async (p) => {
+  if (await btn(p, 'Exit focus').isVisible()) await btn(p, 'Exit focus').click()
+  return download(p)
+}
+
+test('Focus: Delete on a visible group member keeps the hidden member', async ({ page: p }) => {
+  await hiddenGroup(p)
+  await p.keyboard.press('Delete')
+  const data = await leave(p)
+  expect(data.items.some((o) => o.id === 'seen')).toBe(false)
+  expect(data.items.find((o) => o.id === 'gone')).toMatchObject({ x: 220, y: 420, hidden: true })
+})
+
+test('Focus: nudge and align move only the visible group member', async ({ page: p }) => {
+  await hiddenGroup(p)
+  await p.keyboard.press('ArrowRight')
+  await p.keyboard.press('Shift+ArrowDown')
+  let data = await download(p)
+  expect(data.items.find((o) => o.id === 'seen')).toMatchObject({ x: 61, y: 210 })
+  expect(data.items.find((o) => o.id === 'gone')).toMatchObject({ x: 220, y: 420, hidden: true })
+  // Align has no route in Focus: the Style panel and floating actions are hidden.
+  await expect(btn(p, 'Style')).toHaveCount(0)
+  await expect(p.locator('.panel')).toHaveCount(0)
+  data = await leave(p)
+  expect(data.items.find((o) => o.id === 'gone')).toMatchObject({ x: 220, y: 420, hidden: true })
+  // Outside Focus the normal group behaviour is unchanged: align moves the whole group.
+  await p.keyboard.press('Escape')
+  const b = await p.locator('.board g[data-id="seen"]').first().boundingBox()
+  await p.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+  await btn(p, 'Style').click()
+  await p.locator('.panel').getByRole('button', { name: 'Left', exact: true }).click()
+  data = await download(p)
+  const seen = data.items.find((o) => o.id === 'seen'),
+    gone = data.items.find((o) => o.id === 'gone')
+  expect(seen.x).toBe(0)
+  expect(gone.x - seen.x).toBe(220 - 61)
+  expect(gone.hidden).toBe(true)
+})
