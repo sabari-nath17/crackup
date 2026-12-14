@@ -205,12 +205,12 @@ test('compile: while a newer compile is pending, the old output is marked stale 
   await openCompile(p)
   await panel(p).getByLabel('Mode').selectOption('screen')
   await expect.poll(() => preview(p, 'intent.json')).toContain('"mode": "screen"')
-  await expect(panel(p).getByRole('button', { name: /^Copy/ })).toBeEnabled()
+  await expect(panel(p).getByRole('button', { name: /^Copy .*\.(json|md)$/ })).toBeEnabled()
   // Hold the worker's next answer, then switch mode.
   await p.evaluate(() => (window.__hold = true))
   await panel(p).getByLabel('Mode').selectOption('rules')
   await expect(panel(p).locator('.compile-status')).toHaveText('Compiling…')
-  await expect(panel(p).getByRole('button', { name: /^Copy/ })).toBeDisabled()
+  await expect(panel(p).getByRole('button', { name: /^Copy .*\.(json|md)$/ })).toBeDisabled()
   await expect(panel(p).locator('.stale-note')).toBeVisible()
   await expect(panel(p).locator('.compile-issues input[type=checkbox]').first()).toBeDisabled()
   // The answer arrives: current again, for the mode on screen.
@@ -219,6 +219,6 @@ test('compile: while a newer compile is pending, the old output is marked stale 
     for (const f of window.__queued.splice(0)) f()
   })
   await expect.poll(() => preview(p, 'intent.json')).toContain('"mode": "rules"')
-  await expect(panel(p).getByRole('button', { name: /^Copy/ })).toBeEnabled()
+  await expect(panel(p).getByRole('button', { name: /^Copy .*\.(json|md)$/ })).toBeEnabled()
   await expect(panel(p).locator('.stale-note')).toHaveCount(0)
 })
