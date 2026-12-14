@@ -11,7 +11,9 @@ export function PromotePill({ pill, cam, onAccept, onDismiss }) {
       window.removeEventListener('keydown', key)
     }
   }, [pill.key])
-  const left = Math.max(80, Math.min(cam.x + pill.at.x * cam.z, (pill.stageWidth || innerWidth) - 80))
+  // The pill is centred on the stroke and kept wholly inside the stage.
+  const half = pill.label.length * 4.6 + 70
+  const left = Math.max(half, Math.min(cam.x + pill.at.x * cam.z, (pill.stageWidth || innerWidth) - half))
   const top = Math.max(8, cam.y + pill.at.y * cam.z + 14)
   return (
     <div

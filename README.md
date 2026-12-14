@@ -192,14 +192,14 @@ Commit each major change separately after checking the relevant tests. Push the 
 
 See [verification and known limits](study/verification.md) before claiming Apple hardware or native file parity.
 
-## M11: Cross-device intent sync, freehand promotion, voice and handwriting
+## Pad intent sync, freehand promotion and voice notes (M11)
 
-The pad protocol (v3) now supports syncing `project.intent` mutations between Mac and iPad. Freehand gestures can be promoted: circles around screens create annotations, arrows between frames create navigation links. Voice notes use the Web Speech API for dictation and MediaRecorder for audio attachments. Handwriting keeps original ink with editable transcription fields.
+**Pad sync.** A Mac and an iPad that both advertise the `intent` capability share `project.intent`. The pad sees the Mac's notes, references, links and rules, and can annotate in Studio. An older peer without the capability is simply never sent intent, and a pad without it offers no Annotate tool. The Mac owns history and storage: a pad edit is one ordinary Mac commit with its own undo entry, and the Mac's Undo removes it. The pad has its own **Undo note** and **Redo note** buttons that undo only that pad's note edits, as new edits.
 
-**Freehand promotion:** Draw a circle around part of a screen to create an annotation with that region. Draw an arrow from a reference to a screen to create a visual link, or from screen to screen for navigation. Original ink is preserved. Detection works on natural hand-drawn gestures with jitter and variations.
+**Modes.** The strip above the pad's tools switches between *Companion* (the minimal Quick Draw surface), *Mirrored* (Studio, one shared camera) and *Independent* (Studio, the pad keeps its own camera and does not move the Mac's).
 
-**Voice and handwriting:** Annotations can include voice-recorded audio notes (bounded data URLs, max 500KB, auto-stops after 1 minute) with editable transcripts. Promoted ink annotations keep both the original ink and an editable transcription field.
+**Promotion.** After you circle part of a screen, a pill offers *Make annotation*; after an arrow from a reference to a screen it offers *Link reference* (the reference link popover), and between two screens *Link screens* (a navigation link). The ink is always kept, and the pill only suggests: dismiss it or ignore it.
 
-**Pad modes:** Drawing Companion (minimal UI, Quick Draw), Mirrored (shared camera), and Independent (own camera) for different collaboration styles.
+**Voice and handwriting.** In the annotation inspector, *Dictate text* uses the browser's speech recognition where it exists and *Record audio* attaches a bounded audio note (60 s, 500 KB, 20 per sketch). Where either is missing the Text field is the editable transcript. An annotation made from ink keeps the ink and the Text field is its transcription; nothing is recognised automatically.
 
-See `study/feature-expansion.md` for the full M11 contract and implementation details.
+See [the M11 contract](study/feature-expansion.md#milestone-11-contract).

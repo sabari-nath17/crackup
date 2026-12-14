@@ -482,58 +482,30 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 8 | Planned | |
 | 9 | Planned. Component and state link-target editing deferred from M3. | |
 | 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
-| 11 | Planned | |
+| 11 | Done. Repair merge of the iPad line and feature-expansion (eraser), `intent` capability and record-operation sync, modes, promotion pill, voice notes, transcription. | Unit, mock transport, promotion, voice and two-device Playwright specs. |
 | 12 | Planned. Canvas Tab stops, optional Focus dimming and the phone link-popover layout deferred from M3. | |
 
 ## Milestone 11 contract
 
-**Files owned:** `src/padIntent.js`, `src/promote.js`, `src/voice.js`, `tests/padIntent.test.mjs`, `tests/padIntent.spec.js`, `tests/promote.test.mjs`.
+**Files owned:** `src/padIntent.js`, `src/promote.js`, `src/voice.js`, `src/voiceNote.jsx`, `src/promotePill.jsx`, `src/padModeBar.jsx`, `tests/padIntent.test.mjs`, `tests/padIntent.spec.js`, `tests/promote.test.mjs`, `tests/promote.spec.js`, `tests/m11-audit.spec.js`.
 
-**Pad intent sync.** The v3 protocol carries `project.intent` mutations, selection and revision status as a new `intent` capability. The Mac stays the owner of history and storage. The pad keeps per-device undo for its own intent operations through independent undo stacks. Modes are: Drawing Companion (minimal UI, existing Quick Draw), Mirrored (shared camera) and Independent (own camera).
+**Schema.** One new top-level intent field, `voice: { [annotationId]: { mime, data, ms } }`. `data` is a base64 audio data URL of at most 500 KB, `ms` at most 60 s, at most 20 notes and 4 MB per sketch (`voiceLimits`, `setVoice`, `validVoice`). It rides the existing extension-field path, so canonicalization and `preserves` already keep it; `pruneVoice` removes a note with its annotation. There is no `schemaVersion` change. `voiceSrc` is the only way a note reaches an `<audio>` element and refuses anything that is not a base64 audio data URL.
 
-**Intent delta transmission.**
-- `intentDelta(before, after)` computes a minimal delta for changed intent fields: `seq`, `screens`, `annotations`, `references`, `links`, `groups`, `rules`, and optional `revisions`, `components`, `redactions`, `acks`.
-- Every received intent delta is applied through `applyIntentDelta`, which calls `applyIntent` and validates through the guard.
-- Intent sync state manager tracks last sent and received intent to compute deltas.
-- The capability is negotiated: `capabilities.intent = true` enables intent sync.
+**Protocol.** `capabilities.intent` is advertised in the v3 hello and counts only when both ends send `true`. Without it the host never sends intent, the pad never creates any, and the Annotate tool is not offered. With it:
+- Host to pad: `scene.intent` is `{ full }` the first time and after the pad sends `intentSync`, otherwise `{ ops }`, the difference from what the pad was last sent. The pad runs `receiveIntent`, which is `checkOps` then `applyIntent` against the pad's items, and asks for a fresh copy (at most three times) if it is refused.
+- Pad to host: an `edit` delta may carry `delta.intent`, the record operations of that edit. `applyDelta` rejects malformed operations. The host merges them with `mergeOps(current, ops, base)`, a three-way merge by record id against the intent the pad edited; a record both sides changed keeps the Mac's version and is listed as a conflict, and a new record whose code collides with a different one the Mac issued is recoded. The result goes through `e.commit`, which runs `applyIntent` and the survival invariant; a refusal rejects the edit with the usual `rejected` message and the pad reverts.
+- Operations are `{ set, del, order, seq, whole }`. Counters only grow.
 
-**Freehand promotion.** Pure detection functions in `promote.js`:
-- `detectCircle(points)` recognizes closed circular strokes (minimum 20px, 60%+ of points near ellipse, endpoints within 15% of perimeter).
-- `detectArrow(points)` recognizes straight strokes (minimum 30px, path length ≤ 1.5x displacement).
-- `findPromotionTarget(detection, items, inScreen, getReference)` determines the promotion type:
-  - Circle over a screen → `'annotation'` with normalized region
-  - Arrow from reference to screen → `'reference-link'`
-  - Arrow from screen to screen → `'screen-link'` (navigates_to)
-- Original ink is always preserved. The UI shows a one-tap floating pill: "Make annotation" for circles, "Link reference" or "Link screens" for arrows. Detection is unit-tested with natural jitter and edge cases.
+**History.** The Mac owns history and storage. Every accepted pad intent edit is one Mac undo entry. The pad's `studioQueue.intentUndo` keeps up to 50 of its own edits with their inverses; Undo note and Redo note send them as new edits, so they merge like any other edit. A rejected edit clears it.
 
-**Voice notes.** `voice.js` provides Web Speech API dictation and MediaRecorder audio capture:
-- `isVoiceSupported()` and `isRecordingSupported()` check feature availability.
-- `createSpeechRecognition(options)` returns a recognition instance with callbacks for results, errors, and end events.
-- `createAudioRecorder(options)` returns a recorder that:
-  - Records audio with MediaRecorder (prefers `audio/webm;codecs=opus`)
-  - Enforces max duration (default 60s) and max size (default 500KB)
-  - Converts to bounded data URL for storage in annotations
-  - Auto-stops and cleans up media streams
-- `validateAudioDataUrl(dataUrl, maxSize)` validates audio data URLs for type and size.
-- Voice notes always offer an editable transcript fallback. No network LLM calls.
+**Modes.** Companion is the existing Quick Draw surface; Mirrored is Studio with the shared camera; Independent is Studio where the pad neither sends its view nor follows the Mac's. `PadModes` and `modeFlags` define them.
 
-**Handwriting.** Annotations promoted from ink (via the M2 promote-ink flow or M11 circle detection) keep:
-- Original ink in the `ink` field
-- An editable "transcription" text field (initially empty or manually edited)
-- No automatic recognition dependency. The ink is never lost.
+**Promotion.** `promotionFor(points, { frames, references, items })` is pure: a circle on a screen returns `annotation`; an arrow from a reference layer onto a screen returns `reference`; an arrow between two different screens returns `screens`; anything else, including a ring around a whole screen, orphaned references, hidden layers and malformed points, returns null. The editor offers the result in a pill. The ink is committed first and never altered. `annotation` opens the M2 draft with the ink attached; `reference` opens the M3 link popover through `targetAt`; `screens` sets the source frame's `link`.
 
-**Tests.**
-- Unit tests: `promote.test.mjs` (circle/arrow detection, natural jitter, edge cases), `padIntent.test.mjs` (delta computation, sync state, capability checks).
-- Playwright: `padIntent.spec.js` has smoke tests for module loading and canvas availability. Full integration tests for promotion UI, voice recording and pad sync are marked `.skip` pending UI hookup.
+**Voice and handwriting.** Dictation uses `SpeechRecognition` where present. Audio uses `MediaRecorder`, with the size and length caps above enforced twice (recorder and `setVoice`). The annotation Text field is always the editable transcript; for an annotation with ink it is labelled as the handwriting's transcription. No recognition dependency exists.
 
-**Not yet implemented.**
-- UI integration: the promotion pill, voice recording UI, pad modes switcher.
-- Pad protocol wire-up: sending intent deltas over the existing `packets` channel and handling received deltas in `padHost.jsx` and `padEdits.js`.
-- Per-device undo for intent: the state manager is ready, but undo stack separation is not wired.
-- Handwriting transcription UI: the data model is ready (ink + transcription), but no UI panel exists yet.
+**Compiler.** `compiler.ts` is untouched; `voice` is not exported to the compiled output.
 
-**Quality gate results.**
-- Unit tests: 210 passed, 3 pre-existing performance failures (compiler, intent cycles, memory rules).
-- Typecheck: passed.
-- Build: passed.
-- Chrome Playwright suite: (results pending, running on PORT 5206).
+**Behaviour changes in shared code.** `tests/annotations.test.mjs` no longer expects a pad delta carrying intent to be ignored: a whole intent is refused and only operations are accepted. `eraser.js` is the union of the iPad rebase/run-merging eraser and the feature-expansion trail-mask eraser (repair merge 77e0da3).
+
+**Cut.** Sharing the selection between devices is not implemented. Revision status travels with the rest of intent as ordinary operations on `revisions`, but there is no pad UI for it.

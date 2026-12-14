@@ -1,5 +1,5 @@
 // M11: the pad's mode switch and its own intent undo.
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
 import { PadModes } from './padIntent'
 
 const modes = [
@@ -11,8 +11,31 @@ const modes = [
 export function PadModeBar({ mode, onMode, queue, intent }) {
   const studio = mode !== PadModes.DRAWING_COMPANION
   const undo = queue?.intentUndo
+  const bar = useRef()
+  // Sit just above whichever tool bar is at the bottom, at any width.
+  useEffect(() => {
+    const place = () => {
+      let top = innerHeight
+      for (const el of document.querySelectorAll('.pad-tools, [role=toolbar], .toolbar')) {
+        if (el === bar.current || bar.current?.contains(el)) continue
+        const r = el.getBoundingClientRect()
+        if (r.height && r.bottom > innerHeight * 0.6 && r.top > innerHeight * 0.4) top = Math.min(top, r.top)
+      }
+      if (bar.current) bar.current.style.bottom = innerHeight - top + 8 + 'px'
+    }
+    place()
+    const watch = new ResizeObserver(place)
+    watch.observe(document.body)
+    window.addEventListener('resize', place)
+    const timer = setInterval(place, 800)
+    return () => {
+      watch.disconnect()
+      window.removeEventListener('resize', place)
+      clearInterval(timer)
+    }
+  }, [mode])
   return (
-    <div className="pad-modes" role="toolbar" aria-label="Pad mode">
+    <div ref={bar} className="pad-modes" role="toolbar" aria-label="Pad mode">
       <div role="radiogroup" aria-label="Pad mode">
         {modes.map(([id, label, title]) => (
           <button
