@@ -54,6 +54,18 @@ Screen details are saved with the sketch and included in the `.crackup` file. Un
 
 Duplicating a frame copies its annotations onto the copy with new codes, along with its screenshot shape and any alignment warning. Copying artwork alone does not. Deleting a frame keeps its annotations as orphans. Undo brings them back, or reattach each one to another screen from the Annotations panel. Annotation codes such as `ANN-007` are never reused. Annotations are saved with the sketch and in `.crackup` files. A paired iPad does not show or edit annotations yet, but its edits keep them intact. Undo and redo together keep at most 32 MB of replaced screenshots. Past that, the oldest steps are dropped and a message says so. Your latest change can always be undone and redone. A screenshot must be between 1:1000 and 1000:1. A replacement or dismissal that would make the sketch too large to save is refused.
 
+## Use references
+
+1. Select an image or a frame and choose **Mark as reference** in the floating actions or in **Style**. It gets a permanent code, such as `REF-001`, and a teal badge. Choose its kind, add a title, and add a source address (http or https only). A frame used as a reference is not a screen. It keeps its screen code reserved, and **Stop using as reference** makes it a screen again.
+2. To link it, drag the round handle beside the badge onto a screen or an annotation. You can also open **Link to…** in Style and pick a target from the searchable list, which shows codes.
+3. A small popover opens next to the target. Toggle any of the 12 properties to adopt, in three groups: Structure and form, Visual styling and Behaviour. The sentence updates as you go, for example "Adopt layout, spacing and motion from REF-001. Preserve all other properties of SCR-001 Home." Press Enter or click elsewhere to keep it. Escape cancels a new link. Choose **It and its variants** to apply the link to the screen's variants too.
+4. A target can have several references. When two references adopt the same property on one target, or on a screen and an annotation inside it, a warning chip shows in Style and in the References list. The annotation link is the more specific one.
+5. Hover a reference, its connector or its row in **Sketch menu → References** to highlight everything it links to. Hover a screen's label or an annotation to highlight its references.
+6. Use **Reference crop** in Style to make only part of a layer the reference. The artwork itself stays uncropped.
+7. Press **F** with a screen selected, or with one in view, to focus on it. Focus shows the screen, its contents and every reference linked to it or to its annotations. Everything else is hidden until you press F or Escape again.
+
+Deleting a referenced layer keeps the reference as an orphan in the References list. Undo restores the layer. From the list you can also delete the orphan. Links follow their screens when they move, resize, rotate or get a new screenshot. Duplicating a screen copies its links. References, links and connectors never appear in exported images or Preview, and they save with the sketch and in `.crackup` files.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.

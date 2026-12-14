@@ -139,6 +139,79 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 
 **Tests.** Playwright writes to `test-results/playwright/`. Every spec uses the central `PORT` base URL unless `STRESS_URL` is set.
 
+## Milestone 3 contract
+
+**Schema.** `schemaVersion` is 3. Migration 2 → 3 turns loose v2 reference records aimed by `target` or `targets` into references, which stay orphaned until they are tied to a layer. Each of their targets becomes a link that adopts nothing. Migration also adds `links: []`. M2 builds treat v3 data as newer and read-only.
+
+**Reference.**
+
+```
+{ id, code: 'REF-###', item, kind, source?, title, crop?, orphaned?, created, updated }
+```
+
+- `kind` is one of screenshot, image, website, component, typography, palette, rule or code.
+- `source` is optional and validated by `sourceProblem`:
+  - Only http or https.
+  - No credentials, no whitespace or control characters.
+  - At most 2,000 characters.
+  - Never `url(` or `javascript:`, so it also passes the project-wide data check.
+  - It is shown as plain text or as a link with `rel="noopener noreferrer"`.
+- `title` is plain text.
+- `crop` is the reference's own `[x, y, w, h]` of its layer in 0..1, separate from any artwork crop. Linked targets use it, and the `references` edge reports it.
+- `orphaned` is derived in `ensureScreens`: it is set exactly while the layer is missing.
+- A layer has at most one live reference.
+
+**Link.**
+
+```
+{ id, ref, target: { kind, id }, adopt: Trait[], note?, scope }
+```
+
+- `target.kind` is screen or annotation. Component and state are reserved for M9.
+- `adopt` holds traits in canonical order. An empty list links the reference as context only.
+- `scope` is `target` (default) or `variants`, which also applies the link to the screen's variants.
+- `note` is plain text.
+- There is at most one link per reference and target pair. Storage repair merges duplicates and drops links to missing references, missing annotations or screens never recorded.
+- Links are sorted by reference, then target kind and ID.
+- Removing an annotation removes links into it. Removing a reference removes its links.
+- Duplicating a screen copies links into it and into its cloned annotations.
+
+**Traits.**
+- Structure and form: layout, spacing, density, hierarchy.
+- Visual styling: typography, colors, radius, borders, shadows, iconography.
+- Behaviour: motion, interaction.
+
+**Screens and references.** A frame with a live reference is a reference, not a screen. It keeps its SCR code (codes are never reused) and its Screen section says so. It is excluded from annotation and link targets and from Focus roots. **Stop using as reference** removes the reference and its links and makes the frame a screen again, in one undo step.
+
+**Shared guard.**
+- `applyIntent(project, next | fn)` canonicalizes against the project's items, then checks the budget and re-import validity. It returns `{ ok: true, intent }` or `{ ok: false, reason: 'budget' | 'invalid' | 'error', message }`.
+- The editor's commit path uses it for every intent edit. M8's MCP server and M10's extension must call it too.
+- The pure helpers throw an `IntentCapacity` error on any growth past the budget:
+  - `replaceShot`, `dismissAlignment`, `cloneAnnotations`
+  - `addAnnotation`, `setAnnotation`, `setScreen`
+  - `markReference`, `setReference`, `addLink`, `setLink`
+- `intentCost` counts live references like annotations, so orphaning and restoring a reference never changes the cost.
+
+**Queries (`src/references.ts`).**
+- `describeLink(project, link)` writes the sentence for a link, using codes, names and canonical trait order. M5 reuses it.
+- `linkConflicts(project)` returns `{ target, trait, refs, links, kind: 'same' | 'contained', specific? }`. A `contained` conflict pairs a screen-level link with an annotation-level link on that screen, and the annotation link is the more specific one.
+- `focusSet(project, screenId)` returns the screen, its contents, its annotations and every reference linked to it or to its annotations, with those references' contents. It is derived through `edges()`.
+- `linkIndex(intent)` maps references to targets and back, for hover highlighting.
+- `edges()` implements `references`: reference → screen or annotation, with data `{ link, item, adopt, scope, crop? }`. It skips orphaned references and deleted targets.
+
+**Canvas.**
+- The reference overlay draws marks, a link handle, connectors and halos on targeted screens. It is inert outside Design with Select or Annotate, through the same CSS rule as annotations.
+- Hovering changes classes on overlay nodes directly, so artwork never re-renders.
+- Each mark is memoized, and marks are skipped when they and every connector end are off screen.
+- Nothing from the overlay reaches export or Preview.
+- Focus Mode hides everything outside the focus set until it is exited.
+
+**Not yet.**
+- Copying a reference layer does not copy its reference.
+- Component and state targets have no editor yet (M9).
+- Canvas references are not Tab stops, so keyboard users go through Link to… and the References panel.
+- The pad never receives intent (M11).
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -149,7 +222,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | --- | --- | --- |
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
-| 3 | Planned | |
+| 3 | Done, awaiting review | see `git log` for Milestone 3 |
 | 4 | Planned | |
 | 5 | Planned | |
 | 6 | Planned | |

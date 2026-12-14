@@ -35,6 +35,9 @@ import {
   regionIn,
   replaceShot,
   worldBounds,
+  applyIntent,
+  addLink,
+  setLink,
   inScreen,
   intentProblem,
   intentCost,
@@ -43,6 +46,8 @@ import {
   limits,
 } from './intent.ts'
 import { NoteLayer, ActionBar } from './annotations'
+import { RefLayer, LinkBar } from './refs'
+import { linkIndex, focusSet } from './references.ts'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
@@ -194,7 +199,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     [protoTarget, target] = useState(null)
   // The selected annotation (by ID) and a new annotation awaiting its action bar.
   const [note, setNote] = useState(null),
-    [draft, setDraft] = useState(null)
+    [draft, setDraft] = useState(null),
+    [linkDraft, setLinkDraft] = useState(null)
   const inspectorFocus = useRef(false)
   const [tool, setTool] = useState('select'),
     [panel, setPanel] = useState(initialPanel),
@@ -318,9 +324,17 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     // Every edit reconciles intent in the same undo entry: new, pasted and
     // duplicated frames get codes, and a first edit of any kind stores them.
     // Opening a sketch never writes, so an untouched sample stays in sync.
-    if (intent)
+    if (intent && changes.intent) {
+      // Intent edits go through the shared guard: canonical, within budget and re-importable.
+      const result = applyIntent(next, changes.intent)
+      if (!result.ok) {
+        notify(result.message)
+        return false
+      }
+      next.intent = result.intent
+    } else if (intent)
       try {
-        next.intent = ensureScreens({ ...next, intent: changes.intent || intent })
+        next.intent = ensureScreens({ ...next, intent })
       } catch (error) {
         notify(error.message)
         return false
@@ -364,7 +378,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setNote(null)
     setDraft(null)
     target(null)
-    if (panel !== 'layers' && panel !== 'annotations') setPanel(null)
+    if (!['layers', 'annotations', 'references'].includes(panel)) setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)
@@ -521,10 +535,15 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     const named = job.frame != null && frames.find((f) => String(f.id) === job.frame)
     const f = named && inScreen(o, named) ? named : homeFrame(o)
     const nextItems = items.map((i) => (i === o ? { ...o, src } : i))
-    let nextIntent = intent && f && intent.screens[String(f.id)] ? replaceShot(intent, f.id, previous, next) : null
+    let nextIntent = null
+    try {
+      nextIntent = intent && f && intent.screens[String(f.id)] ? replaceShot(intent, f.id, previous, next) : null
+    } catch (error) {
+      return notify(error.message + ' The screenshot was not replaced.')
+    }
     if (nextIntent) {
-      const problem = intentProblem(ensureScreens({ ...project, items: nextItems, intent: nextIntent }), nextItems)
-      if (problem) return notify(problem + ' The screenshot was not replaced.')
+      const checked = applyIntent({ ...project, items: nextItems }, nextIntent)
+      if (!checked.ok) return notify(checked.message + ' The screenshot was not replaced.')
     }
     if (!commit({ items: nextItems, ...(nextIntent ? { intent: nextIntent } : {}) })) return
     const drift = nextIntent?.screens[String(f.id)]?.alignment
@@ -537,10 +556,117 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   // Commit an intent-only lifecycle change, such as a dismissal, only if the
   // result would still save and re-import.
   function commitIntent(next) {
-    if (!intent || next === intent) return
-    const problem = intentProblem(ensureScreens({ ...project, intent: next }), items)
-    if (problem) return notify(problem)
-    commit({ intent: next })
+    if (!intent || next === intent) return false
+    return commit({ intent: next })
+  }
+  // Run a pure intent helper and commit its result. Helpers refuse growth past
+  // the budget by throwing; the commit path runs the shared guard.
+  function change(fn) {
+    if (!intent) {
+      notify('This sketch was saved by a newer version of Crackup.')
+      return null
+    }
+    try {
+      const out = fn(intent)
+      const [value, next] = Array.isArray(out) ? out : [null, out]
+      if (next !== intent && !commit({ intent: next })) return null
+      return value ?? true
+    } catch (error) {
+      notify(error.message)
+      return null
+    }
+  }
+  // References and links.
+  const refByItem = useMemo(() => {
+    const m = new Map()
+    for (const r of intent?.references || []) if (!r.orphaned) m.set(r.item, r)
+    return m
+  }, [intent?.references])
+  // Frames used as references are not screens: they never take annotations or links.
+  const screenFrames = useMemo(() => frames.filter((f) => !refByItem.has(String(f.id))), [frames, refByItem])
+  const index = useMemo(() => linkIndex(intent || { links: [] }), [intent?.links])
+  function openLink(ref, target, existing) {
+    if (!intent) return
+    setNote(null)
+    const l = existing || intent.links.find((o) => o.ref === ref && o.target.kind === target.kind && o.target.id === target.id)
+    setLinkDraft({ ref, target, adopt: l ? [...l.adopt] : [], scope: l?.scope || 'target', note: l?.note || '', id: l?.id, key: uid() })
+  }
+  function keepLink(d = linkDraft) {
+    setLinkDraft(null)
+    if (!d) return
+    if (d.id) change((i) => setLink(i, d.id, { adopt: d.adopt, scope: d.scope }))
+    else change((i) => addLink(i, { ref: d.ref, target: d.target, adopt: d.adopt, scope: d.scope }))
+  }
+  // The link target under a world point: the smallest annotation region or pin
+  // there, else the screen. Reference frames and the reference's own layer are skipped.
+  function targetAt(p, refItem) {
+    const f = pickScreen(screenFrames.filter((o) => String(o.id) !== refItem), p, { ...p, w: 0, h: 0 })
+    if (!f) return null
+    const q = regionIn({ ...p, w: 0, h: 0 }, f)
+    const tol = 14 / cam.z
+    let best = null,
+      area = Infinity
+    for (const a of intent?.annotations || []) {
+      if (a.orphaned || a.screen !== String(f.id)) continue
+      const [x, y, w, h] = a.region
+      const pin = w === 0 && h === 0
+      const hit = pin
+        ? Math.hypot((q[0] - x) * f.w, (q[1] - y) * f.h) <= tol
+        : q[0] >= x && q[0] <= x + w && q[1] >= y && q[1] <= y + h
+      if (hit && w * h < area) {
+        best = a
+        area = w * h
+      }
+    }
+    return best ? { kind: 'annotation', id: best.id } : { kind: 'screen', id: String(f.id) }
+  }
+  // Hover highlighting changes classes on overlay nodes directly, so artwork
+  // never re-renders. Reference ↔ targets, both ways.
+  const lit = useRef([])
+  function highlight(kind, id) {
+    for (const el of lit.current) el.classList.remove('hl')
+    lit.current = []
+    const root = canvas.current
+    if (!root || !kind) return
+    const q = (sel) => lit.current.push(...root.querySelectorAll(sel))
+    const esc = (v) => CSS.escape(String(v))
+    const refs = kind === 'ref' ? [id] : index.byTarget.get(String(id)) || []
+    for (const r of refs) {
+      q(`[data-ref-mark="${esc(r)}"]`)
+      for (const t of index.byRef.get(r) || []) {
+        if (kind !== 'ref' && t.id !== String(id)) continue
+        q(t.kind === 'screen' ? `[data-hl-screen="${esc(t.id)}"]` : `[data-note="${esc(t.id)}"]`)
+        q(`[data-link-ref="${esc(r)}"][data-link-to="${esc(t.id)}"]`)
+      }
+    }
+    if (kind !== 'ref') q(kind === 'screen' ? `[data-hl-screen="${esc(id)}"]` : `[data-note="${esc(id)}"]`)
+    for (const el of lit.current) el.classList.add('hl')
+  }
+  function hoverAt(el) {
+    const ref = el?.closest?.('[data-ref-mark],[data-link-ref]')
+    if (ref) return highlight('ref', ref.dataset.refMark || ref.dataset.linkRef)
+    const n = el?.closest?.('[data-note]')
+    if (n) return highlight('note', n.dataset.note)
+    const label = el?.closest?.('[data-screen-label]')
+    if (label) return highlight('screen', label.dataset.screenLabel)
+    highlight(null)
+  }
+  // Focus Mode isolates one screen and what the graph links to it.
+  function focusOn() {
+    if (focus) return setFocus(false)
+    const at = world(viewport())
+    const owner = (o) => frames.find((f) => inScreen(o, f))
+    const root =
+      (first?.type === 'frame' && first) ||
+      (first && owner(first)) ||
+      (selectedNote && frames.find((f) => String(f.id) === selectedNote.screen)) ||
+      [...screenFrames].sort(
+        (a, b) => Math.hypot(center(a).x - at.x, center(a).y - at.y) - Math.hypot(center(b).x - at.x, center(b).y - at.y),
+      )[0]
+    if (!root) return setFocus(true)
+    const set = focusSet({ ...project, intent: intent || project.intent }, String(root.id))
+    setFocus({ screen: String(root.id), set })
+    if (!locked) fit(items.filter((o) => set.items.has(String(o.id))))
   }
   const replacer = useRef()
   replacer.current = replaceWith
@@ -940,6 +1066,18 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     cancelDraft: () => setDraft(null),
     inspectorFocus,
     commitIntent,
+    change,
+    refByItem,
+    screenFrames,
+    linkIndex: index,
+    linkDraft,
+    setLinkDraft,
+    openLink,
+    keepLink,
+    cancelLink: () => setLinkDraft(null),
+    targetAt,
+    highlight,
+    focusOn,
     showNotes: settings.notes !== false,
     promotable: !!promotable,
     promoteInk,
@@ -1056,7 +1194,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         n: 'annotate',
       }[k]
       if (t) selectTool(t)
-      if (k === 'f') setFocus(!focus)
+      if (k === 'f') focusOn()
       if (k === '0' && !locked) fit()
       if (k === '+' || k === '=') zoom(cam.z * 1.2)
       if (k === '-') zoom(cam.z / 1.2)
@@ -1088,7 +1226,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       for (let k in all) window.removeEventListener(k, all[k])
     }
   })
-  const display = ghost?.items || items
+  // Focus Mode on a screen shows only its focus set.
+  const shown = ghost?.items || items
+  const display = useMemo(
+    () => (focus?.set ? shown.filter((o) => focus.set.items.has(String(o.id))) : shown),
+    [shown, focus],
+  )
   const planes = useMemo(() => (display.length >= 2000 ? ordered(display) : null), [display])
   const bg = {
     ...gridStyle(settings.step, cam),
@@ -1145,6 +1288,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
             className={planes ? 'board ink-plane' : 'board'}
             aria-label="Wireframe canvas"
             ref={canvas}
+            onPointerOver={(e) => hoverAt(e.target)}
+            onPointerLeave={() => highlight(null)}
             width="100%"
             height="100%"
             style={{
@@ -1166,6 +1311,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
               )}
               {/* Frame labels, hotspots and links stay above annotation badges. */}
               <NoteLayer E={E} display={display} ghost={ghost} />
+              <RefLayer E={E} display={display} />
               <Connections E={E} display={display} />
               <Selection E={E} display={display} />
               <g pointerEvents="none">
@@ -1178,6 +1324,18 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
                     height={ghost.box.h}
                     fill="#9052fc22"
                     stroke={purple}
+                  />
+                )}
+                {ghost?.link && (
+                  <line
+                    className="link-ghost"
+                    x1={ghost.link.from.x}
+                    y1={ghost.link.from.y}
+                    x2={ghost.link.to.x}
+                    y2={ghost.link.to.y}
+                    stroke="#0e7490"
+                    strokeWidth={2 / cam.z}
+                    strokeDasharray={`${6 / cam.z} ${4 / cam.z}`}
                   />
                 )}
                 {ghost?.lasso && (
@@ -1236,6 +1394,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         )}
         {!focus && <Toolbar E={E} />}
         {draft && <ActionBar E={E} key={draft.key} />}
+        {linkDraft && <LinkBar E={E} key={linkDraft.key} />}
         <Overlays E={E} />
         {panel && !focus && <Panel E={E} key={panel} />}
       </section>

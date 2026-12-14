@@ -1386,3 +1386,139 @@ body:has(script[data-nf-variant='public']) {
 .notes.inert * {
   pointer-events: none !important;
 }
+
+/* References: marks, connectors, halos and the link popover. */
+.refs.inert,
+.refs.inert * {
+  pointer-events: none !important;
+}
+.ref-halo {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.ref-halo.hl {
+  opacity: 0.9;
+}
+.ref-mark.hl .ref-outline,
+.ref-link.hl path {
+  stroke-opacity: 1;
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+}
+g[data-note].hl,
+.ref-mark.hl > g[data-id] {
+  filter: drop-shadow(0 0 4px #0e7490);
+}
+.link-bar {
+  z-index: 5;
+  width: min(420px, calc(100% - 16px));
+  padding: 10px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.link-title {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.trait-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.trait-group > span {
+  display: block;
+  font-size: 11.5px;
+  color: #74717e;
+  margin-bottom: 3px;
+}
+.trait-group > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.trait-chips.compact .chip {
+  min-height: 26px;
+  font-size: 12px;
+  padding: 0 8px;
+}
+.link-sentence {
+  margin: 0;
+  line-height: 1.45;
+  color: #2f2c3a;
+}
+.panel .link-sentence {
+  color: #2f2c3a;
+}
+.link-bar-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.link-bar-row label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.studio .link-bar-row select {
+  max-width: none;
+  flex: 1;
+}
+.warn-chip {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #fff7ed;
+  color: #9a3412;
+  box-shadow: inset 0 0 0 1px #fed7aa;
+  font-size: 12px;
+  font-weight: 500;
+}
+.ref-meta h4,
+.linked-refs h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ref-meta h4 code {
+  font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ref-link-row {
+  border-top: 1px solid #edeaf4;
+  padding: 8px 0;
+}
+.link-to input {
+  width: 100%;
+  max-width: none;
+  margin: 6px 0;
+}
+.link-to ul,
+.refs-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.link-to .empty {
+  color: #74717e;
+  padding: 6px 8px;
+}
+.ref-num {
+  background: #0e7490;
+}
+.studio .refs-panel .search {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  margin: 4px 0 8px;
+}
+@media (pointer: coarse) {
+  .trait-chips .chip,
+  .trait-chips.compact .chip {
+    min-height: 38px;
+  }
+}

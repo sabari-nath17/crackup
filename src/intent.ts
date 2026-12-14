@@ -7,7 +7,7 @@
 // so ensureScreens can take a cheap fast path on every commit.
 import { uid, clamp, inFrame } from './model.js'
 
-export const schemaVersion = 2
+export const schemaVersion = 3
 export const kinds = ['SCR', 'ANN', 'REF', 'RUL', 'REV', 'CMP'] as const
 export const platforms = ['web', 'ios', 'android', 'desktop', 'other'] as const
 export const themes = ['light', 'dark'] as const
@@ -65,6 +65,29 @@ export const properties = [
 export const propertyPattern = /^[a-z][a-z0-9 _-]{0,39}$/i
 // A replacement screenshot whose aspect ratio differs by more than this raises a warning.
 export const alignmentThreshold = 0.05
+// References and their links (schema 3).
+export const refKinds = [
+  'screenshot',
+  'image',
+  'website',
+  'component',
+  'typography',
+  'palette',
+  'rule',
+  'code',
+] as const
+export const traitGroups = [
+  { name: 'Structure and form', traits: ['layout', 'spacing', 'density', 'hierarchy'] },
+  {
+    name: 'Visual styling',
+    traits: ['typography', 'colors', 'radius', 'borders', 'shadows', 'iconography'],
+  },
+  { name: 'Behaviour', traits: ['motion', 'interaction'] },
+] as const
+export const traits = traitGroups.flatMap((g) => g.traits)
+// component and state targets are reserved for M9.
+export const linkTargets = ['screen', 'annotation', 'component', 'state'] as const
+export const linkScopes = ['target', 'variants'] as const
 export const codePattern = /^(SCR|ANN|REF|RUL|REV|CMP)-(\d{3,6})$/
 // list: records per collection, also the screen record budget including tombstones.
 // total: array elements and object keys anywhere in intent, including extension
@@ -80,6 +103,7 @@ export const limits = {
   future: 1000,
   affects: 24,
   ink: 2000,
+  source: 2000,
 }
 
 export type Kind = (typeof kinds)[number]
@@ -91,7 +115,38 @@ export type Action = (typeof actions)[number]
 export type Priority = (typeof priorities)[number]
 export type Status = (typeof statuses)[number]
 export type Scope = (typeof scopes)[number]
-export type EndpointKind = 'screen' | 'layer' | 'annotation' | 'reference' | 'rule' | 'revision' | 'component'
+export type EndpointKind =
+  'screen' | 'layer' | 'annotation' | 'reference' | 'rule' | 'revision' | 'component' | 'state'
+export type RefKind = (typeof refKinds)[number]
+export type Trait = (typeof traits)[number]
+export type LinkTarget = (typeof linkTargets)[number]
+export type LinkScope = (typeof linkScopes)[number]
+/** A layer (image or frame) used as a reference. `crop` is the reference's own
+ * sub-region of the item, [x, y, w, h] in 0..1, independent of any artwork crop.
+ * `orphaned` is set exactly while the item is missing. */
+export interface Reference {
+  id: string
+  code: string
+  item: string
+  kind: RefKind
+  source?: string
+  title: string
+  crop?: NRect
+  orphaned?: true
+  created: number
+  updated: number
+}
+/** A reference applied to a target. `adopt` lists traits in canonical order. An
+ * empty list links the reference as context only. `scope: 'variants'` also
+ * applies the link to the target screen's variants. */
+export interface Link {
+  id: string
+  ref: string
+  target: { kind: LinkTarget; id: string }
+  adopt: Trait[]
+  note?: string
+  scope: LinkScope
+}
 export type Id = string | number
 
 export interface Screen {
@@ -148,7 +203,8 @@ export interface Intent {
   seq: Record<Kind, number>
   screens: Record<string, Screen>
   annotations: Annotation[]
-  references: Entity[]
+  references: Reference[]
+  links: Link[]
   rules: Record<string, Entity>
   revisions: Entity[]
   components: Entity[]
@@ -223,7 +279,7 @@ export type NPoint = [number, number]
 
 type Raw = Record<string, unknown>
 type End = { kind: EndpointKind; id: string; code?: string }
-const entityLists = { references: 'REF', revisions: 'REV', components: 'CMP' } as const
+const entityLists = { revisions: 'REV', components: 'CMP' } as const
 const plainLists = ['groups', 'redactions'] as const
 const known = new Set([
   'schemaVersion',
@@ -231,6 +287,8 @@ const known = new Set([
   'screens',
   'rules',
   'annotations',
+  'references',
+  'links',
   ...Object.keys(entityLists),
   ...plainLists,
 ])
@@ -242,6 +300,7 @@ export const emptyIntent = (): Intent => ({
   screens: {},
   annotations: [],
   references: [],
+  links: [],
   rules: {},
   revisions: [],
   components: [],
@@ -316,6 +375,22 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
         }
       : {}),
   }),
+  // v2 reserved references as loose records aimed by `target` or `targets`.
+  // v3 gives each one an item (unknown here, so it is orphaned until linked to
+  // a layer) and turns each target into a link that adopts nothing yet.
+  2: (raw) => {
+    if (!Array.isArray(raw.references)) return { ...raw, schemaVersion: 3 }
+    const links: Raw[] = Array.isArray(raw.links) ? [...raw.links] : []
+    const references = raw.references.map((o, i) => {
+      if (!plain(o)) return o
+      const { target, targets, ...rest } = o
+      const id = validKey(o.id) ? o.id : 'ref-' + (i + 1)
+      const aims = [target, ...(Array.isArray(targets) ? targets : [])].filter((t) => t != null)
+      for (const t of aims) links.push({ ref: id, target: { kind: 'screen', id: String(t) } })
+      return { ...rest, id }
+    })
+    return { ...raw, schemaVersion: 3, references, links }
+  },
 }
 
 /** Upgrade raw stored intent to the current schemaVersion without cleaning it.
@@ -373,6 +448,95 @@ const propertyList = (v: unknown) =>
         limits.affects,
       )
     : []
+
+/** Reference sources are plain http(s) URLs, shown as text or as a link with
+ * rel=noopener. They also pass the project-wide data check, so `url(` and
+ * `javascript:` never appear. Returns a reason, or '' when valid. */
+export function sourceProblem(v: unknown) {
+  if (typeof v !== 'string') return 'Source must be text.'
+  if (v.length > limits.source) return 'Use ' + limits.source + ' characters or fewer.'
+  if (/[\u0000-\u0020\u007f]/.test(v)) return 'Remove spaces and control characters.'
+  if (/url\s*\(|javascript\s*:/i.test(v)) return 'This address is not allowed.'
+  let u: URL
+  try {
+    u = new URL(v)
+  } catch {
+    return 'Enter a full address starting with https://'
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'Only http and https addresses are allowed.'
+  if (u.username || u.password) return 'Remove the user name or password from the address.'
+  return ''
+}
+/** A crop rect with positive size, clamped. Null otherwise. */
+const cleanCrop = (v: unknown): NRect | null => {
+  if (!Array.isArray(v) || v.length !== 4 || !v.every((n) => typeof n === 'number' && Number.isFinite(n)))
+    return null
+  const r = clampRegion(v)
+  return r[2] > 0 && r[3] > 0 ? r : null
+}
+
+/** Canonical reference fields in a fixed key order. */
+export function cleanReference(o: Raw, items?: Set<string>): Reference {
+  const item = validKey(o.item) ? o.item : ''
+  const out: Reference = {
+    id: validKey(o.id) ? o.id : uid(),
+    code: typeof o.code === 'string' ? o.code : '',
+    item,
+    kind: has(refKinds, o.kind) ? o.kind : 'image',
+    title: text(o.title) ?? '',
+    created: finiteTime(o.created),
+    updated: finiteTime(o.updated),
+  }
+  if (typeof o.source === 'string' && !sourceProblem(o.source)) out.source = o.source
+  const crop = cleanCrop(o.crop)
+  if (crop) out.crop = crop
+  if (!item || (items ? !items.has(item) : o.orphaned === true)) out.orphaned = true
+  return out
+}
+function referenceOk(o: Raw) {
+  return (
+    (o.id == null || validKey(o.id)) &&
+    (o.item == null || o.item === '' || validKey(o.item)) &&
+    (o.kind == null || has(refKinds, o.kind)) &&
+    (o.source == null || !sourceProblem(o.source)) &&
+    (o.title == null || (typeof o.title === 'string' && o.title.length <= limits.text)) &&
+    (o.crop == null || cleanCrop(o.crop) != null) &&
+    (o.orphaned == null || typeof o.orphaned === 'boolean') &&
+    [o.created, o.updated].every((n) => n == null || (typeof n === 'number' && n >= 0))
+  )
+}
+const traitList = (v: unknown): Trait[] =>
+  Array.isArray(v) ? traits.filter((t) => (v as unknown[]).includes(t)) : []
+/** Canonical link fields in a fixed key order. */
+export function cleanLink(o: Raw): Link {
+  const t = plain(o.target) ? o.target : {}
+  const out: Link = {
+    id: validKey(o.id) ? o.id : uid(),
+    ref: validKey(o.ref) ? o.ref : '',
+    target: { kind: has(linkTargets, t.kind) ? t.kind : 'screen', id: validKey(t.id) ? t.id : '' },
+    adopt: traitList(o.adopt),
+    scope: has(linkScopes, o.scope) ? o.scope : 'target',
+  }
+  const note = text(o.note, limits.notes)
+  if (note) out.note = note
+  return out
+}
+function linkOk(o: Raw) {
+  return (
+    (o.id == null || validKey(o.id)) &&
+    validKey(o.ref) &&
+    plain(o.target) &&
+    has(linkTargets, o.target.kind) &&
+    validKey(o.target.id) &&
+    (o.adopt == null ||
+      (Array.isArray(o.adopt) && o.adopt.length <= traits.length && o.adopt.every((t) => has(traits, t)))) &&
+    (o.note == null || (typeof o.note === 'string' && o.note.length <= limits.notes)) &&
+    (o.scope == null || has(linkScopes, o.scope))
+  )
+}
+const linkKey = (l: Link) => l.ref + '\n' + l.target.kind + '\n' + l.target.id
+const byLink = (a: Link, b: Link) =>
+  a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : linkKey(a) < linkKey(b) ? -1 : linkKey(a) > linkKey(b) ? 1 : 0
 
 /** Clamp any [x, y, w, h] to the unit square. Non-finite or missing values
  * become 0. Negative sizes become 0 (a pin). Missing regions cover the screen. */
@@ -550,6 +714,57 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       return true
     })
   }
+  if (Array.isArray(src.references)) {
+    const itemIds = items && new Set(items.map((o) => String(o?.id)))
+    const ids = new Set<string>(),
+      held = new Set<string>()
+    const list = src.references
+      .filter(plain)
+      .slice(0, limits.list)
+      .map((o) => {
+        const r = cleanReference(o, itemIds)
+        r.code = keep(r.code, 'REF')
+        while (ids.has(r.id)) r.id = uid()
+        ids.add(r.id)
+        return r
+      })
+    // One live reference per layer: a repeat on the same item is detached.
+    out.references = list.filter((r) => {
+      if (!r.code) {
+        if (out.seq.REF >= limits.seq) return false
+        r.code = pad('REF', ++out.seq.REF)
+      }
+      if (r.item && !r.orphaned) {
+        if (held.has(r.item)) {
+          r.item = ''
+          r.orphaned = true
+        } else held.add(r.item)
+      }
+      return true
+    })
+  }
+  if (Array.isArray(src.links)) {
+    const refs = new Set(out.references.map((r) => r.id))
+    const notes = new Set(out.annotations.map((a) => a.id))
+    const ids = new Set<string>(),
+      pairs = new Map<string, Link>()
+    for (const o of src.links.filter(plain).slice(0, limits.list)) {
+      const l = cleanLink(o)
+      if (!refs.has(l.ref) || !l.target.id) continue
+      // Links to annotations that are gone, or to screens never recorded, are dropped.
+      if (l.target.kind === 'annotation' && !notes.has(l.target.id)) continue
+      if (l.target.kind === 'screen' && !out.screens[l.target.id] && !frames?.has(l.target.id)) continue
+      const same = pairs.get(linkKey(l))
+      if (same) {
+        same.adopt = traitList([...same.adopt, ...l.adopt])
+        continue
+      }
+      while (ids.has(l.id)) l.id = uid()
+      ids.add(l.id)
+      pairs.set(linkKey(l), l)
+    }
+    out.links = [...pairs.values()].sort(byLink)
+  }
   for (const [k, kind] of Object.entries(entityLists) as [keyof typeof entityLists, Kind][]) {
     const list = src[k]
     if (Array.isArray(list))
@@ -648,6 +863,33 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
       if ((v as number) >= 2 && !annotationOk(o)) return false
     }
   }
+  if (raw.references != null) {
+    const list = raw.references
+    if (!Array.isArray(list) || list.length > limits.list) return false
+    const ids = new Set<unknown>()
+    for (const o of list) {
+      if (!plain(o) || !code(o.code, 'REF') || !str(o.id, limits.id)) return false
+      if (o.id != null && ids.has(o.id)) return false
+      ids.add(o.id)
+      if ((v as number) >= 3 && !referenceOk(o)) return false
+    }
+  }
+  if (raw.links != null) {
+    const list = raw.links
+    if (!Array.isArray(list) || list.length > limits.list) return false
+    if ((v as number) >= 3) {
+      const ids = new Set<unknown>(),
+        pairs = new Set<string>()
+      for (const o of list) {
+        if (!plain(o) || !linkOk(o)) return false
+        if (o.id != null && ids.has(o.id)) return false
+        ids.add(o.id)
+        const k = cleanLink(o)
+        if (pairs.has(linkKey(k))) return false
+        pairs.add(linkKey(k))
+      }
+    } else if (!list.every(plain)) return false
+  }
   const lists: [string, Kind | null][] = [
     ...(Object.entries(entityLists) as [string, Kind][]),
     ...plainLists.map((k): [string, null] => [k, null]),
@@ -688,6 +930,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
 export function intentCost(intent: Intent) {
   let n = entries(intent, limits.total + 1)
   for (const a of intent.annotations) if (!a?.orphaned) n++
+  for (const r of intent.references) if (!r?.orphaned) n++
   for (const k in intent.screens) if (!intent.screens[k]?.deleted) n++
   return n
 }
@@ -700,7 +943,9 @@ export const isCanonical = (i: unknown): i is Intent =>
   kinds.every((k) => Number.isSafeInteger((i.seq as Raw)[k])) &&
   plain(i.screens) &&
   plain(i.rules) &&
-  ['annotations', ...Object.keys(entityLists), ...plainLists].every((k) => Array.isArray(i[k]))
+  ['annotations', 'references', 'links', ...Object.keys(entityLists), ...plainLists].every((k) =>
+    Array.isArray(i[k]),
+  )
 
 /** Boundary repair for a validated project. Returns the same object when its
  * intent is absent, from a newer schema, or already canonical. */
@@ -799,11 +1044,7 @@ export function ensureScreens(project: ProjectLike): Intent {
       const held = new Set<string>()
       for (const s of Object.values(screens)) if (s.variantOf && !s.deleted) held.add(s.variantOf)
       for (const a of intent.annotations) if (a.screen) held.add(a.screen)
-      for (const list of [intent.annotations as unknown as Entity[], intent.references])
-        for (const o of list) {
-          if (o.target != null) held.add(String(o.target))
-          if (Array.isArray(o.targets)) for (const t of o.targets) held.add(String(t))
-        }
+      for (const l of intent.links) if (l.target.kind === 'screen') held.add(l.target.id)
       let left = over
       for (const key of Object.keys(screens)) {
         if (!left) break
@@ -832,8 +1073,24 @@ export function ensureScreens(project: ProjectLike): Intent {
       annotations[i] = rest
     }
   }
-  if (!copied && annotations === intent.annotations) return intent
-  const next = { ...intent, seq: { ...intent.seq, SCR: seq }, screens, annotations }
+  // A reference is orphaned exactly while its layer is missing.
+  let references = intent.references
+  if (references.length) {
+    const ids = new Set(project.items.map((o) => String(o.id)))
+    for (let i = 0; i < references.length; i++) {
+      const r = references[i],
+        orphan = !r.item || !ids.has(r.item)
+      if (!!r.orphaned === orphan) continue
+      if (references === intent.references) references = references.slice()
+      if (orphan) references[i] = { ...r, orphaned: true }
+      else {
+        const { orphaned, ...rest } = r
+        references[i] = rest
+      }
+    }
+  }
+  if (!copied && annotations === intent.annotations && references === intent.references) return intent
+  const next = { ...intent, seq: { ...intent.seq, SCR: seq }, screens, annotations, references }
   // New screen records are the only growth here, so only then check the budget.
   if (missing.length && intentCost(next) > limits.total) throw budget()
   return next
@@ -978,7 +1235,16 @@ export function navigatesTo(p: ProjectLike, frameId: Id): Id[] {
 }
 export const targets = (p: ProjectLike, id: Id) =>
   readView(p).annotations.filter((a) => aims(a, id)) as Annotation[]
-export const references = (p: ProjectLike, id: Id) => readView(p).references.filter((r) => aims(r, id))
+/** References linked to a target (a screen or annotation ID), in link order. */
+export const references = (p: ProjectLike, id: Id): Reference[] => {
+  const v = readView(p)
+  const refs = new Map(v.references.map((r) => [r.id, r]))
+  const out: Reference[] = []
+  for (const l of v.links)
+    if (same(l.target.id, id) && refs.has(l.ref) && !out.includes(refs.get(l.ref)!))
+      out.push(refs.get(l.ref)!)
+  return out
+}
 export const effectiveScopes = (a: Annotation): Scope[] => (a.protects.length ? [...a.protects] : [...scopes])
 export const protects = (p: ProjectLike, id: Id) => targets(p, id).filter((a) => a.action === 'Preserve')
 
@@ -1066,6 +1332,30 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
           region,
         })
     }
+  if (want('references')) {
+    const refs = new Map(intent.references.map((r) => [r.id, r]))
+    const notes = new Map(intent.annotations.map((a) => [a.id, a]))
+    const frameIds = new Set(frames.map((f) => String(f.id)))
+    for (const l of intent.links) {
+      const r = refs.get(l.ref)
+      if (!r || r.orphaned) continue
+      let to: End
+      if (l.target.kind === 'screen') {
+        if (!frameIds.has(l.target.id)) continue
+        to = screen(l.target.id)
+      } else if (l.target.kind === 'annotation') {
+        const a = notes.get(l.target.id)
+        if (!a || a.orphaned || !frameIds.has(a.screen)) continue
+        to = a.code ? { kind: 'annotation', id: a.id, code: a.code } : { kind: 'annotation', id: a.id }
+      } else to = { kind: l.target.kind, id: l.target.id }
+      const from: End = r.code
+        ? { kind: 'reference', id: r.id, code: r.code }
+        : { kind: 'reference', id: r.id }
+      const data: Record<string, unknown> = { link: l.id, item: r.item, adopt: [...l.adopt], scope: l.scope }
+      if (r.crop) data.crop = [...r.crop]
+      push('references', from, to, data)
+    }
+  }
   const match = (v: string, kind: EndpointKind, id?: Id, k?: EndpointKind) =>
     (id == null || v === String(id)) && (k == null || kind === k)
   return out
@@ -1259,7 +1549,9 @@ export function setAnnotation(intent: Intent, id: string, changes: Partial<Annot
 
 export function removeAnnotation(intent: Intent, id: string): Intent {
   const annotations = intent.annotations.filter((a) => a.id !== id)
-  return annotations.length === intent.annotations.length ? intent : { ...intent, annotations }
+  if (annotations.length === intent.annotations.length) return intent
+  const links = intent.links.filter((l) => !(l.target.kind === 'annotation' && l.target.id === id))
+  return { ...intent, annotations, links: links.length === intent.links.length ? intent.links : links }
 }
 
 /** World rect of an annotation on its frame. */
@@ -1286,7 +1578,7 @@ export function replaceShot(intent: Intent, frameId: Id, previous: number, next:
   const warning = alignmentWarning(base, next)
   const out: Screen = { ...rest, aspect: base }
   if (warning) out.alignment = { previous: base, next }
-  return { ...intent, screens: { ...intent.screens, [key]: out } }
+  return withinBudget({ ...intent, screens: { ...intent.screens, [key]: out } })
 }
 
 /** Hide a screen's alignment warning. The baseline and drift stay recorded. */
@@ -1294,10 +1586,10 @@ export function dismissAlignment(intent: Intent, frameId: Id): Intent {
   const key = String(frameId)
   const s = intent.screens[key]
   if (!s?.alignment || s.alignment.dismissed) return intent
-  return {
+  return withinBudget({
     ...intent,
     screens: { ...intent.screens, [key]: { ...s, alignment: { ...s.alignment, dismissed: true } } },
-  }
+  })
 }
 
 /** Visible part of a layer: the crop rect of a cropped image, else its box.
@@ -1329,6 +1621,7 @@ export function cloneAnnotations(
   now = Date.now(),
 ): Intent {
   let next = intent
+  const notes = new Map<string, string>()
   // The copy shows the same screenshot, so it inherits the baseline and any
   // warning, including a dismissal: the decision applies to the same pixels.
   for (const [from, to] of screens) {
@@ -1342,13 +1635,27 @@ export function cloneAnnotations(
     const to = screens.get(a.screen)
     if (to == null || a.orphaned) continue
     const { id, code, created, updated, orphaned, ...fields } = a
-    ;[, next] = addAnnotation(
+    let copy: Annotation
+    ;[copy, next] = addAnnotation(
       next,
       { ...fields, screen: to, ink: a.ink.map((k) => layers.get(k)).filter((k): k is string => !!k) },
       now,
     )
+    notes.set(a.id, copy.id)
   }
-  return next
+  // Links into the copied screen and its annotations follow the copy.
+  const links: Link[] = []
+  for (const l of intent.links) {
+    const to =
+      l.target.kind === 'screen'
+        ? screens.get(l.target.id)
+        : l.target.kind === 'annotation'
+          ? notes.get(l.target.id)
+          : null
+    if (to) links.push({ ...l, id: uid(), target: { kind: l.target.kind, id: to } })
+  }
+  if (links.length) next = { ...next, links: [...next.links, ...links].sort(byLink) }
+  return withinBudget(next)
 }
 
 /** Why an edited intent could not be saved and re-imported, or ''. Lifecycle
@@ -1359,4 +1666,142 @@ export function intentProblem(intent: Intent, items: Item[]): string {
   if (!validIntent(intent, items))
     return 'This change would make the sketch unreadable, so it was not applied.'
   return ''
+}
+
+// References and links. Every helper returns a new intent, never mutates, and
+// refuses growth past the budget with an IntentCapacity error.
+
+/** The live reference for a layer, if any. */
+export const referenceFor = (intent: Intent, item: Id) =>
+  intent.references.find((r) => r.item === String(item) && !r.orphaned)
+
+/** Mark a layer as a reference. Allocates the next REF code. A layer has at
+ * most one live reference: marking it again returns the existing one. */
+export function markReference(
+  intent: Intent,
+  item: Id,
+  fields: Partial<Reference> = {},
+  now = Date.now(),
+): [Reference, Intent] {
+  const existing = referenceFor(intent, item)
+  if (existing) return [existing, intent]
+  if (intent.references.length >= limits.list) throw capacity('REF')
+  const [code, next] = allocate(intent, 'REF')
+  const r = cleanReference({
+    ...fields,
+    id: fields.id || uid(),
+    code,
+    item: String(item),
+    created: now,
+    updated: now,
+  })
+  delete r.orphaned
+  return [r, withinBudget({ ...next, references: [...intent.references, r] })]
+}
+
+/** Change a reference. Code, ID, item and creation time are immutable. An
+ * invalid source is ignored (see sourceProblem). `crop: null` removes the crop. */
+export function setReference(
+  intent: Intent,
+  id: string,
+  changes: Partial<Reference> & { crop?: NRect | null },
+  now = Date.now(),
+) {
+  const i = intent.references.findIndex((r) => r.id === id)
+  if (i < 0) return intent
+  const old = intent.references[i]
+  const { code, id: _, item, created, orphaned, ...rest } = changes
+  const merged: Raw = { ...old, ...rest }
+  if (rest.source === '' || rest.source === null) delete merged.source
+  else if (rest.source != null && sourceProblem(rest.source)) merged.source = old.source
+  if (rest.crop === null) delete merged.crop
+  const r = cleanReference(merged)
+  if (old.orphaned) r.orphaned = true
+  else delete r.orphaned
+  r.updated = old.updated
+  if (equal(r, old)) return intent
+  r.updated = now
+  const references = intent.references.slice()
+  references[i] = r
+  return withinBudget({ ...intent, references })
+}
+
+/** Remove a reference and every link from it. Its code stays retired. */
+export function removeReference(intent: Intent, id: string): Intent {
+  const references = intent.references.filter((r) => r.id !== id)
+  if (references.length === intent.references.length) return intent
+  return { ...intent, references, links: intent.links.filter((l) => l.ref !== id) }
+}
+
+/** Add a link, or return the existing one for the same reference and target. */
+export function addLink(
+  intent: Intent,
+  fields: {
+    ref: string
+    target: { kind: LinkTarget; id: string }
+    adopt?: Trait[]
+    note?: string
+    scope?: LinkScope
+    id?: string
+  },
+): [Link, Intent] {
+  if (!intent.references.some((r) => r.id === fields.ref)) throw new Error('Unknown reference.')
+  const l = cleanLink({ ...fields, id: fields.id || uid() })
+  if (!l.target.id) throw new Error('Choose a target to link to.')
+  const same = intent.links.find((o) => linkKey(o) === linkKey(l))
+  if (same) return [same, intent]
+  if (intent.links.length >= limits.list) throw capacity('REF')
+  return [l, withinBudget({ ...intent, links: [...intent.links, l].sort(byLink) })]
+}
+
+/** Change a link's traits, note or scope. Its reference and target are fixed. */
+export function setLink(
+  intent: Intent,
+  id: string,
+  changes: Partial<Pick<Link, 'adopt' | 'note' | 'scope'>>,
+) {
+  const i = intent.links.findIndex((l) => l.id === id)
+  if (i < 0) return intent
+  const old = intent.links[i]
+  const merged: Raw = { ...old, ...changes }
+  if (changes.note === '') delete merged.note
+  const l = cleanLink(merged)
+  if (equal(l, old)) return intent
+  const links = intent.links.slice()
+  links[i] = l
+  return withinBudget({ ...intent, links })
+}
+
+export function removeLink(intent: Intent, id: string): Intent {
+  const links = intent.links.filter((l) => l.id !== id)
+  return links.length === intent.links.length ? intent : { ...intent, links }
+}
+
+/** Result of the shared mutation guard. */
+export type Applied =
+  { ok: true; intent: Intent } | { ok: false; reason: 'budget' | 'invalid' | 'error'; message: string }
+
+/** The one mutation guard for persisted intent. Canonicalizes `next` against
+ * the project's items (codes, orphans), then checks that the result stays
+ * within budget and would re-import. The editor's commit path, every lifecycle
+ * helper's caller and later the MCP server and browser extension use it. */
+export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) => Intent)): Applied {
+  try {
+    const current = isCanonical(project.intent)
+      ? project.intent
+      : normalizeIntent(project.intent, project.items)
+    const proposed = typeof next === 'function' ? next(current) : next
+    const intent = ensureScreens({ ...project, intent: proposed })
+    if (intentCost(intent) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
+    if (!validIntent(intent, project.items))
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: 'This change would make the sketch unreadable, so it was not applied.',
+      }
+    return { ok: true, intent }
+  } catch (error) {
+    const e = error as Error
+    return { ok: false, reason: e.name === 'IntentCapacity' ? 'budget' : 'error', message: e.message }
+  }
 }

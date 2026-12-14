@@ -48,7 +48,7 @@ import {
 } from 'lucide-react'
 import { center, box, purple, inFrame, penTools } from './model'
 import { Scene } from './art'
-import { visibleBox } from './intent.ts'
+import { visibleBox, markReference } from './intent.ts'
 const InsideBar = React.createContext(false)
 export function B({ name, icon: Icon, onClick, active, children, className = '', ...rest }) {
   const Control = React.useContext(InsideBar) ? ToolbarButton : Button
@@ -302,6 +302,20 @@ export function Overlays({ E: e }) {
           <B name="Style" icon={SlidersHorizontal} onClick={() => e.setPanel('style')} />
           <B name="Duplicate" icon={Copy} onClick={() => e.act('duplicate')} />
           <B name="Multi-select" icon={Scan} active={e.multi} onClick={() => e.setMulti(!e.multi)} />
+          {e.selected.length === 1 &&
+            ['image', 'frame'].includes(e.selected[0].type) &&
+            e.intent &&
+            !e.refByItem.get(String(e.selected[0].id)) && (
+              <B
+                name="Mark as reference"
+                icon={Link}
+                onClick={() =>
+                  e.change((i) =>
+                    markReference(i, e.selected[0].id, { kind: e.selected[0].type === 'frame' ? 'screenshot' : 'image' }),
+                  )
+                }
+              />
+            )}
           {e.promotable && (
             <B name="Make annotation" icon={MessageSquarePlus} onClick={e.promoteInk} />
           )}
@@ -380,6 +394,7 @@ export function Connections({ E: e, display }) {
           return (
             <g
               data-id={f.id}
+              data-screen-label={f.id}
               key={f.id}
               transform={`translate(${f.x + 16 * s} ${f.y - 41 * s}) scale(${s})`}
               fill="#555565"

@@ -1,4 +1,4 @@
-import { validIntent, canonicalProject, schemaVersion } from './intent.ts'
+import { validIntent, canonicalProject } from './intent.ts'
 const backupKey = 'crackup.projects.v1'
 const recoveryKey = 'crackup.pending.v1'
 let recovered
@@ -392,23 +392,32 @@ export function validateProject(project) {
 
 // Same guards as checkData, except that screen routes and notes are plain text
 // shown only in form fields, so CSS-like words are allowed there and nowhere else.
+// Plain-text fields of supported records: shown only in form fields and React
+// text nodes, never as markup, attributes or CSS. Each is a string when present.
+const plainFields = { annotations: { 2: ['text'], 3: ['text'] }, references: { 3: ['title'] }, links: { 3: ['note'] } }
 function checkIntent(intent, items) {
   requireValid(validIntent(intent, items))
-  const { screens, annotations, ...rest } = intent
+  const { screens, annotations, references, links, ...rest } = intent
   checkData(rest, 1)
-  // Annotation text is plain text shown in a textarea and React text nodes only.
-  // That exception holds for the supported schema, whose text is always a string.
   // Legacy records before migration and opaque newer ones get the generic checks.
-  if (intent.schemaVersion !== schemaVersion) checkData(annotations, 2)
-  else if (Array.isArray(annotations))
-    for (const a of annotations) {
-      if (a && typeof a === 'object' && !Array.isArray(a)) {
-        const { text, ...fields } = a
-        requireValid(text == null || typeof text !== 'object')
-        checkData(fields, 3)
-      } else checkData(a, 3)
+  const v = intent.schemaVersion
+  for (const [key, list] of Object.entries({ annotations, references, links })) {
+    const exempt = plainFields[key][v]
+    if (!exempt || !Array.isArray(list)) {
+      checkData(list, 2)
+      continue
     }
-  else checkData(annotations, 2)
+    for (const o of list) {
+      if (o && typeof o === 'object' && !Array.isArray(o)) {
+        const fields = { ...o }
+        for (const k of exempt) {
+          requireValid(fields[k] == null || typeof fields[k] === 'string')
+          delete fields[k]
+        }
+        checkData(fields, 3)
+      } else checkData(o, 3)
+    }
+  }
   if (screens && typeof screens === 'object' && !Array.isArray(screens)) {
     for (const [key, screen] of Object.entries(screens)) {
       requireValid(!reservedKeys.has(key))

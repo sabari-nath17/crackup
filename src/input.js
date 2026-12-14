@@ -335,7 +335,8 @@ export function useCanvas(E) {
       panel !== 'canvas' &&
       panel !== 'prototype' &&
       panel !== 'annotation' &&
-      panel !== 'annotations'
+      panel !== 'annotations' &&
+      panel !== 'references'
     ) {
       setPanel(null)
       if (!['pen', 'colors', 'shapes', 'zoom'].includes(panel)) return
@@ -353,6 +354,40 @@ export function useCanvas(E) {
       }
     }
     if (t === 'select' && mode === 'Prototype' && o?.hotspot) setPanel('prototype')
+    // Clicking a connector opens its link for editing.
+    const linkEl = e.target.closest?.('[data-link]')
+    if (linkEl && mode === 'Design' && (t === 'select' || t === 'annotate') && E.intent) {
+      const l = E.intent.links.find((o) => o.id === linkEl.dataset.link)
+      if (l) {
+        e.preventDefault?.()
+        cancel()
+        E.openLink(l.ref, l.target, l)
+        return
+      }
+    }
+    // A reference's handle starts a link drag in Design.
+    const refHandle = e.target.closest?.('[data-ref-handle]')
+    if (refHandle && mode === 'Design' && (t === 'select' || t === 'annotate') && E.intent) {
+      e.preventDefault?.()
+      state.last = null
+      state.drag = {
+        p,
+        v,
+        cam,
+        rect,
+        tool: 'link',
+        activeTool: tool,
+        pen,
+        touch,
+        id: e.pointerId,
+        points: [p],
+        ids,
+        start: items,
+        ref: refHandle.dataset.refHandle,
+        refItem: refHandle.dataset.refItem,
+      }
+      return
+    }
     // Annotations sit above the artwork. Selecting one never selects what is beneath.
     const noteEl = e.target.closest?.('[data-note]')
     if (noteEl && mode === 'Design' && (t === 'select' || t === 'annotate') && E.intent) {
@@ -637,6 +672,11 @@ export function useCanvas(E) {
       previewDrag(canvas.current, d, r)
       return
     }
+    if (t === 'link') {
+      d.end = p
+      setGhost({ link: { from: d.p, to: p } })
+      return
+    }
     if (t === 'note') {
       if (!d.moved) return
       // The drag in the frame's own axes, so rotated frames move as drawn.
@@ -735,6 +775,19 @@ export function useCanvas(E) {
       return
     }
     let t = d.tool
+    if (t === 'link') {
+      if (!d.moved) {
+        // A tap on the handle opens the reference for linking from its inspector.
+        const layer = items.find((o) => String(o.id) === d.refItem)
+        if (layer) select([layer.id])
+        setPanel('style')
+        return
+      }
+      const target = E.targetAt(d.end || d.p, d.refItem)
+      if (!target) return E.notify('Drop the link on a screen or an annotation')
+      E.openLink(d.ref, target)
+      return
+    }
     if (t === 'note') {
       if (d.region) E.editNote(d.note.id, { region: d.region })
       return
@@ -744,7 +797,7 @@ export function useCanvas(E) {
       const z = d.cam.z
       const area =
         d.box && (d.box.w * z > 6 || d.box.h * z > 6) ? d.box : { x: d.p.x, y: d.p.y, w: 0, h: 0 }
-      const frame = pickScreen(E.frames, d.p, area)
+      const frame = pickScreen(E.screenFrames || E.frames, d.p, area)
       if (!frame) {
         E.notify('Start on a frame to annotate it')
         return

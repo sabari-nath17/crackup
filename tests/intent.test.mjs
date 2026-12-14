@@ -101,7 +101,7 @@ test('normalizes missing, legacy, partial and duplicate data', () => {
     annotations: [{ code: 'ANN-004', target: 'a' }, null, { code: 'REF-001' }],
     rules: { r: { code: 'RUL-002' } },
   })
-  assert.equal(n.schemaVersion, 2)
+  assert.equal(n.schemaVersion, 3)
   assert.equal(n.version, undefined)
   assert.equal(n.seq.SCR, 9)
   assert.equal(n.seq.REF, 0)
@@ -201,7 +201,8 @@ test('relationship queries derive from items and intent', () => {
       { code: 'ANN-002', target: 'a', action: 'Preserve' },
       { code: 'ANN-003', target: 'b', action: 'Preserve' },
     ],
-    references: [{ code: 'REF-001', targets: ['a', 'ANN-001'] }],
+    references: [{ id: 'r1', code: 'REF-001', item: 't' }],
+    links: [{ id: 'l1', ref: 'r1', target: { kind: 'screen', id: 'a' } }],
   }
   const q = { ...p, intent }
   assert.deepEqual(
@@ -239,12 +240,12 @@ test('io validation accepts good intent and rejects hostile intent', () => {
   // Routes and notes are plain text, so CSS-like words are allowed there only.
   const words = { ...good, screens: { a: { route: '/find?q=url(example)', notes: 'javascript: url(x)' } } }
   assert.equal(validateProject(base(items, words)).intent, words)
-  assert.ok(validateProject(base(items, { schemaVersion: 3, anything: { goes: [1, 2] } })))
+  assert.ok(validateProject(base(items, { schemaVersion: 4, anything: { goes: [1, 2] } })))
   const bad = [
     'intent',
     [],
     { schemaVersion: 1001 },
-    { schemaVersion: 3, big: new Array(500001).fill(0) },
+    { schemaVersion: 4, big: new Array(500001).fill(0) },
     { ...good, extra: new Array(20001).fill(0) },
     { ...good, 'bad key': 1 },
     { ...good, screens: { missing: { code: 'SCR-009' } } },
@@ -293,7 +294,7 @@ test('io validation accepts good intent and rejects hostile intent', () => {
     { ...good, screens: { a: { device: 'javascript:alert(1)' } } },
     { ...good, screens: { a: { viewport: 'url(https://x)' } } },
     { ...good, screens: { a: { route: { nested: 'x' } } } },
-    { schemaVersion: 3, theme: 'url(evil)' },
+    { schemaVersion: 4, theme: 'url(evil)' },
     { ...good, screens: { a: { deep: JSON.parse('['.repeat(25) + ']'.repeat(25)) } } },
     { ...good, screens: { a: { n: Infinity } } },
     { ...good, annotations: [{ code: 'ANN-001', style: 'url(evil)' }] },
@@ -306,26 +307,27 @@ test('io validation accepts good intent and rejects hostile intent', () => {
 
 test('emptyIntent reserves every collection and migrations chain from legacy data', () => {
   assert.deepEqual(emptyIntent(), {
-    schemaVersion: 2,
+    schemaVersion: 3,
     seq: { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0, CMP: 0 },
     screens: {},
     annotations: [],
     references: [],
+    links: [],
     rules: {},
     revisions: [],
     components: [],
     groups: [],
     redactions: [],
   })
-  assert.equal(schemaVersion, 2)
+  assert.equal(schemaVersion, 3)
   assert.deepEqual(migrateIntent({ version: 1, screens: { a: { code: 'SCR-001' } } }), {
-    schemaVersion: 2,
+    schemaVersion: 3,
     screens: { a: { code: 'SCR-001' } },
   })
-  assert.equal(migrateIntent(null).schemaVersion, 2)
-  const latest = { schemaVersion: 2, screens: {} }
+  assert.equal(migrateIntent(null).schemaVersion, 3)
+  const latest = { schemaVersion: 3, screens: {} }
   assert.equal(migrateIntent(latest), latest)
-  assert.throws(() => migrateIntent({ schemaVersion: 3 }), /newer/)
+  assert.throws(() => migrateIntent({ schemaVersion: 4 }), /newer/)
   // normalize never throws, even for a newer schema.
   assert.equal(normalizeIntent({ schemaVersion: 9, seq: { SCR: 3 } }).seq.SCR, 3)
 })
@@ -566,7 +568,7 @@ test('boundaries canonicalize partial v1 and repair what storage may hold', () =
 test('newer schema intent passes through as opaque data and is never rewritten', () => {
   const items = [frame('a')]
   const future = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     screens: { a: { code: 'SCR-011', future: 'retain me' } },
     future: ['retain'],
   }
@@ -597,7 +599,7 @@ test('capacity: tombstones compact, the counter is kept and overflow is explicit
   for (let i = 1; i <= limits.list; i++)
     screens['old' + i] = { id: 'i' + i, code: 'SCR-' + String(i).padStart(3, '0'), deleted: true }
   const intent = { ...emptyIntent(), seq: { ...emptyIntent().seq, SCR: limits.list }, screens }
-  intent.annotations = [{ code: 'ANN-001', target: 'old1' }]
+  intent.annotations = [{ code: 'ANN-001', screen: 'old1' }]
   const full = validateProject(base([], intent))
   const next = ensureScreens({ ...full, items: [frame('new')] })
   assert.equal(Object.keys(next.screens).length, limits.list)

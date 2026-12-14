@@ -81,6 +81,7 @@ import {
 } from './intent.ts'
 import { label as enumLabel, noteColor, noteNumber } from './annotations'
 import { devices } from './devices'
+import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from './refs'
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -798,11 +799,25 @@ function Screen({ E: e, frame }) {
       target ? label(target) + (target.hidden ? ' (hidden)' : ' (unavailable)') : code + ' (deleted)',
     ])
   }
+  const asRef = e.refByItem.get(String(frame.id))
+  if (asRef)
+    return (
+      <section className="screen-meta" aria-label="Screen">
+        <h4>
+          Screen <code>{s.code}</code>
+        </h4>
+        <p>
+          This frame is reference {asRef.code}, so it is not a screen. Its screen code stays reserved. Choose Stop
+          using as reference below to make it a screen again.
+        </p>
+      </section>
+    )
   return (
     <section className="screen-meta" aria-label="Screen">
       <h4>
         Screen <code>{s.code}</code>
       </h4>
+      <LinkedReferences E={e} target={{ kind: 'screen', id: String(frame.id) }} />
       <Field label="Screen name" type="text" empty limit={limits.text} value={s.name} change={set('name')} />
       <Field
         label="Route"
@@ -1071,6 +1086,7 @@ function NoteInspector({ E: e }) {
         />
       </label>
       {a.orphaned && <Reattach E={e} a={a} />}
+      <LinkedReferences E={e} target={{ kind: 'annotation', id: a.id }} />
       <p>
         {pin ? 'Pin at ' + pct(a.region[0]) + ', ' + pct(a.region[1]) : 'Region ' + pct(a.region[0]) + ', ' + pct(a.region[1]) + ' · ' + pct(a.region[2]) + ' × ' + pct(a.region[3])}
         {a.ink.length > 0 && ' · ' + a.ink.length + ' ink stroke' + (a.ink.length > 1 ? 's' : '')}
@@ -1163,6 +1179,7 @@ function NotesPanel({ E: e }) {
   )
   return (
     <section className="notes-panel" aria-label="Annotations list">
+      <ListTabs E={e} />
       <div className="search">
         <Search size={17} aria-hidden="true" />
         <input type="search" aria-label="Search annotations" placeholder="Search annotations" value={q} onChange={(ev) => setQ(ev.target.value)} />
@@ -1290,6 +1307,7 @@ function Style({ E: e }) {
         </div>
       )}
       {frame && one && <Screen E={e} frame={o} />}
+      {one && (frame || o.type === 'image') && !e.guest && <ReferenceSection E={e} o={o} />}
       {frame && (
         <>
           {o.unit && (
@@ -1621,6 +1639,7 @@ export function Panel({ E: e }) {
     canvas: 'Canvas & input',
     annotation: 'Annotation',
     annotations: 'Annotations',
+    references: 'References',
   }
   return (
     <aside
@@ -1678,6 +1697,9 @@ export function Panel({ E: e }) {
                 <Row icon={MessageSquare} onClick={() => go('annotations')}>
                   Annotations
                 </Row>
+                <Row icon={Link} onClick={() => go('references')}>
+                  References
+                </Row>
                 <Toggle
                   label="Show annotations"
                   value={e.showNotes}
@@ -1701,7 +1723,7 @@ export function Panel({ E: e }) {
               icon={Focus}
               onClick={() => {
                 close()
-                e.setFocus(true)
+                e.focusOn()
               }}
             >
               Focus mode
@@ -1864,6 +1886,12 @@ export function Panel({ E: e }) {
         {k === 'layers' && <LayerList E={e} />}
         {k === 'annotation' && <NoteInspector E={e} />}
         {k === 'annotations' && <NotesPanel E={e} />}
+        {k === 'references' && (
+          <>
+            <ListTabs E={e} />
+            <ReferencesPanel E={e} />
+          </>
+        )}
         {k === 'prototype' && (
           <>
             <Row
@@ -1921,3 +1949,5 @@ export function Panel({ E: e }) {
     </aside>
   )
 }
+
+export { Field, Pick, Row, Toggle, Chips }

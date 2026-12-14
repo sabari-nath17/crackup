@@ -233,7 +233,7 @@ test('M1 data migrates: v1 annotations keep their code and gain a screen and def
   assert.equal(migrateIntent(m1).annotations[0].screen, 'b')
   const p = canonicalProject(base(items, m1))
   const [first, second, dup, bare] = p.intent.annotations
-  assert.equal(p.intent.schemaVersion, 2)
+  assert.equal(p.intent.schemaVersion, 3)
   assert.deepEqual(
     [first.code, first.screen, first.action, first.note],
     ['ANN-003', 'b', 'Preserve', undefined],
@@ -577,7 +577,7 @@ test('legacy and newer annotation payloads get the generic data checks', async (
     annotations: [{ id: 'old', code: 'ANN-019', target: 'f', text: { value: 'old' } }],
   }
   const future = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     annotations: [{ id: 'x', code: 'ANN-022', screen: 'f', text: { plain: 'Rich' } }],
   }
   assert.ok(validateProject(base(items, legacy)))
@@ -585,9 +585,9 @@ test('legacy and newer annotation payloads get the generic data checks', async (
   assert.equal(canonicalProject(base(items, legacy)).intent.annotations[0].code, 'ANN-019')
   assert.equal(canonicalProject(base(items, future)).intent, future)
   for (const bad of [
-    { schemaVersion: 3, annotations: [{ id: 'x', text: Infinity }] },
+    { schemaVersion: 4, annotations: [{ id: 'x', text: Infinity }] },
     { schemaVersion: 1, annotations: [{ code: 'ANN-001', text: NaN }] },
-    { schemaVersion: 3, annotations: [{ id: 'x', text: { css: 'url(evil)' } }] },
+    { schemaVersion: 4, annotations: [{ id: 'x', text: { css: 'url(evil)' } }] },
     { schemaVersion: 1, annotations: [{ code: 'ANN-001', style: 'url(evil)' }] },
   ])
     assert.throws(() => validateProject(base(items, bad)), /Invalid/, JSON.stringify(bad))
@@ -612,7 +612,7 @@ test('legacy and newer annotation payloads get the generic data checks', async (
     { ...base(items, future), id: 'n' },
   ])
   const [l, n] = (await exchange({ code }, 'GET')).projects
-  assert.equal(l.intent.schemaVersion, 2)
+  assert.equal(l.intent.schemaVersion, 3)
   assert.deepEqual(n.intent, future)
 })
 
@@ -712,15 +712,13 @@ test('A: lifecycle edits at capacity are refused, ratios keep full precision and
   assert.equal(intentCost(full), limits.total)
   assert.equal(intentProblem(full, items), '')
   // Replacing the screenshot adds aspect and alignment, which would not re-import.
-  const replaced = replaceShot(full, 'f', 0.5, 500 / 800)
-  assert.ok(intentCost(replaced) > limits.total)
-  assert.match(intentProblem(replaced, items), /as much intent/)
-  assert.equal(validIntent(replaced, items), false)
+  // The pure helper refuses on its own, whoever calls it.
+  assert.throws(() => replaceShot(full, 'f', 0.5, 500 / 800), (e) => e.name === 'IntentCapacity')
   // Room for the replacement but not its dismissal.
   const roomy = { ...bare, groups: [{ fill: new Array(limits.total - intentCost(bare) - 2 - 4).fill(0) }] }
   const once = replaceShot(roomy, 'f', 0.5, 500 / 800)
   assert.equal(intentProblem(once, items), '')
-  assert.match(intentProblem(dismissAlignment(once, 'f'), items), /as much intent/)
+  assert.throws(() => dismissAlignment(once, 'f'), /as much intent/)
   // Every accepted lifecycle result exports, re-imports and seals.
   const file = { ...base(items, once) }
   const back = await readProject(new Blob([JSON.stringify(file)]))
