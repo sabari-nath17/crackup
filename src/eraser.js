@@ -144,7 +144,20 @@ export function erase(d, p, setGhost) {
     const cuts = d.changes.get(o) ?? []
     const w = o.w || 0.001,
       h = o.h || 0.001
-    cuts.push([a.x / w, a.y / h, r / w, r / h, b.x / w, b.y / h])
+    // Extend the previous cut while the sweep stays nearly straight, so a long
+    // gesture stores a few segments instead of one per pointer sample.
+    const run = (d.runs ??= new Map()).get(o)
+    if (run?.end === last && run.cut === cuts.at(-1) && straight(run, b, r)) {
+      run.cut[4] = b.x / w
+      run.cut[5] = b.y / h
+      run.via.push(b)
+    } else {
+      const cut = [a.x / w, a.y / h, r / w, r / h, b.x / w, b.y / h]
+      cuts.push(cut)
+      d.runs.set(o, { cut, from: a, via: [b] })
+    }
+    d.runs.get(o).end = p
+    d.built?.delete(o)
     d.changes.set(o, cuts)
   }
   d.points.push(p)
@@ -154,13 +167,40 @@ export function erase(d, p, setGhost) {
       setGhost({ items: erasedItems(d) })
     })
 }
+// Every skipped sample must stay within a small fraction of the radius of the
+// merged segment. The bounded run keeps the check cheap.
+const tolerance = 0.06
+function straight(run, b, r) {
+  if (run.via.length >= 48) return false
+  const { from: a } = run,
+    dx = b.x - a.x,
+    dy = b.y - a.y,
+    len = Math.hypot(dx, dy)
+  if (!len) return true
+  for (const q of run.via) {
+    const t = ((q.x - a.x) * dx + (q.y - a.y) * dy) / (len * len)
+    if (t < 0 || t > 1) return false
+    if (Math.abs((q.x - a.x) * dy - (q.y - a.y) * dx) / len > tolerance * r) return false
+  }
+  return true
+}
+// Reuse each erased layer until its cuts change, so unchanged layers keep their
+// identity and skip rendering while the gesture continues.
 export function erasedItems(d) {
   if (!d.rebuild) return d.next
   d.rebuild = false
+  const built = (d.built ??= new Map())
   const result = []
   for (const o of d.start) {
     const edits = d.changes.get(o)
-    if (edits !== null) result.push(edits ? { ...o, cuts: [...(o.cuts || []), ...edits] } : o)
+    if (edits === null) continue
+    if (!edits) {
+      result.push(o)
+      continue
+    }
+    let next = built.get(o)
+    if (!next) built.set(o, (next = { ...o, cuts: [...(o.cuts || []), ...edits.map((c) => [...c])] }))
+    result.push(next)
   }
   return (d.next = result)
 }

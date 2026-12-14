@@ -985,7 +985,16 @@ async function start() {
     )
     return
   }
-  if (location.hash === '#pad' || location.hash.startsWith('#pad=')) {
+  // ?pad without a fragment is the pad's Home Screen start address.
+  const padPage = location.hash === '#pad' || location.hash.startsWith('#pad=')
+  if (padPage || new URLSearchParams(location.search).has('pad')) {
+    document.documentElement.classList.add('pad-page')
+    // Add to Home Screen then installs the pad, not the editor. The pad pads
+    // its toolbars by the safe area, so it can draw under the status bar.
+    document.querySelector('link[rel=manifest]')?.setAttribute('href', '/pad.webmanifest')
+    document
+      .querySelector('meta[name=apple-mobile-web-app-status-bar-style]')
+      ?.setAttribute('content', 'black-translucent')
     const { DrawingPad } = await import('./DrawingPad')
     createRoot(document.getElementById('root')).render(
       <FontProvider>

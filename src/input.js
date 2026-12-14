@@ -93,6 +93,13 @@ export function touchViewport() {
     'ontouchstart' in window
   )
 }
+// Lets CSS keep host overlays out of the way during a gesture.
+function marking(on) {
+  const data = globalThis.document?.documentElement.dataset
+  if (!data) return
+  if (on) data.drawing = ''
+  else delete data.drawing
+}
 export function useCanvas(E) {
   const {
     setCam,
@@ -202,6 +209,7 @@ export function useCanvas(E) {
     state.drag?.preview?.clear()
     resetDrag(state.drag)
     state.drag = null
+    marking(false)
     setGhost(null)
     setHover(null)
   }
@@ -357,6 +365,7 @@ export function useCanvas(E) {
       if (E.selected?.length && inside(p, box(E.selected), 3 / cam.z)) o = E.selected[0]
       else if (!o || !ids.includes(o.id)) t = state.lastPen
     }
+    marking(true)
     const drag = (state.drag = {
       p,
       v,

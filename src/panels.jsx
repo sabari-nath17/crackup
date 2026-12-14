@@ -21,6 +21,7 @@ import {
   MoveUpRight,
   PenTool,
   Settings2,
+  Expand,
   Tablet,
   Focus,
   Image,
@@ -53,6 +54,7 @@ import {
 import { B } from './ui'
 import { Scene } from './art'
 import { PadPairing } from './padHost'
+import { fullscreenActive, fullscreenHint, fullscreenSupported, installed, toggleFullscreen } from './fullscreen'
 import { PencilTest } from './PencilTest'
 import { elements } from './catalog'
 import { kits } from './kits'
@@ -1156,6 +1158,17 @@ export function Panel({ E: e }) {
             <Row icon={Settings2} onClick={() => go('canvas')}>
               Canvas & input
             </Row>
+            {!installed() && (
+              <Row
+                icon={Expand}
+                onClick={async () => {
+                  close()
+                  if (!fullscreenSupported() || !(await toggleFullscreen())) e.notify(fullscreenHint)
+                }}
+              >
+                {fullscreenActive() ? 'Exit full screen' : 'Full screen'}
+              </Row>
+            )}
             {e.guest ? (
               <Row icon={PenTool} onClick={e.back}>Quick Draw</Row>
             ) : (
@@ -1346,6 +1359,17 @@ export function Panel({ E: e }) {
             <Row icon={Settings2} onClick={() => go('canvas')}>
               Canvas & input
             </Row>
+            {!installed() && (
+              <Row
+                icon={Expand}
+                onClick={async () => {
+                  close()
+                  if (!fullscreenSupported() || !(await toggleFullscreen())) e.notify(fullscreenHint)
+                }}
+              >
+                {fullscreenActive() ? 'Exit full screen' : 'Full screen'}
+              </Row>
+            )}
           </>
         )}
         {k === 'layers' && <LayerList E={e} />}

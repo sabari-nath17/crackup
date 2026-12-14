@@ -6,6 +6,7 @@ import { recognized, toInk } from './input'
 import { startPreview } from './liveInk'
 import { startErase, erase, erasedItems } from './eraser'
 import { connectPad, invite } from './padLink'
+import { padStats } from './padStats'
 import { applyDelta, canvasPrefs, editDelta } from './padEdits'
 import './pad.css'
 
@@ -15,6 +16,7 @@ function check(test) {
 }
 
 function clear(s) {
+  if (s.draft?.eraser?.raf != null) cancelAnimationFrame(s.draft.eraser.raf)
   s.draft?.preview?.clear()
   s.draft = null
   if (s.tip.current) s.tip.current.hidden = true
@@ -73,6 +75,7 @@ function receive(s, m) {
     if (e.locked || e.camera.live.dragging()) return
     const { x, y, scale } = m
     check(finite(x) && finite(y) && finite(scale, 100) && scale > 0)
+    s.heard = { x, y, scale }
     const { clientWidth: w, clientHeight: h } = e.canvas.current
     const z = clamp(scale * Math.min(w, h), 0.04, 6)
     e.setCam({ x: w / 2 - x * z, y: h / 2 - y * z, z })
@@ -110,6 +113,15 @@ function receive(s, m) {
     const pt = { x: p.x, y: p.y, pointerType: p.pointerType === 'pen' ? 'pen' : 'touch' }
     for (const key of ['pressure', 'tiltX', 'tiltY', 'twist']) if (finite(p[key], 360)) pt[key] = p[key]
     d.points.push(pt)
+    // Erase as samples arrive so lifting the pen does not replay the whole
+    // gesture in one long task. A changed document restarts from scratch.
+    if (d.tool === 'eraser') {
+      if (!d.eraser) {
+        d.eraser = { points: [pt], start: e.items }
+        startErase(d.eraser, e.items, d.size / 2, { partial: d.partial })
+      }
+      erase(d.eraser, pt, () => {})
+    }
   }
   if (finite(m.pressure, 1)) d.points[0].pressure = m.pressure
   const point = d.points.at(-1)
@@ -141,17 +153,25 @@ function receive(s, m) {
   clear(s)
   let items
   if (d.tool === 'eraser') {
-    const eraser = { points: [d.points[0]], start: e.items }
-    startErase(eraser, e.items, d.size / 2, { partial: d.partial })
-    for (const sample of d.points) erase(eraser, sample, () => {})
-    if (eraser.raf != null) cancelAnimationFrame(eraser.raf)
+    let eraser = d.eraser
+    if (eraser?.raf != null) cancelAnimationFrame(eraser.raf)
+    if (eraser?.start !== e.items) {
+      eraser = { points: [d.points[0]], start: e.items }
+      startErase(eraser, e.items, d.size / 2, { partial: d.partial })
+      for (const sample of d.points) erase(eraser, sample, () => {})
+      if (eraser.raf != null) cancelAnimationFrame(eraser.raf)
+    }
     if (eraser.changes.size) items = erasedItems(eraser)
   } else {
     const mark = (m.shape && recognized(d)) || toInk(d.points, d.tool, d.size, d.color, d.opacity)
     items = [...e.items, { ...mark, id: uid() }]
   }
+  // The acknowledgement travels inside the resulting scene message, so the pad
+  // retires its temporary mark in the same render that shows the Mac copy.
+  s.ack = m.id
   if (items) flushSync(() => e.commit({ items }))
-  s.send({ type: 'ack', id: m.id })
+  if (s.ack != null) s.send({ type: 'ack', id: s.ack })
+  s.ack = null
 }
 
 function share(s) {
@@ -179,6 +199,7 @@ function share(s) {
     }
     s.send({
       type: 'scene',
+      ack: s.ack ?? undefined,
       revision: s.revision,
       receipt: s.receipt,
       start: project.start,
@@ -191,6 +212,7 @@ function share(s) {
       undo: !!history.past.length,
       redo: !!history.future.length,
     })
+    s.ack = null
     Object.assign(s, {
       items,
       settings,
@@ -202,12 +224,16 @@ function share(s) {
   }
   const { clientWidth: w, clientHeight: h } = canvas.current
   if (w && h && (s.cam !== cam || s.w !== w || s.h !== h)) {
-    s.send({
+    const view = {
       type: 'view',
       x: (w / 2 - cam.x) / cam.z,
       y: (h / 2 - cam.y) / cam.z,
       scale: cam.z / Math.min(w, h),
-    })
+    }
+    // Do not echo a view the pad just sent. It already shows it.
+    const v = s.heard,
+      near = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b))
+    if (!(v && near(v.x, view.x) && near(v.y, view.y) && near(v.scale, view.scale))) s.send(view)
     Object.assign(s, { cam, w, h })
   }
 }
@@ -235,13 +261,16 @@ export function usePadHost(editor) {
     s.close?.()
     const secret = invite()
     const url = location.origin + location.pathname + '?pad#pad=' + secret
+    s.stats?.stop()
+    s.stats = padStats()
     s.close = connectPad({
       host: true,
+      stats: s.stats,
       secret,
       status(phase, error) {
         if (phase !== 'live') {
           clear(s)
-          s.send = s.items = s.cam = s.previous = null
+          s.send = s.items = s.cam = s.previous = s.heard = s.ack = null
           s.compact = false
         }
         if (!s.mounted) return
@@ -305,7 +334,7 @@ export function PadPairing({ pad }) {
           {qr && <img className="pair-qr" src={qr} alt="Scan to connect the drawing pad" />}
           <p>
             Open the link in Safari on the same Wi-Fi. Keep this tab open. This private link works once and
-            expires in 3 minutes.
+            expires in 3 minutes. In the Crackup Pad Home Screen app, paste the copied link instead.
           </p>
           <input aria-label="Pairing link" readOnly value={url} onFocus={(e) => e.target.select()} />
           <button

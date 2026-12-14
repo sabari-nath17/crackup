@@ -61,3 +61,48 @@ test('large sketches retain unicode, ordering and stroke messages under backpres
   assert.deepEqual(output, [scene, { type: 'finish' }])
   assert.ok(sizes.length > 10 && Math.max(...sizes) < 65536)
 })
+
+test('camera and heartbeat messages overtake a large transfer without breaking it', () => {
+  const output = []
+  const d = {
+    readyState: 'open',
+    bufferedAmount: 0,
+    sent: [],
+    send(data) {
+      this.sent.push(data)
+    },
+  }
+  const send = packets(d, (m) => output.push(m), assert.fail)
+  const scene = { type: 'scene', name: 'x'.repeat(200000) }
+  d.bufferedAmount = 200000
+  send(scene)
+  send({ type: 'ack', id: 1 })
+  send({ type: 'ping', t: 5 })
+  send({ type: 'view', x: 1, y: 2, scale: 0.01 })
+  // Only priority frames leave while the bulk buffer is above its limit.
+  assert.deepEqual(
+    d.sent.map((c) => c[0]),
+    ['!', '!'],
+  )
+  d.bufferedAmount = 0
+  d.onbufferedamountlow()
+  const deliver = (list) => list.forEach((data) => d.onmessage({ data }))
+  // Interleave a priority frame between the chunks of the scene.
+  const chunks = d.sent.slice(2)
+  deliver([chunks[0], '!' + JSON.stringify({ type: 'pong', t: 1 }), ...chunks.slice(1)])
+  deliver(d.sent.slice(0, 2))
+  assert.deepEqual(
+    output.map((m) => m.type),
+    ['pong', 'scene', 'ack', 'ping', 'view'],
+  )
+  assert.equal(output[1].name.length, 200000)
+})
+
+test('a pasted pairing link or bare code yields the invitation secret', async () => {
+  const { pairingCode } = await import('../src/padLink.js')
+  const code = 'ab'.repeat(24)
+  assert.equal(pairingCode('https://crackup-studio.netlify.app/?pad#pad=' + code), code)
+  assert.equal(pairingCode('  ' + code.toUpperCase() + '\n'), code)
+  assert.equal(pairingCode('https://example.org/?pad#pad=' + code + 'ff'), null)
+  assert.equal(pairingCode('hello'), null)
+})

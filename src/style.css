@@ -1128,3 +1128,26 @@ body:has(script[data-nf-variant='public']) {
     line-height: 1.35;
   }
 }
+
+/* Netlify's free tier always injects a "Powered by Netlify" badge
+   (iframe#nl-badge-frame, fixed bottom right) and offers no setting to remove
+   it. Keep it visible, but on drawing surfaces let touches pass through to the
+   app and hide it while a stroke or drag is in progress. Element full screen
+   leaves it out entirely. */
+body:has(.studio) #nl-badge-frame {
+  pointer-events: none !important;
+}
+html[data-drawing] #nl-badge-frame {
+  visibility: hidden !important;
+}
+@media (min-width: 1010px) {
+  body:has(script[data-nf-variant='public']) .pad-tools {
+    padding-right: max(214px, env(safe-area-inset-right));
+  }
+}
+#root:fullscreen .pad-tools {
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+#root:fullscreen .studio {
+  height: 100dvh;
+}

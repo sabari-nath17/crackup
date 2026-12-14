@@ -2,6 +2,35 @@
 
 Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
 
+## iPad pad latency, eraser load and full screen, 14 December 2026
+
+Measured with [padStress.spec.js](../tests/padStress.spec.js): a Chrome Mac paired with a Playwright WebKit pad at 1024 × 1366 and 2× density over a real data channel on one Mac. The opt-in diagnostics (`?paddiag`) recorded both ends. "Before" is `0a86d2b` with only the counters added. The 60 s erase drew 240 strokes on the Mac, then ran six 8.3 s partial-erase gestures and one 10 s whole-stroke gesture, two pen samples every 8 ms. Lift → ack is the time from the pad sending `finish` to receiving the Mac's confirmation. RTT uses the new 2 s heartbeat through the same channel.
+
+| 60 s continuous erase | Before | After |
+| --- | --- | --- |
+| Pad → Mac messages per second | 40.3 | 28.4 (moves batched per frame, plus heartbeats) |
+| Pad → Mac bytes per second | 6,540 | 11,204 |
+| Mac → pad bytes per second | 216,955 (17 MB of scene echoes) | 12,173 |
+| Max bufferedAmount, Mac | 274,023 | 132,011 |
+| Lift → ack p50 / p95 | 1,342 / 4,538 ms | 120 / 217 ms |
+| Longest pad frame gap / p95 | 3,404 / 150 ms | 113 / 46 ms |
+| Longest Mac task | 661 ms | 199 ms |
+| Stored cuts / document size after | 16,405 / 2.37 MB | 3,559 / 0.84 MB |
+| ICE disconnects | 0 | 0 |
+| Mac copy equals a standalone erase of the received samples | yes | yes |
+
+| 40 pen strokes, 0.4 s each | Before | After |
+| --- | --- | --- |
+| Pad → Mac messages per second | 149.4 | 30.5 |
+| Pad → Mac bytes per second | 28,964 | 19,806 |
+| First local ink after contact p50 / p95 | 20 / 34 ms | 16 / 33 ms |
+| Lift → ack p50 / p95 | 16 / 23 ms | 17 / 21 ms |
+| Longest pad frame gap | 57 ms | 46 ms |
+
+Causes: the pad rebuilt every erased layer each frame with one cut per pointer sample, so masks and the document grew without bound. After each gesture the Mac echoed every cut layer in full, including its path. The pad then showed the old strokes until that echo arrived, and the Mac replayed the whole gesture in one task on lift. Each pen sample became its own message. Local pen ink never waited on the network. The desktop runs did not reproduce the disconnect. On a slower iPad, frame stalls of several seconds plus megabyte echoes are the likely trigger, and the old 8 s ICE timer ended sessions that were still receiving data.
+
+[padScreen.spec.js](../tests/padScreen.spec.js) pairs from `/?pad` by pasting the link and checks inert chrome. It also checks that a stand-in for Netlify's badge ignores touches and hides during a stroke, that the canvas keeps a 10 px edge gutter at 1024 × 1366 and 1366 × 1024, and that the Mac editor enters and leaves full screen. Playwright's WebKit has no element full screen, so the pad test checks the fallback hint. Actual iPad Safari, Home Screen launch and Wi-Fi remain unmeasured.
+
 ## Paired Studio and image layout, 14 December 2026
 
 - The [queue tests](../tests/padEdits.test.mjs) cover every frame and element, invalid references, stale edits and a 100-edit burst. With a simulated 50 ms receipt delay, appending 100 rectangles took 5,132 ms to drain with the serial queue in `339056e` and 664 ms with eight requests in flight. Both runs ended with 100 rectangles. This isolated comparison excludes rendering, real Wi-Fi, persistence and physical Pencil latency.

@@ -24,6 +24,9 @@ export function editDelta(before, after) {
       const prior = before.items[i]
       if (item.type === 'image' && prior?.id === item.id && prior.src === item.src)
         patch.push([i, { ...item, src: i }])
+      // Erasing only appends cuts. Send the new cuts, not the stroke again.
+      else if (prior?.id === item.id && addsCuts(prior, item))
+        patch.push([i, { id: item.id, cutsFrom: i, cuts: item.cuts.slice(prior.cuts?.length || 0) }])
       else patch.push([i, old?.get(item) ?? item])
     })
     if (patch.length || before.items.length !== after.items.length) {
@@ -34,7 +37,24 @@ export function editDelta(before, after) {
   return Object.keys(delta).length ? delta : null
 }
 
+function addsCuts(prior, item) {
+  const a = prior.cuts || [],
+    b = item.cuts
+  if (!Array.isArray(b) || b.length <= a.length || a.some((cut, i) => b[i] !== cut)) return false
+  const keys = Object.keys(item)
+  if (keys.length !== Object.keys(prior).length + (prior.cuts ? 0 : 1)) return false
+  return keys.every((k) => k === 'cuts' || item[k] === prior[k])
+}
+
+// Rebuild a layer sent by reference: a photo that kept its source, or a
+// stroke that gained eraser cuts.
 export function restoreImage(previous, item) {
+  if (item && Number.isInteger(item.cutsFrom)) {
+    const prior = previous[item.cutsFrom]
+    check(prior && String(prior.id) === String(item.id) && Array.isArray(item.cuts))
+    check(Object.keys(item).length === 3)
+    return { ...prior, cuts: [...(prior.cuts || []), ...item.cuts] }
+  }
   if (item?.type !== 'image' || !Number.isInteger(item.src)) return item
   const prior = previous[item.src]
   check(prior?.type === 'image' && prior.id === item.id)

@@ -13,7 +13,10 @@ Crackup is a browser-based wireframing and prototyping studio. It opens an edita
 3. Scan the QR code with the iPad camera, open the link in Safari and tap **Connect to Mac**. Alternatively, copy the link and open it on the iPad. The invitation works once and expires in three minutes. Keep it private. It shares the whole open sketch, including hidden layers, and permits editing.
 4. Use the iPad toolbar to choose the pen, ink, color, width, eraser or pan tool. Tap **Finger on** to reserve drawing for the Pencil. Fingers can still pan or pinch. Undo and redo affect the Mac's sketch history. The Mac saves the sketch.
 5. Tap **Library** for frames, elements and symbols, or **Layers** to arrange the Mac sketch. **Studio** opens the full editor for text, images, shapes, prototyping and export. Tap **Quick Draw** to return to the drawing toolbar without reconnecting.
-6. Let edits finish before closing either tab. Tap **Disconnect** on the iPad, click **Disconnect iPad** in the Mac's pairing panel, or close the sketch. Make a fresh code to reconnect.
+6. Tap **Full screen** in the pad toolbar to hide Safari's bars. For a Home Screen app, open the pad, tap Share, then **Add to Home Screen**. It installs as Crackup Pad and opens full screen. In that app, click **Copy pairing link** on the Mac and paste it into the pad. The Mac's sketch menu also offers **Full screen**.
+7. Let edits finish before closing either tab. Tap **Disconnect** on the iPad, click **Disconnect iPad** in the Mac's pairing panel, or close the sketch. Make a fresh code to reconnect.
+
+The public site runs on Netlify's free tier, which always shows a "Powered by Netlify" badge that cannot be turned off. On the canvas and the pad, touches pass through it and it hides during a stroke. Full screen leaves it out. For link diagnostics, add `?paddiag` to the address on both devices, or set `localStorage['crackup.paddiag'] = '1'`. The counters stay in memory as `crackupPadStats` and never include content or the pairing link.
 
 Keep both tabs open and awake. Pairing needs internet and the direct WebRTC connection needs local network access. Guest networks with device isolation can block it. If pairing fails, allow local network access, use Chrome on the Mac, and make a new link. Two WebKit sessions on a single test computer timed out. No camera, microphone or screen sharing permission is required by the app. See [connection details](study/architecture.md#ipad-drawing-pad).
 
@@ -103,7 +106,7 @@ CLOUD_STRESS=1 npx playwright test tests/cloud.spec.js
 
 For a manual stress test, [download Solar network](study/examples/solar-network.crackup) and use **Projects → Import sketch**. Its 120 linked screens contain 19,200 editable layers. Each automated stress run starts with an isolated browser profile, generates this layout, adds 800 strokes, checks navigation and history, and verifies the project after autosave, reload, download and reimport. Set `STRESS_URL` to change the target origin. The test uses local storage on that origin and leaves cloud sync off. See the [performance results](study/verification.md#large-project-stress-test).
 
-Browser tests use installed Google Chrome and Playwright WebKit. The default cloud test runs the real function handler against a temporary in-memory store. For an end-to-end test against a deployed site, set `CLOUD_TEST_URL` to its HTTPS origin and run `npx playwright test tests/cloud.spec.js`. It creates a random test library and removes its contents on success.
+Browser tests use installed Google Chrome and Playwright WebKit. Set `PORT` to run them beside another checkout's dev server. `PAD_ERASE_SECONDS` shortens the paired erase stress test. The default cloud test runs the real function handler against a temporary in-memory store. For an end-to-end test against a deployed site, set `CLOUD_TEST_URL` to its HTTPS origin and run `npx playwright test tests/cloud.spec.js`. It creates a random test library and removes its contents on success.
 
 ## Release workflow
 

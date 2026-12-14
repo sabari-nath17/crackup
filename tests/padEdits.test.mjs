@@ -105,3 +105,22 @@ test('moving a photo sends geometry only while replacing its content includes ne
   const patch = editDelta(doc, { items: [replacement] })
   assert.equal(patch.patch[0][1].src, replacement.src)
 })
+
+test('erasing sends only the new cuts and the receiver rebuilds the stroke', async () => {
+  const { editDelta, restoreImage } = await import('../src/padEdits.js')
+  const ink = { id: 'a', type: 'ink', x: 0, y: 0, w: 10, h: 10, d: 'M0 0L10 10'.repeat(500), vw: 10, vh: 10 }
+  const cut = [0.1, 0.1, 0.2, 0.2, 0.5, 0.5]
+  const after = { ...ink, cuts: [cut] }
+  const delta = editDelta({ items: [ink] }, { items: [after] })
+  assert.deepEqual(delta.patch, [[0, { id: 'a', cutsFrom: 0, cuts: [cut] }]])
+  assert.ok(JSON.stringify(delta).length < 100)
+  assert.deepEqual(restoreImage([ink], delta.patch[0][1]), after)
+  const more = { ...after, cuts: [cut, [0, 0, 0.1, 0.1, 1, 1]] }
+  assert.deepEqual(editDelta({ items: [after] }, { items: [more] }).patch[0][1].cuts, [
+    [0, 0, 0.1, 0.1, 1, 1],
+  ])
+  // Any other change sends the full layer.
+  const moved = { ...after, x: 4 }
+  assert.equal(editDelta({ items: [ink] }, { items: [moved] }).patch[0][1], moved)
+  assert.throws(() => restoreImage([{ ...ink, id: 'b' }], delta.patch[0][1]))
+})

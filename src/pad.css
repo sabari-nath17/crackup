@@ -308,3 +308,77 @@
     gap: 0;
   }
 }
+
+/* Pin the pad to the screen. Nothing scrolls, bounces or sits around it. */
+html.pad-page,
+html.pad-page body {
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #f6f5fc;
+}
+.pad-studio {
+  position: fixed;
+  inset: 0;
+  height: auto;
+}
+/* No selection, callouts, magnifier or double-tap zoom on pad chrome. */
+.pad-studio,
+.pad-welcome,
+.pad-studio *,
+.pad-welcome * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.pad-head,
+.pad-tools,
+.pad-welcome {
+  touch-action: manipulation;
+}
+.pad-studio input,
+.pad-welcome input {
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* Keep strokes away from the screen edges, where Safari's bars and system
+   swipes live. Touches in the gutter land on the frame, not the sketch. */
+.pad-studio > .stage {
+  margin: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+  border-inline: 1px solid #e6e3f3;
+}
+.pad-studio {
+  background: #f6f5fc;
+}
+.pad-entry {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+.pad-entry input {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #f3f1fa;
+  font-size: 16px;
+}
+.pad-entry button:not(.pair-action) {
+  min-height: 40px;
+  gap: 8px;
+  color: #6627bd;
+  font-weight: 600;
+}
+.pad-entry [role='alert'] {
+  color: #ad3428;
+}
+#root:fullscreen {
+  width: 100%;
+  height: 100%;
+  background: #f6f5fc;
+}
+/* Kept separate: an unknown pseudo-class would drop the whole rule. */
+#root:-webkit-full-screen {
+  width: 100%;
+  height: 100%;
+  background: #f6f5fc;
+}
