@@ -1,6 +1,6 @@
 import { test, expect, chromium, webkit } from '@playwright/test'
 test.use({
-  baseURL: process.env.STRESS_URL || 'http://localhost:5173',
+  ...(process.env.STRESS_URL ? { baseURL: process.env.STRESS_URL } : {}),
   viewport: { width: 1340, height: 900 },
   serviceWorkers: 'block',
 })

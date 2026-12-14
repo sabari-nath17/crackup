@@ -51,6 +51,10 @@ function outline(t) {
         }
       }
     }
+  } else if (o.type === 'image' && Array.isArray(o.crop) && o.crop.length === 4) {
+    // Only the visible part of a cropped screenshot can be hit.
+    const [cx, cy, cw, ch] = o.crop
+    path.rect(cx * w, cy * h, cw * w, ch * h)
   } else path.rect(0, 0, w, h)
   return path
 }

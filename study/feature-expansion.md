@@ -70,7 +70,16 @@ A worker may not report a milestone done until all of these hold:
 - `orphaned` is derived in `ensureScreens` on every commit and history step: it is set exactly while the annotation's frame is absent. Hidden frames do not orphan.
 - A screen's `alignment: { previous, next }` stores aspect ratios (width / height). It is compared with the shape the annotations were placed on, so a second replacement does not reset it. The compiler (M5) should report it as alignment drift.
 - Image crops are `item.crop = [x, y, w, h]` of the image box. Selection bounds and the eraser still use the full image box.
-- Duplicating a frame does not copy its annotations. The pad never receives intent, and the pad Studio hides the Annotate tool.
+- Duplicating a frame copies its attached annotations with new IDs and ANN codes and remaps their `ink`. Pasting artwork does not. The pad never receives intent, and the pad Studio hides the Annotate tool.
+- Review fixes. `intentCost(intent)` counts every annotation as orphaned and every screen as deleted. Imports, cloud and edits all check this cost on the canonical result after defaults and reconciliation, so deleting and restoring frames never changes it. Codes have one spelling (`canonicalCode`): at least three digits and no extra leading zeros. Aliases and duplicate annotation IDs are refused at import and repaired at storage boundaries.
+- A screen has `aspect`, the baseline ratio the annotations were placed on, and `alignment: { previous, next, dismissed? }` while drift from it exceeds 5%. `replaceShot` measures from the baseline. A screen without annotations adopts the new ratio. The replacement records its warning on the screen it was invoked from, or else the innermost frame holding the image.
+- Preserve has `protectedProperties` (empty means every property), and the `protects` edge reports `{ scopes, properties, region }`. An empty `protects` still means every scope.
+- Frame rotation: `toLocal`, `toWorld`, `localDelta`, `localBounds` and `worldBounds` in `intent.ts` are the one transform for hit-testing, region projection, drag deltas, promotion and rendering.
+- Cropped images: `visibleBox` drives selection bounds, lasso and box centres and the eraser outline. Crop editing and frame anchors use the full box.
+- The overlay draws below the frame labels, memoizes each annotation and skips annotations that are off screen. It is inert through one CSS rule whenever annotations are not the active target.
+- Legacy (pre-migration) and newer-schema annotation records get the generic bounded data checks. The plain-text exception for `text` applies only to the supported schema.
+- Undo history keeps at most 32 MiB of replaced screenshots (`src/history.js`), and identical bytes share one string.
+- Playwright writes to `test-results/playwright/`. Every spec uses the central `PORT` base URL unless `STRESS_URL` is set.
 
 ## Working method
 
@@ -81,7 +90,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | # | Status | Commit |
 | --- | --- | --- |
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
-| 2 | Done | 134f372 |
+| 2 | Done (review fixes) | 134f372, see `git log` for the review fixes |
 | 3 | Planned | |
 | 4 | Planned | |
 | 5 | Planned | |

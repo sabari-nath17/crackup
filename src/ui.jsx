@@ -48,6 +48,7 @@ import {
 } from 'lucide-react'
 import { center, box, purple, inFrame, penTools } from './model'
 import { Scene } from './art'
+import { visibleBox } from './intent.ts'
 const InsideBar = React.createContext(false)
 export function B({ name, icon: Icon, onClick, active, children, className = '', ...rest }) {
   const Control = React.useContext(InsideBar) ? ToolbarButton : Button
@@ -324,7 +325,7 @@ export function Overlays({ E: e }) {
 }
 export function Selection({ E: e, display }) {
   if (!e.ids.length || e.focus) return null
-  const b = box(display === e.items ? e.selected : display.filter((o) => e.selectedIds.has(o.id))),
+  const b = box((display === e.items ? e.selected : display.filter((o) => e.selectedIds.has(o.id))).map(visibleBox)),
     z = e.cam.z
   const pad = 4 / z
   const [x, y, w, h] = [b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad]

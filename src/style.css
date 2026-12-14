@@ -1380,3 +1380,9 @@ body:has(script[data-nf-variant='public']) {
   min-height: 38px;
   margin: 4px 0 8px;
 }
+/* When annotations are not the active target the whole overlay is inert. CSS
+   beats every presentation attribute below it, so no child can opt back in. */
+.notes.inert,
+.notes.inert * {
+  pointer-events: none !important;
+}

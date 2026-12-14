@@ -76,7 +76,7 @@ import {
   scopes,
   properties,
   propertyPattern,
-  setAlignment,
+  dismissAlignment,
   cropOf,
 } from './intent.ts'
 import { label as enumLabel, noteColor, noteNumber } from './annotations'
@@ -777,7 +777,13 @@ function Screen({ E: e, frame }) {
     )
   if (!e.intent) return null
   const s = screenInfo(e.intent, frame)
-  const set = (k) => (v) => e.commit({ intent: setScreen(e.intent, frame.id, { [k]: v }) })
+  const set = (k) => (v) => {
+    try {
+      e.commit({ intent: setScreen(e.intent, frame.id, { [k]: v }) })
+    } catch (error) {
+      e.notify(error.message)
+    }
+  }
   const label = (f) => screenInfo(e.intent, f).code + ' · ' + screenInfo(e.intent, f).name
   const options = [['', 'None'], ...choices.map((f) => [String(f.id), label(f)])]
   // Keep a current link visible even when its target is hidden or gone, so it
@@ -837,7 +843,7 @@ function Screen({ E: e, frame }) {
         Viewport {s.viewport}
         {s.device && <> · {s.device}</>}
       </p>
-      {screens[String(frame.id)]?.alignment && (
+      {screens[String(frame.id)]?.alignment && !screens[String(frame.id)].alignment.dismissed && (
         <div className="alignment-warning" role="status">
           <p>
             The screenshot changed shape (aspect {screens[String(frame.id)].alignment.previous} →{' '}
@@ -845,14 +851,14 @@ function Screen({ E: e, frame }) {
           </p>
           <Button
             className="row"
-            onClick={() => e.commit({ intent: setAlignment(e.intent, frame.id, null) })}
+            onClick={() => e.commit({ intent: dismissAlignment(e.intent, frame.id) })}
           >
             Dismiss
           </Button>
         </div>
       )}
       {e.screenImage(frame) && (
-        <Row icon={ImageUp} onClick={() => e.replaceImage(e.screenImage(frame))}>
+        <Row icon={ImageUp} onClick={() => e.replaceImage(e.screenImage(frame), frame)}>
           Replace screenshot
         </Row>
       )}
@@ -949,11 +955,25 @@ const strictness = { strict: 'Strict', flexible: 'Flexible' }
 // The inspector for one annotation. Each change is one undo entry.
 function NoteInspector({ E: e }) {
   const a = e.selectedNote
+  const first = useRef()
+  // Opening from the Annotations list moves keyboard focus here.
+  useEffect(() => {
+    if (e.inspectorFocus.current && first.current) {
+      e.inspectorFocus.current = false
+      first.current.focus()
+    }
+  }, [a?.id])
   if (!a) return <p>Select an annotation on the canvas or in the Annotations panel.</p>
   const set = (changes) => e.editNote(a.id, changes)
   const screen = e.intent.screens[a.screen]
   const frame = e.frames.find((f) => String(f.id) === a.screen)
   const pin = a.region[2] === 0 && a.region[3] === 0
+  // Preserve: an empty scope list protects every scope and an empty property
+  // list protects every property. The chips show that effective state.
+  const preserve = a.action === 'Preserve'
+  const scopesShown = a.protects.length && a.protects.length < scopes.length ? a.protects : ['all', ...scopes]
+  const listKey = preserve ? 'protectedProperties' : 'affects'
+  const list = a[listKey]
   const pct = (n) => Math.round(n * 100) + '%'
   return (
     <section className="note-inspector" aria-label="Annotation">
@@ -962,7 +982,14 @@ function NoteInspector({ E: e }) {
         <code>{a.code}</code>
         {a.orphaned ? ' · Orphaned' : screen?.code ? ' · ' + screen.code + (frame ? ' ' + frame.name : '') : ''}
       </h4>
-      <Pick label="Action" values={actions} value={a.action} change={(action) => set({ action })} />
+      <label>
+        Action
+        <select ref={first} value={a.action} onChange={(ev) => set({ action: ev.target.value })}>
+          {actions.map((v) => (
+            <option key={v}>{v}</option>
+          ))}
+        </select>
+      </label>
       <label className="notes">
         Text
         <textarea
@@ -995,11 +1022,30 @@ function NoteInspector({ E: e }) {
       />
       <Pick label="Priority" values={priorities} labels={Object.fromEntries(priorities.map((v) => [v, enumLabel(v)]))} value={a.priority} change={(priority) => set({ priority })} />
       <Pick label="Status" values={statuses} labels={Object.fromEntries(statuses.map((v) => [v, enumLabel(v)]))} value={a.status} change={(status) => set({ status })} />
+      {preserve && (
+        <Chips
+          label="Protect"
+          values={['all', ...scopes]}
+          chosen={scopesShown}
+          change={(next) => {
+            if (next.includes('all') && !scopesShown.includes('all')) return set({ protects: [...scopes] })
+            const chosen = scopes.filter((v) => next.includes(v))
+            if (!chosen.length) return e.notify('Keep at least one scope, or choose All.')
+            set({ protects: chosen })
+          }}
+          name={(v) => (v === 'all' ? 'All' : v === 'logic' ? 'Logic & data' : enumLabel(v))}
+        />
+      )}
       <Chips
-        label="Affected properties"
-        values={[...properties, ...a.affects.filter((v) => !properties.includes(v))]}
-        chosen={a.affects}
-        change={(affects) => set({ affects })}
+        label={preserve ? 'Protected properties' : 'Affected properties'}
+        values={[...(preserve ? ['all'] : []), ...properties, ...list.filter((v) => !properties.includes(v))]}
+        chosen={preserve && !list.length ? ['all'] : list}
+        change={(next) =>
+          set({
+            [listKey]: next.includes('all') && list.length ? [] : next.filter((v) => v !== 'all'),
+          })
+        }
+        name={(v) => (v === 'all' ? 'All properties' : v)}
       />
       <label>
         Other property
@@ -1016,21 +1062,12 @@ function NoteInspector({ E: e }) {
             if (ev.key !== 'Enter') return
             const v = ev.target.value.trim()
             if (!propertyPattern.test(v)) return e.notify('Use letters, numbers, spaces or dashes.')
-            if (a.affects.length >= limits.affects) return e.notify('Up to ' + limits.affects + ' properties.')
-            if (!a.affects.includes(v)) set({ affects: [...a.affects, v] })
+            if (list.length >= limits.affects) return e.notify('Up to ' + limits.affects + ' properties.')
+            if (!list.includes(v)) set({ [listKey]: [...list, v] })
             ev.target.value = ''
           }}
         />
       </label>
-      {a.action === 'Preserve' && (
-        <Chips
-          label="Protect"
-          values={scopes}
-          chosen={a.protects}
-          change={(protects) => set({ protects })}
-          name={(v) => (v === 'logic' ? 'Logic & data' : enumLabel(v))}
-        />
-      )}
       {a.orphaned && <Reattach E={e} a={a} />}
       <p>
         {pin ? 'Pin at ' + pct(a.region[0]) + ', ' + pct(a.region[1]) : 'Region ' + pct(a.region[0]) + ', ' + pct(a.region[1]) + ' · ' + pct(a.region[2]) + ' × ' + pct(a.region[3])}
@@ -1083,17 +1120,25 @@ function NotesPanel({ E: e }) {
       (!orphan || !!a.orphaned === (orphan === 'orphaned')) &&
       (!needle || (a.code + ' ' + a.action + ' ' + a.text + ' ' + a.affects.join(' ')).toLowerCase().includes(needle)),
   )
-  const allFrames = e.items.filter((o) => o.type === 'frame')
-  const groups = allFrames
-    .map((f) => [f, shown.filter((a) => !a.orphaned && a.screen === String(f.id))])
-    .filter(([, list]) => list.length)
-  const orphans = shown.filter((a) => a.orphaned)
+  // One pass groups the records by screen, then frames give the order.
+  const byScreen = new Map(),
+    orphans = []
+  for (const a of shown) {
+    if (a.orphaned) orphans.push(a)
+    else if (byScreen.has(a.screen)) byScreen.get(a.screen).push(a)
+    else byScreen.set(a.screen, [a])
+  }
+  const groups = []
+  for (const o of e.items) if (o.type === 'frame' && byScreen.has(String(o.id))) groups.push([o, byScreen.get(String(o.id))])
   const picks = (label, value, change, options) => (
     <Pick label={label} values={options.map(([v]) => v)} labels={Object.fromEntries(options)} value={value} change={change} />
   )
   const row = (a) => (
     <li key={a.id} className={e.note === a.id ? 'on' : ''}>
-      <Button className="note-row" onClick={() => (a.orphaned ? e.selectNote(a.id) : e.jumpNote(a))}>
+      <Button className="note-row" onClick={() => {
+        e.inspectorFocus.current = true
+        a.orphaned ? e.selectNote(a.id) : e.jumpNote(a)
+      }}>
         <b className="note-num" style={{ background: noteColor(a.action) }}>
           {noteNumber(a.code)}
         </b>

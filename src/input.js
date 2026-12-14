@@ -5,7 +5,7 @@ import { strokePath, detectShape, nibProfile } from './ink.js'
 import { inkPoint, appendSamples, eachSample, startPreview } from './liveInk.js'
 import { broadContact } from './pen.js'
 import { startErase, erase, erasedItems } from './eraser.js'
-import { pickScreen, regionIn } from './intent.ts'
+import { pickScreen, regionIn, localDelta, visibleBox } from './intent.ts'
 
 function vector(p, q, type) {
   return {
@@ -456,7 +456,9 @@ export function useCanvas(E) {
         cancel()
         return
       }
-      drag.bounds = box(moved)
+      // Handles follow what is visible. The transform is affine, so scaling about
+      // a cropped image's visible box still scales its whole box consistently.
+      drag.bounds = box(moved.map(visibleBox))
       const frames = moved.filter((o) => o.type === 'frame')
       drag.moving = items.filter((i) => movingIds.has(i.id) || frames.some((f) => inFrame(i, f)))
       drag.members = new Set(drag.moving)
@@ -637,9 +639,11 @@ export function useCanvas(E) {
     }
     if (t === 'note') {
       if (!d.moved) return
+      // The drag in the frame's own axes, so rotated frames move as drawn.
       const f = d.frame,
-        dx = (p.x - d.p.x) / (f.w || 1),
-        dy = (p.y - d.p.y) / (f.h || 1)
+        q = localDelta(p.x - d.p.x, p.y - d.p.y, f),
+        dx = q.x / (f.w || 1),
+        dy = q.y / (f.h || 1)
       let [x, y, w, h] = d.note.region
       if (!d.handle) {
         x = clamp(x + dx, 0, 1 - w)
@@ -784,7 +788,10 @@ export function useCanvas(E) {
           (!o.hotspot || mode === 'Prototype') &&
           !o.locked &&
           !o.hidden &&
-          (t === 'lasso' ? surrounded(center(o), d.points) : d.box && inside(center(o), d.box)),
+          // A cropped screenshot is picked by the centre of its visible part.
+          (t === 'lasso'
+            ? surrounded(center(visibleBox(o)), d.points)
+            : d.box && inside(center(visibleBox(o)), d.box)),
       )
       const groups = new Set(sel.filter((o) => o.group).map((o) => o.group))
       const picked = new Set(sel)

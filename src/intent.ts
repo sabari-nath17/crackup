@@ -107,12 +107,15 @@ export interface Screen {
   device?: string
   notes?: string
   deleted?: boolean
-  // Set when a replacement screenshot changed the aspect ratio (width / height).
+  // Aspect ratio (width / height) of the screenshot the annotations were placed on.
+  aspect?: number
+  // Present while a replacement screenshot drifts more than 5% from `aspect`.
   alignment?: Alignment
 }
 export interface Alignment {
   previous: number
   next: number
+  dismissed?: true
 }
 /** A semantic annotation on one screen. `region` is [x, y, w, h] in 0..1 of the
  * frame; a pin has w = h = 0. `orphaned` is set while its frame does not exist. */
@@ -128,6 +131,8 @@ export interface Annotation {
   status: Status
   affects: string[]
   protects: Scope[]
+  // Preserve only: properties that must not change. Empty means every property.
+  protectedProperties: string[]
   ink: string[]
   orphaned?: true
   created: number
@@ -254,6 +259,12 @@ const codeNumber = (code: unknown, kind?: Kind) => {
   return m && (!kind || m[1] === kind) && +m[2] > 0 ? +m[2] : 0
 }
 const pad = (kind: Kind, n: number) => kind + '-' + String(n).padStart(3, '0')
+/** The one accepted spelling of a code: at least three digits, no extra leading
+ * zeros. ANN-001 is canonical, ANN-0001 is an alias of it. Returns '' if invalid. */
+export const canonicalCode = (code: unknown, kind: Kind) => {
+  const n = codeNumber(code, kind)
+  return n ? pad(kind, n) : ''
+}
 const frameKeys = (items?: Item[]) =>
   items && new Set(items.filter((o) => o?.type === 'frame').map((o) => String(o.id)))
 
@@ -337,12 +348,26 @@ function cleanScreen(s: Raw): Screen {
   if (has(breakpoints, s.breakpoint)) out.breakpoint = s.breakpoint
   if (validKey(s.variantOf)) out.variantOf = s.variantOf
   if (s.deleted === true) out.deleted = true
-  if (validAlignment(s.alignment)) out.alignment = { previous: s.alignment.previous, next: s.alignment.next }
+  if (ratio(s.aspect)) out.aspect = s.aspect
+  if (validAlignment(s.alignment)) {
+    out.alignment = { previous: s.alignment.previous, next: s.alignment.next }
+    if (s.alignment.dismissed === true) out.alignment.dismissed = true
+    // An alignment always compares with the stored baseline.
+    out.aspect ??= s.alignment.previous
+  }
   return out
 }
 
 const ratio = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1e4
-const validAlignment = (a: unknown): a is Alignment => plain(a) && ratio(a.previous) && ratio(a.next)
+const validAlignment = (a: unknown): a is Alignment =>
+  plain(a) && ratio(a.previous) && ratio(a.next) && (a.dismissed == null || typeof a.dismissed === 'boolean')
+const propertyList = (v: unknown) =>
+  Array.isArray(v)
+    ? uniq(v.filter((x): x is string => typeof x === 'string' && propertyPattern.test(x))).slice(
+        0,
+        limits.affects,
+      )
+    : []
 
 /** Clamp any [x, y, w, h] to the unit square. Non-finite or missing values
  * become 0. Negative sizes become 0 (a pin). Missing regions cover the screen. */
@@ -372,13 +397,9 @@ export function cleanAnnotation(o: Raw, frames?: Set<string>): Annotation {
     strict: o.strict === true,
     priority: has(priorities, o.priority) ? o.priority : 'normal',
     status: has(statuses, o.status) ? o.status : 'open',
-    affects: Array.isArray(o.affects)
-      ? uniq(o.affects.filter((v): v is string => typeof v === 'string' && propertyPattern.test(v))).slice(
-          0,
-          limits.affects,
-        )
-      : [],
+    affects: propertyList(o.affects),
     protects: Array.isArray(o.protects) ? scopes.filter((k) => (o.protects as unknown[]).includes(k)) : [],
+    protectedProperties: propertyList(o.protectedProperties),
     ink: Array.isArray(o.ink) ? uniq(o.ink.filter(validKey)).slice(0, limits.ink) : [],
     created: finiteTime(o.created),
     updated: finiteTime(o.updated),
@@ -404,6 +425,7 @@ function annotationOk(o: Raw) {
     (o.status == null || has(statuses, o.status)) &&
     list(o.affects, limits.affects, (v) => typeof v === 'string' && propertyPattern.test(v)) &&
     list(o.protects, scopes.length, (v) => has(scopes, v)) &&
+    list(o.protectedProperties, limits.affects, (v) => typeof v === 'string' && propertyPattern.test(v)) &&
     list(o.ink, limits.ink, validKey) &&
     (o.orphaned == null || typeof o.orphaned === 'boolean') &&
     [o.created, o.updated].every((n) => n == null || (typeof n === 'number' && n >= 0))
@@ -463,13 +485,15 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       const n = src.seq[k]
       if (Number.isSafeInteger(n) && (n as number) > 0) out.seq[k] = Math.min(n as number, limits.seq)
     }
+  // Codes are re-spelled canonically, so an alias such as ANN-0001 collides with
+  // ANN-001 and is reissued instead of shadowing it.
   const used = new Set<string>()
-  const keep = (o: Raw, kind: Kind) => {
-    const n = codeNumber(o.code, kind)
-    if (!n || used.has(o.code as string)) return false
-    used.add(o.code as string)
-    out.seq[kind] = Math.max(out.seq[kind], n)
-    return true
+  const keep = (code: unknown, kind: Kind) => {
+    const c = canonicalCode(code, kind)
+    if (!c || used.has(c)) return ''
+    used.add(c)
+    out.seq[kind] = Math.max(out.seq[kind], codeNumber(c, kind))
+    return c
   }
   const strip = ({ code, ...rest }: Raw): Entity => rest
   const frames = frameKeys(items)
@@ -477,7 +501,9 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     for (const [key, s] of Object.entries(src.screens).slice(0, limits.list)) {
       if (!plain(s) || !validKey(key)) continue
       const screen = cleanScreen(s)
-      if (!keep(screen as Raw, 'SCR')) delete screen.code
+      const c = keep(screen.code, 'SCR')
+      if (c) screen.code = c
+      else delete screen.code
       if (!screen.id) screen.id = uid()
       if (frames && !frames.has(key)) screen.deleted = true
       out.screens[key] = screen
@@ -497,12 +523,16 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
   }
   if (Array.isArray(src.annotations)) {
     const inkIds = items && new Set(items.map((o) => String(o?.id)))
+    // IDs are identities: a repeated ID gets a fresh one, keeping its valid code.
+    const ids = new Set<string>()
     const list = src.annotations
       .filter(plain)
       .slice(0, limits.list)
       .map((o) => {
         const a = cleanAnnotation(o, frames)
-        if (!keep(a as unknown as Raw, 'ANN')) a.code = ''
+        a.code = keep(a.code, 'ANN')
+        while (ids.has(a.id)) a.id = uid()
+        ids.add(a.id)
         if (inkIds) a.ink = a.ink.filter((k) => inkIds.has(k))
         return a
       })
@@ -521,7 +551,10 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       out[k] = list
         .filter(plain)
         .slice(0, limits.list)
-        .map((o) => (keep(o, kind) ? (o as Entity) : strip(o)))
+        .map((o) => {
+          const c = keep(o.code, kind)
+          return c ? ({ ...o, code: c } as Entity) : strip(o)
+        })
   }
   for (const k of plainLists) {
     const list = src[k]
@@ -529,7 +562,10 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
   }
   if (plain(src.rules))
     for (const [key, r] of Object.entries(src.rules).slice(0, limits.list))
-      if (plain(r) && validKey(key)) out.rules[key] = keep(r, 'RUL') ? (r as Entity) : strip(r)
+      if (plain(r) && validKey(key)) {
+        const c = keep(r.code, 'RUL')
+        out.rules[key] = c ? { ...r, code: c } : strip(r)
+      }
   let extra = 0
   for (const [k, v] of Object.entries(src)) {
     if (known.has(k) || !validKey(k)) continue
@@ -553,7 +589,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   const used = new Set<unknown>()
   const code = (v: unknown, kind: Kind) => {
     if (v == null) return true
-    if (!codeNumber(v, kind) || used.has(v)) return false
+    if (canonicalCode(v, kind) !== v || used.has(v)) return false
     used.add(v)
     return true
   }
@@ -584,6 +620,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
       if (s.breakpoint != null && !has(breakpoints, s.breakpoint)) return false
       if (s.deleted != null && typeof s.deleted !== 'boolean') return false
       if (s.alignment != null && !validAlignment(s.alignment)) return false
+      if (s.aspect != null && !ratio(s.aspect)) return false
       if (frames && !frames.has(key) && s.deleted !== true) return false
       // A variant points at a screen record, or at a frame that gets one on load.
       const to = s.variantOf as string
@@ -595,8 +632,11 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   if (raw.annotations != null) {
     const list = raw.annotations
     if (!Array.isArray(list) || list.length > limits.list) return false
+    const ids = new Set<unknown>()
     for (const o of list) {
       if (!plain(o) || !code(o.code, 'ANN') || !str(o.id, limits.id)) return false
+      if (o.id != null && ids.has(o.id)) return false
+      ids.add(o.id)
       if ((v as number) >= 2 && !annotationOk(o)) return false
     }
   }
@@ -624,7 +664,24 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     extra += 1 + entries(v, limits.extra)
     if (extra > limits.extra) return false
   }
-  return true
+  // The budget covers what the project becomes: defaults filled, screens coded
+  // and annotations reconciled, so an accepted file always exports and syncs.
+  try {
+    const canonical = normalizeIntent(raw, items)
+    return intentCost(items ? ensureScreens({ items, intent: canonical }) : canonical) <= limits.total
+  } catch {
+    return false
+  }
+}
+
+/** Entries an intent may grow to without new records: every annotation counted
+ * as orphaned and every screen as deleted. Deleting and restoring frames never
+ * changes the cost, so a project at capacity can always do both. */
+export function intentCost(intent: Intent) {
+  let n = entries(intent, limits.total + 1)
+  for (const a of intent.annotations) if (!a?.orphaned) n++
+  for (const k in intent.screens) if (!intent.screens[k]?.deleted) n++
+  return n
 }
 
 /** Cheap structural check that intent already has the canonical shape. */
@@ -653,6 +710,10 @@ function equal(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && equal(a[k], b[k]))
 }
 
+const budget = () =>
+  Object.assign(new Error('This sketch holds as much intent as it can. Remove some annotations first.'), {
+    name: 'IntentCapacity',
+  })
 const capacity = (kind: Kind = 'SCR') =>
   Object.assign(
     new Error(
@@ -764,7 +825,10 @@ export function ensureScreens(project: ProjectLike): Intent {
     }
   }
   if (!copied && annotations === intent.annotations) return intent
-  return { ...intent, seq: { ...intent.seq, SCR: seq }, screens, annotations }
+  const next = { ...intent, seq: { ...intent.seq, SCR: seq }, screens, annotations }
+  // New screen records are the only growth here, so only then check the budget.
+  if (missing.length && intentCost(next) > limits.total) throw budget()
+  return next
 }
 
 export function platformOf(f: Partial<Item>): Platform {
@@ -820,7 +884,7 @@ export function setScreen(intent: Intent, frameId: Id, changes: Partial<Screen>)
     if (clear) delete next[k]
     else next[k] = v
   }
-  return { ...intent, screens: { ...intent.screens, [key]: cleanScreen(next) } }
+  return withinBudget({ ...intent, screens: { ...intent.screens, [key]: cleanScreen(next) } })
 }
 
 /** Screens that may not become `frameId`'s variant target: itself and every
@@ -989,6 +1053,8 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
       if (want('protects') && a.action === 'Preserve')
         push('protects', from, screen(a.screen), {
           scopes: effectiveScopes({ ...a, protects: Array.isArray(a.protects) ? a.protects : [] }),
+          // Empty means every property within those scopes.
+          properties: Array.isArray(a.protectedProperties) ? [...a.protectedProperties].sort(cmp) : [],
           region,
         })
     }
@@ -1011,16 +1077,63 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
 /** Frame for a region drawn from `start`. Frames overlapping the region win by
  * overlap area, then by containing `start`, then by paint order (topmost). A pin
  * (zero area) takes the topmost frame under `start`. Returns null outside frames. */
-export function pickScreen<F extends Rect>(frames: F[], start: Point, r: Rect): F | null {
+// Frame-local geometry. A frame may be rotated about its centre, and its
+// annotations live in its unrotated box. These helpers are the one transform
+// used for hit-testing, region projection, drag deltas and rendering.
+type Turned = Rect & { rotation?: unknown }
+const turn = (o: Turned) => (typeof o.rotation === 'number' && Number.isFinite(o.rotation) ? o.rotation : 0)
+const spin = (p: Point, c: Point, deg: number): Point => {
+  if (!deg) return p
+  const r = (deg * Math.PI) / 180,
+    cos = Math.cos(r),
+    sin = Math.sin(r)
+  const dx = p.x - c.x,
+    dy = p.y - c.y
+  return { x: c.x + dx * cos - dy * sin, y: c.y + dx * sin + dy * cos }
+}
+const middle = (o: Rect): Point => ({ x: o.x + o.w / 2, y: o.y + o.h / 2 })
+/** A world point in the frame's unrotated coordinates. */
+export const toLocal = (p: Point, f: Turned) => spin(p, middle(f), -turn(f))
+/** A frame-local point in world coordinates. */
+export const toWorld = (p: Point, f: Turned) => spin(p, middle(f), turn(f))
+/** A world vector in the frame's unrotated axes. */
+export const localDelta = (dx: number, dy: number, f: Turned) =>
+  spin({ x: dx, y: dy }, { x: 0, y: 0 }, -turn(f))
+const bounds = (ps: Point[]): Rect => {
+  const xs = ps.map((p) => p.x),
+    ys = ps.map((p) => p.y)
+  const x = Math.min(...xs),
+    y = Math.min(...ys)
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }
+}
+const corners = (r: Rect): Point[] => [
+  { x: r.x, y: r.y },
+  { x: r.x + r.w, y: r.y },
+  { x: r.x + r.w, y: r.y + r.h },
+  { x: r.x, y: r.y + r.h },
+]
+/** World bounds of a possibly rotated layer, as drawn. */
+export const worldBounds = (o: Turned): Rect =>
+  turn(o) ? bounds(corners(o).map((p) => spin(p, middle(o), turn(o)))) : { x: o.x, y: o.y, w: o.w, h: o.h }
+/** Bounds of world rect `r` in the frame's unrotated coordinates. */
+export const localBounds = (r: Rect, f: Turned): Rect =>
+  turn(f) ? bounds(corners(r).map((p) => toLocal(p, f))) : { x: r.x, y: r.y, w: r.w, h: r.h }
+
+/** Frame for a region drawn from `start`. Frames overlapping the region win by
+ * overlap area, then by containing `start`, then by paint order (topmost). A pin
+ * (zero area) takes the topmost frame under `start`. Returns null outside frames.
+ * Rotated frames are tested in their own coordinates. */
+export function pickScreen<F extends Turned>(frames: F[], start: Point, r: Rect): F | null {
   let best: F | null = null,
     score = -1,
     under = false
-  const hit = (f: Rect) => start.x >= f.x && start.x <= f.x + f.w && start.y >= f.y && start.y <= f.y + f.h
   for (const f of frames) {
-    const w = Math.min(r.x + r.w, f.x + f.w) - Math.max(r.x, f.x),
-      h = Math.min(r.y + r.h, f.y + f.h) - Math.max(r.y, f.y)
+    const q = localBounds(r, f),
+      p = toLocal(start, f)
+    const w = Math.min(q.x + q.w, f.x + f.w) - Math.max(q.x, f.x),
+      h = Math.min(q.y + q.h, f.y + f.h) - Math.max(q.y, f.y)
     const area = w > 0 && h > 0 ? w * h : -1
-    const inside = hit(f)
+    const inside = p.x >= f.x && p.x <= f.x + f.w && p.y >= f.y && p.y <= f.y + f.h
     if (area < 0 && !inside) continue
     const s = Math.max(area, 0)
     if (s > score || (s === score && (inside || !under))) {
@@ -1033,7 +1146,7 @@ export function pickScreen<F extends Rect>(frames: F[], start: Point, r: Rect): 
 }
 
 /** Region of world rect `r` relative to frame `f`, clamped to the frame. */
-export const regionIn = (r: Rect, f: Rect): NRect => clampRegion(toNormalized(r, f))
+export const regionIn = (r: Rect, f: Turned): NRect => clampRegion(toNormalized(localBounds(r, f), f))
 
 /** New annotation with defaults. Allocates the next ANN code. */
 export function addAnnotation(
@@ -1052,13 +1165,7 @@ export function addAnnotation(
 
 // The importer refuses intent over limits.total entries, so edits must too.
 function withinBudget(intent: Intent) {
-  if (entries(intent) > limits.total)
-    throw Object.assign(
-      new Error('This sketch holds as much intent as it can. Remove some annotations first.'),
-      {
-        name: 'IntentCapacity',
-      },
-    )
+  if (intentCost(intent) > limits.total) throw budget()
   return intent
 }
 
@@ -1105,14 +1212,40 @@ export function alignmentWarning(previous: number, next: number, threshold = ali
     : null
 }
 
-/** Record or clear a screen's alignment warning. */
-export function setAlignment(intent: Intent, frameId: Id, alignment: Alignment | null): Intent {
+/** Record a replacement screenshot on a screen. `aspect` keeps the ratio the
+ * annotations were placed on. Drift is measured from it, not from the previous
+ * replacement, so small steps add up and returning to it clears the warning.
+ * A screen without annotations simply adopts the new ratio. */
+export function replaceShot(intent: Intent, frameId: Id, previous: number, next: number): Intent {
   const key = String(frameId)
   const s = intent.screens[key]
-  if (!s) return intent
-  const { alignment: old, ...rest } = s
-  if (!alignment) return old ? { ...intent, screens: { ...intent.screens, [key]: rest } } : intent
-  return { ...intent, screens: { ...intent.screens, [key]: { ...rest, alignment: { ...alignment } } } }
+  if (!s || !ratio(next)) return intent
+  const r4 = (n: number) => Math.round(n * 1e4) / 1e4
+  const annotated = intent.annotations.some((a) => a.screen === key && !a.orphaned)
+  const { alignment, aspect, ...rest } = s
+  const base = annotated ? (aspect ?? (ratio(previous) ? r4(previous) : r4(next))) : r4(next)
+  const warning = alignmentWarning(base, next)
+  const out: Screen = { ...rest, aspect: base }
+  if (warning) out.alignment = { previous: base, next: warning.next }
+  return { ...intent, screens: { ...intent.screens, [key]: out } }
+}
+
+/** Hide a screen's alignment warning. The baseline and drift stay recorded. */
+export function dismissAlignment(intent: Intent, frameId: Id): Intent {
+  const key = String(frameId)
+  const s = intent.screens[key]
+  if (!s?.alignment || s.alignment.dismissed) return intent
+  return {
+    ...intent,
+    screens: { ...intent.screens, [key]: { ...s, alignment: { ...s.alignment, dismissed: true } } },
+  }
+}
+
+/** Visible part of a layer: the crop rect of a cropped image, else its box.
+ * Crop editing and frame anchors keep using the full box. */
+export function visibleBox<O extends Rect & { type?: unknown; crop?: unknown }>(o: O): Rect {
+  const c = o.type === 'image' ? cropOf(o) : null
+  return c ? { x: o.x + c[0] * o.w, y: o.y + c[1] * o.h, w: c[2] * o.w, h: c[3] * o.h } : o
 }
 
 /** Crop of an image item, [x, y, w, h] of its box. Null when absent or empty. */
@@ -1120,4 +1253,27 @@ export function cropOf(o: { crop?: unknown }): NRect | null {
   if (!Array.isArray(o.crop)) return null
   const r = clampRegion(o.crop)
   return r[2] > 0 && r[3] > 0 ? r : null
+}
+
+/** Copy the annotations of duplicated screens onto their copies, with new IDs
+ * and ANN codes. `screens` maps source frame IDs to copy IDs and `layers` maps
+ * every copied layer ID, so promoted ink points at the copied strokes. */
+export function cloneAnnotations(
+  intent: Intent,
+  screens: Map<string, string>,
+  layers: Map<string, string>,
+  now = Date.now(),
+): Intent {
+  let next = intent
+  for (const a of intent.annotations) {
+    const to = screens.get(a.screen)
+    if (to == null || a.orphaned) continue
+    const { id, code, created, updated, orphaned, ...fields } = a
+    ;[, next] = addAnnotation(
+      next,
+      { ...fields, screen: to, ink: a.ink.map((k) => layers.get(k)).filter((k): k is string => !!k) },
+      now,
+    )
+  }
+  return next
 }

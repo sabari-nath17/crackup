@@ -16,7 +16,15 @@ import {
   regionIn,
   annotationRect,
   alignmentWarning,
-  setAlignment,
+  replaceShot,
+  dismissAlignment,
+  canonicalCode,
+  intentCost,
+  cloneAnnotations,
+  localBounds,
+  worldBounds,
+  toWorld,
+  visibleBox,
   cropOf,
   raiseSeq,
   edges,
@@ -50,6 +58,7 @@ test('a new annotation has every default, a code and a clamped region', () => {
     status: 'open',
     affects: [],
     protects: [],
+    protectedProperties: [],
     ink: [],
     created: 5,
     updated: 5,
@@ -124,7 +133,7 @@ test('targets and protects edges are typed, filtered and deterministic', () => {
     ],
   )
   assert.deepEqual(all[0].data, { action: 'Change', region: [0, 0, 0.5, 0.5], strict: false })
-  assert.deepEqual(all[2].data, { scopes: ['layout'], region: [0, 0, 1, 1] })
+  assert.deepEqual(all[2].data, { scopes: ['layout'], properties: [], region: [0, 0, 1, 1] })
   assert.deepEqual(edges(p, { type: 'protects', to: 'b' }), [])
   assert.deepEqual(edges(p, { type: 'targets', from: 'n1', fromKind: 'annotation' }).length, 1)
   assert.deepEqual(edges(p, { type: 'targets', from: 'n1', fromKind: 'screen' }), [])
@@ -251,15 +260,48 @@ test('a replacement screenshot warns only past a 5% aspect change', () => {
   assert.equal(alignmentWarning(0, 1), null)
   assert.equal(alignmentWarning(NaN, 1), null)
   assert.deepEqual(alignmentWarning(0.5, 1, 1.5), null)
-  const items = [frame('a')]
-  const i = setAlignment(coded(items), 'a', alignmentWarning(0.5, 1))
-  assert.deepEqual(i.screens.a.alignment, { previous: 0.5, next: 1 })
-  assert.equal(validateProject(JSON.parse(JSON.stringify(base(items, i)))).intent.screens.a.alignment.next, 1)
-  assert.equal(setAlignment(i, 'a', null).screens.a.alignment, undefined)
-  const plain = coded(items)
-  assert.equal(setAlignment(plain, 'a', null), plain)
+  // The baseline is the ratio the annotations were placed on. Drift adds up.
+  const items = [frame('a'), frame('n', 0, { w: 100, h: 200 })]
+  const [, annotated] = addAnnotation(coded(items), { screen: 'a' })
+  let i = replaceShot(annotated, 'a', 400 / 800, 416 / 800)
+  assert.deepEqual([i.screens.a.aspect, i.screens.a.alignment], [0.5, undefined])
+  i = replaceShot(i, 'a', 416 / 800, 432 / 800)
+  assert.deepEqual(i.screens.a.alignment, { previous: 0.5, next: 0.54 })
+  i = replaceShot(i, 'a', 432 / 800, 600 / 800)
+  assert.deepEqual(i.screens.a.alignment, { previous: 0.5, next: 0.75 })
+  // Dismissing hides it and keeps the baseline. A new drift shows it again.
+  i = dismissAlignment(i, 'a')
+  assert.deepEqual([i.screens.a.aspect, i.screens.a.alignment.dismissed], [0.5, true])
+  assert.equal(dismissAlignment(i, 'a'), i)
+  i = replaceShot(i, 'a', 600 / 800, 620 / 800)
+  assert.deepEqual(i.screens.a.alignment, { previous: 0.5, next: 0.775 })
+  // Returning to the baseline clears the warning.
+  i = replaceShot(i, 'a', 620 / 800, 400 / 800)
+  assert.deepEqual([i.screens.a.aspect, i.screens.a.alignment], [0.5, undefined])
+  // A screen without annotations adopts the new shape.
+  const bare = replaceShot(annotated, 'n', 0.5, 1)
+  assert.deepEqual([bare.screens.n.aspect, bare.screens.n.alignment], [1, undefined])
+  // The warning lands on the screen named, not the first frame holding the image.
+  const [, nested] = addAnnotation(annotated, { screen: 'n' })
+  const both = replaceShot(nested, 'n', 0.5, 1)
+  assert.deepEqual(
+    [both.screens.n.alignment, both.screens.a.alignment],
+    [{ previous: 0.5, next: 1 }, undefined],
+  )
+  const saved = replaceShot(dismissAlignment(both, 'n'), 'a', 0.5, 0.5)
+  assert.deepEqual(
+    canonicalProject(validateProject(JSON.parse(JSON.stringify(base(items, saved))))).intent.screens.n,
+    saved.screens.n,
+  )
   assert.equal(
-    validIntent({ ...i, screens: { a: { ...i.screens.a, alignment: { previous: -1, next: 1 } } } }, items),
+    validIntent(
+      { ...i, screens: { ...i.screens, a: { ...i.screens.a, alignment: { previous: -1, next: 1 } } } },
+      items,
+    ),
+    false,
+  )
+  assert.equal(
+    validIntent({ ...i, screens: { ...i.screens, a: { ...i.screens.a, aspect: 0 } } }, items),
     false,
   )
 })
@@ -416,4 +458,239 @@ test('edits respect the same budgets the importer enforces', () => {
   // The annotation count limit holds too.
   const full = { ...good, annotations: new Array(limits.list).fill(0).map((_, n) => ({ id: 'n' + n })) }
   assert.throws(() => addAnnotation(full, { screen: 'a' }), /ANN/)
+})
+
+test('budgets cover the canonical project, and near capacity frames still delete and restore', async () => {
+  const { readProject } = await import('../src/io.js')
+  const { createCode, exchange } = await import('../src/cloud.js')
+  const items = [frame('f'), { id: 'r', type: 'rect', x: 1, y: 1, w: 20, h: 20 }]
+  // Sparse records expand when defaults are filled: refused, not accepted then broken.
+  const sparse = {
+    schemaVersion: 2,
+    annotations: Array.from({ length: 20000 }, (_, i) => ({ id: 'a' + i, screen: 'f' })),
+    groups: Array.from({ length: 16000 }, () => ({ data: Array(19).fill(0) })),
+  }
+  assert.ok(entries(sparse, 1e6) < limits.total)
+  assert.equal(validIntent(sparse, items), false)
+  await assert.rejects(readProject(new Blob([JSON.stringify(base(items, sparse))])), /Invalid/)
+  // A fixture just under the canonical budget survives every boundary.
+  const [one] = addAnnotation(coded(items), { screen: 'f' })
+  const per = entries({ x: [one] }) - 1
+  const room = limits.total - intentCost(coded(items)) - 2
+  const count = Math.min(limits.list - 1, Math.floor(room / (per + 1)))
+  let near = coded(items)
+  near = {
+    ...near,
+    seq: { ...near.seq, ANN: count },
+    annotations: Array.from({ length: count }, (_, n) => ({
+      ...one,
+      id: 'n' + n,
+      code: 'ANN-' + String(n + 1).padStart(3, '0'),
+    })),
+  }
+  near.groups = [{ fill: new Array(Math.max(0, limits.total - intentCost(near) - 5)).fill(0) }]
+  assert.ok(intentCost(near) <= limits.total && intentCost(near) > limits.total - 10)
+  const file = base(items, near)
+  const first = await readProject(new Blob([JSON.stringify(file)]))
+  const again = await readProject(new Blob([JSON.stringify(first)]))
+  assert.deepEqual(again.intent, first.intent)
+  let sealed
+  globalThis.fetch = async (_, { method, body }) =>
+    method === 'PUT'
+      ? ((sealed = body), new Response(null, { status: 204, headers: { 'X-Revision': '1' } }))
+      : new Response(sealed, { headers: { 'X-Revision': '1' } })
+  const code = createCode()
+  await exchange({ code }, 'PUT', [again])
+  const [unsealed] = (await exchange({ code }, 'GET')).projects
+  assert.deepEqual(unsealed.intent, again.intent)
+  // Deleting the frame orphans every annotation and restoring revives them, within budget.
+  const gone = ensureScreens({ ...again, items: [items[1]] })
+  assert.equal(intentCost(gone), intentCost(again.intent))
+  validateProject(JSON.parse(JSON.stringify({ ...again, items: [items[1]], intent: gone })))
+  const back = ensureScreens({ ...again, intent: gone })
+  assert.equal(intentCost(back), intentCost(again.intent))
+  // Growth is refused with a clear error instead of an unsaveable project.
+  assert.throws(() => addAnnotation(again.intent, { screen: 'f' }), /as much intent/)
+  assert.throws(() => ensureScreens({ ...again, items: [...items, frame('g', 500)] }), /as much intent/)
+})
+
+test('annotation IDs are unique and code spellings cannot alias', () => {
+  const items = [frame('f')]
+  const dup = {
+    schemaVersion: 2,
+    annotations: [
+      { id: 'same', code: 'ANN-001', screen: 'f' },
+      { id: 'same', code: 'ANN-002', screen: 'f' },
+    ],
+  }
+  assert.equal(validIntent(dup, items), false)
+  assert.throws(() => validateProject(base(items, dup)), /Invalid/)
+  // Repaired at storage boundaries: codes kept, the repeat gets a new ID.
+  const fixed = canonicalProject(base(items, dup)).intent.annotations
+  assert.deepEqual(
+    fixed.map((a) => a.code),
+    ['ANN-001', 'ANN-002'],
+  )
+  assert.equal(fixed[0].id, 'same')
+  assert.notEqual(fixed[1].id, 'same')
+  const p = base(items, canonicalProject(base(items, dup)).intent)
+  assert.equal(new Set(edges(p, { type: 'targets' }).map((e) => e.from)).size, 2)
+  assert.equal(removeAnnotation(p.intent, 'same').annotations.length, 1)
+  // One spelling per number: at least three digits, no extra leading zeros.
+  assert.equal(canonicalCode('ANN-0001', 'ANN'), 'ANN-001')
+  assert.equal(canonicalCode('ANN-1234', 'ANN'), 'ANN-1234')
+  assert.equal(canonicalCode('ANN-000', 'ANN'), '')
+  const alias = {
+    schemaVersion: 2,
+    annotations: [
+      { id: 'a', code: 'ANN-001', screen: 'f' },
+      { id: 'b', code: 'ANN-0001', screen: 'f' },
+    ],
+  }
+  assert.equal(validIntent(alias, items), false)
+  assert.equal(
+    validIntent({ schemaVersion: 2, annotations: [{ id: 'b', code: 'ANN-0001', screen: 'f' }] }, items),
+    false,
+  )
+  assert.equal(validIntent({ schemaVersion: 2, screens: { f: { code: 'SCR-0001' } } }, items), false)
+  const repaired = canonicalProject(base(items, alias)).intent
+  assert.deepEqual(
+    repaired.annotations.map((a) => a.code),
+    ['ANN-001', 'ANN-002'],
+  )
+  const respelled = canonicalProject(
+    base(items, { schemaVersion: 2, annotations: [{ id: 'b', code: 'ANN-0007', screen: 'f' }] }),
+  ).intent
+  assert.deepEqual([respelled.annotations[0].code, respelled.seq.ANN], ['ANN-007', 7])
+})
+
+test('legacy and newer annotation payloads get the generic data checks', async () => {
+  const items = [frame('f')]
+  const legacy = {
+    schemaVersion: 1,
+    annotations: [{ id: 'old', code: 'ANN-019', target: 'f', text: { value: 'old' } }],
+  }
+  const future = {
+    schemaVersion: 3,
+    annotations: [{ id: 'x', code: 'ANN-022', screen: 'f', text: { plain: 'Rich' } }],
+  }
+  assert.ok(validateProject(base(items, legacy)))
+  assert.ok(validateProject(base(items, future)))
+  assert.equal(canonicalProject(base(items, legacy)).intent.annotations[0].code, 'ANN-019')
+  assert.equal(canonicalProject(base(items, future)).intent, future)
+  for (const bad of [
+    { schemaVersion: 3, annotations: [{ id: 'x', text: Infinity }] },
+    { schemaVersion: 1, annotations: [{ code: 'ANN-001', text: NaN }] },
+    { schemaVersion: 3, annotations: [{ id: 'x', text: { css: 'url(evil)' } }] },
+    { schemaVersion: 1, annotations: [{ code: 'ANN-001', style: 'url(evil)' }] },
+  ])
+    assert.throws(() => validateProject(base(items, bad)), /Invalid/, JSON.stringify(bad))
+  // Supported v2 text stays plain text and must be a string.
+  assert.throws(
+    () =>
+      validateProject(
+        base(items, { schemaVersion: 2, annotations: [{ id: 'x', screen: 'f', text: { a: 1 } }] }),
+      ),
+    /Invalid/,
+  )
+  // Both survive the encrypted cloud exchange.
+  const { createCode, exchange } = await import('../src/cloud.js')
+  let sealed
+  globalThis.fetch = async (_, { method, body }) =>
+    method === 'PUT'
+      ? ((sealed = body), new Response(null, { status: 204, headers: { 'X-Revision': '1' } }))
+      : new Response(sealed, { headers: { 'X-Revision': '1' } })
+  const code = createCode()
+  await exchange({ code }, 'PUT', [
+    { ...base(items, legacy), id: 'l' },
+    { ...base(items, future), id: 'n' },
+  ])
+  const [l, n] = (await exchange({ code }, 'GET')).projects
+  assert.equal(l.intent.schemaVersion, 2)
+  assert.deepEqual(n.intent, future)
+})
+
+test('Preserve records protected properties, and empty lists mean everything', () => {
+  const items = [frame('f')]
+  let [a, i] = addAnnotation(coded(items), {
+    screen: 'f',
+    action: 'Preserve',
+    protectedProperties: ['color', 'copy', 'bad(x)'],
+  })
+  assert.deepEqual(a.protectedProperties, ['color', 'copy'])
+  const edge = edges(base(items, i), { type: 'protects' })[0]
+  assert.deepEqual(edge.data, { scopes: [...scopes], properties: ['color', 'copy'], region: [0, 0, 1, 1] })
+  i = setAnnotation(i, a.id, { protects: [], protectedProperties: [] })
+  assert.deepEqual(edges(base(items, i), { type: 'protects' })[0].data.properties, [])
+  assert.deepEqual(edges(base(items, i), { type: 'protects' })[0].data.scopes, [...scopes])
+  assert.equal(
+    validIntent({ ...i, annotations: [{ ...i.annotations[0], protectedProperties: ['url(x)'] }] }, items),
+    false,
+  )
+})
+
+test('rotated frames use one frame-local transform for hits, regions and promotion', () => {
+  const f = frame('f', 0, { rotation: 90 })
+  // Local [0.1, 0.1] of a 400x800 frame turned 90 degrees about (200, 400).
+  const p = toWorld({ x: 40, y: 80 }, f)
+  assert.deepEqual([Math.round(p.x), Math.round(p.y)], [520, 240])
+  assert.equal(pickScreen([f], p, { ...p, w: 0, h: 0 }), f)
+  assert.deepEqual(regionIn({ ...p, w: 0, h: 0 }, f), [0.1, 0.1, 0, 0])
+  // An unrotated hit test would miss: (520, 240) lies outside the box 0..400.
+  assert.equal(pickScreen([frame('g')], p, { ...p, w: 0, h: 0 }), null)
+  // A 200x20 stroke turned 90 degrees is tall as drawn, and the region follows.
+  const ink = { x: 80, y: 250, w: 200, h: 20, rotation: 90 }
+  const b = worldBounds(ink)
+  assert.deepEqual([Math.round(b.w), Math.round(b.h)], [20, 200])
+  const plainFrame = frame('g')
+  assert.deepEqual(regionIn(b, plainFrame), [0.425, 0.2, 0.05, 0.25])
+  const local = localBounds(b, f)
+  assert.deepEqual([Math.round(local.w), Math.round(local.h)], [200, 20])
+})
+
+test('a duplicated screen copies its annotations with new IDs, codes and ink', () => {
+  const items = [frame('f'), frame('g', 500)]
+  let [a, i] = addAnnotation(coded(items), { screen: 'f', text: 'Copy me', ink: ['s1'] })
+  ;[, i] = addAnnotation(i, { screen: 'g' })
+  const next = cloneAnnotations(
+    i,
+    new Map([['f', 'f2']]),
+    new Map([
+      ['f', 'f2'],
+      ['s1', 's2'],
+    ]),
+    9,
+  )
+  assert.equal(next.annotations.length, 3)
+  const copy = next.annotations[2]
+  assert.deepEqual(
+    [copy.screen, copy.code, copy.text, copy.ink, copy.created],
+    ['f2', 'ANN-003', 'Copy me', ['s2'], 9],
+  )
+  assert.notEqual(copy.id, a.id)
+  assert.equal(next.annotations[0], i.annotations[0])
+})
+
+test('the visible box of a cropped image', () => {
+  const o = { type: 'image', x: 100, y: 0, w: 400, h: 800, crop: [0.5, 0, 0.5, 1] }
+  assert.deepEqual(visibleBox(o), { x: 300, y: 0, w: 200, h: 800 })
+  assert.equal(visibleBox({ ...o, crop: undefined }).x, 100)
+  assert.equal(visibleBox({ ...o, type: 'rect' }).x, 100)
+})
+
+test('undo history holds a bounded amount of replaced screenshots', async () => {
+  const { trimHistory, heldBytes, shareSource } = await import('../src/history.js')
+  const shot = (src) => ({ items: [{ id: 'i', type: 'image', src }] })
+  const history = { past: ['a', 'b', 'c', 'd'].map((c) => shot(c.repeat(100))), future: [] }
+  const current = shot('e'.repeat(100)).items
+  assert.equal(heldBytes(history.past, current), 400)
+  // Identical sources count once, and the live one costs nothing.
+  assert.equal(heldBytes([...history.past, shot('a'.repeat(100)), shot('e'.repeat(100))], current), 400)
+  assert.equal(trimHistory(history, current, 250), 2)
+  assert.equal(history.past.length, 2)
+  assert.equal(heldBytes(history.past, current), 200)
+  assert.equal(trimHistory(history, current, 250), 0)
+  const big = 'x'.repeat(50)
+  assert.equal(shareSource('x'.repeat(50), [shot(big)]), big)
+  assert.equal(shareSource('y', [shot(big)]), 'y')
 })

@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
-test.use({ baseURL: process.env.STRESS_URL || 'http://localhost:5173' })
+// The central config supplies baseURL from PORT. STRESS_URL explicitly targets another origin.
+test.use(process.env.STRESS_URL ? { baseURL: process.env.STRESS_URL } : {})
 
 const click = (page, name) => page.getByRole('button', { name, exact: true }).click()
 const strokes = (page) => page.locator('.board path[transform^="scale"]')

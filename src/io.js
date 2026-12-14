@@ -1,4 +1,4 @@
-import { validIntent, canonicalProject } from './intent.ts'
+import { validIntent, canonicalProject, schemaVersion } from './intent.ts'
 const backupKey = 'crackup.projects.v1'
 const recoveryKey = 'crackup.pending.v1'
 let recovered
@@ -397,7 +397,10 @@ function checkIntent(intent, items) {
   const { screens, annotations, ...rest } = intent
   checkData(rest, 1)
   // Annotation text is plain text shown in a textarea and React text nodes only.
-  if (Array.isArray(annotations))
+  // That exception holds for the supported schema, whose text is always a string.
+  // Legacy records before migration and opaque newer ones get the generic checks.
+  if (intent.schemaVersion !== schemaVersion) checkData(annotations, 2)
+  else if (Array.isArray(annotations))
     for (const a of annotations) {
       if (a && typeof a === 'object' && !Array.isArray(a)) {
         const { text, ...fields } = a

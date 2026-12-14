@@ -301,7 +301,7 @@ test('inspector edits, selection, handles, delete key and the panel', async ({ p
   await expect(p.locator('.note-inspector h4')).toContainText('ANN-001')
   await expect(btn(p, 'Style')).toHaveCount(0)
   // Preserve protects every scope by default and is drawn distinctly.
-  for (const s of ['Visual', 'Layout', 'Logic & data', 'Accessibility'])
+  for (const s of ['All', 'Visual', 'Layout', 'Logic & data', 'Accessibility', 'All properties'])
     await expect(p.getByRole('button', { name: s, exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(note(p, 'ANN-001').locator('rect[data-note-body]')).toHaveAttribute('fill', 'url(#note-hatch)')
   await expect(note(p, 'ANN-002').locator('rect[data-note-body]')).toHaveAttribute('stroke-dasharray', /.+/)
@@ -320,7 +320,8 @@ test('inspector edits, selection, handles, delete key and the panel', async ({ p
     strict: true,
     priority: 'high',
     status: 'in_review',
-    affects: ['color', 'empty state'],
+    affects: [],
+    protectedProperties: ['color', 'empty state'],
     protects: ['visual', 'layout', 'logic'],
     text: 'Keep the header\nand its logo',
   })

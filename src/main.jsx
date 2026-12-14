@@ -33,8 +33,9 @@ import {
   removeAnnotation,
   pickScreen,
   regionIn,
-  alignmentWarning,
-  setAlignment,
+  replaceShot,
+  worldBounds,
+  cloneAnnotations,
   limits,
 } from './intent.ts'
 import { NoteLayer, ActionBar } from './annotations'
@@ -46,6 +47,7 @@ import { ImageImport } from './ImageImport'
 import { imageGrid } from './imageGrid'
 import { initialStyle } from './toolStyle'
 import { canvasPrefs } from './padEdits'
+import { trimHistory, shareSource } from './history'
 import { usePadHost } from './padHost'
 import Projects from './Projects'
 import { useCamera, matrix, gridStyle } from './camera'
@@ -189,6 +191,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   // The selected annotation (by ID) and a new annotation awaiting its action bar.
   const [note, setNote] = useState(null),
     [draft, setDraft] = useState(null)
+  const inspectorFocus = useRef(false)
   const [tool, setTool] = useState('select'),
     [panel, setPanel] = useState(initialPanel),
     [tab, setTab] = useState('Frames'),
@@ -432,66 +435,91 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     selectNote(a.id)
   }
   const inkLayers = selected.filter((o) => (o.type === 'ink' || o.drawn) && !o.locked)
-  const promotable =
-    intent && inkLayers.length > 0 && pickScreen(frames, center(box(inkLayers)), box(inkLayers))
+  // Promotion covers the ink as drawn, including rotation.
+  const inkBounds = inkLayers.length ? box(inkLayers.map(worldBounds)) : null
+  const promotable = intent && inkBounds && pickScreen(frames, center(inkBounds), inkBounds)
   function promoteInk() {
     if (!promotable) return
     if (inkLayers.length > limits.ink)
       return notify('Select up to ' + limits.ink.toLocaleString() + ' strokes to make an annotation.')
-    const b = box(inkLayers)
-    openDraft({ screen: String(promotable.id), region: regionIn(b, promotable), ink: inkLayers.map((o) => String(o.id)) })
+    openDraft({
+      screen: String(promotable.id),
+      region: regionIn(inkBounds, promotable),
+      ink: inkLayers.map((o) => String(o.id)),
+    })
   }
   // The frame's screenshot: its largest visible image covering at least half of it.
   function screenImage(f) {
     let best = null
     for (const o of items)
-      if (o.type === 'image' && !o.hidden && inFrame(o, f) && o.w * o.h >= (f.w * f.h) / 2 && (!best || o.w * o.h > best.w * best.h))
+      if (
+        o.type === 'image' &&
+        !o.hidden &&
+        inFrame(o, f) &&
+        o.w * o.h >= (f.w * f.h) / 2 &&
+        (!best || o.w * o.h > best.w * best.h)
+      )
         best = o
     return best
   }
+  // The screen a replacement reports to: the one it was invoked from, else the
+  // innermost frame holding the image.
+  const homeFrame = (o) =>
+    frames.filter((f) => inFrame(o, f)).sort((a, b) => a.w * a.h - b.w * b.h)[0] || null
   // A detached file input, so the page keeps a single image picker for inserts.
-  function replaceImage(o) {
-    replacing.current = o.id
+  function replaceImage(o, frame = homeFrame(o)) {
+    replacing.current = { id: o.id, src: o.src, frame: frame && String(frame.id) }
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = 'image/*'
     input.onchange = () => replacer.current(input.files[0])
     input.click()
   }
-  const aspect = (src) =>
-    new Promise((resolve) => {
-      const img = new Image()
-      img.onload = () => resolve(img.naturalWidth / img.naturalHeight || 0)
-      img.onerror = () => resolve(0)
-      img.src = src
-    })
+  // Natural aspect ratio, or 0 when the browser cannot decode the image.
+  const aspect = async (src) => {
+    if (!src) return 0
+    const img = new Image()
+    img.src = src
+    try {
+      await img.decode()
+    } catch {
+      return 0
+    }
+    return img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 0
+  }
+  const limit = 98 * 1024 * 1024
+  const imageBytes = (list) => list.reduce((sum, i) => sum + (i.src?.length || 0), 0)
   // Kept current every render, so an async replacement commits against the latest project.
   const applyReplacement = useRef()
-  applyReplacement.current = (id, src, previous, next) => {
-    const o = items.find((i) => i.id === id && i.type === 'image')
+  applyReplacement.current = (job, src, previous, next) => {
+    const o = items.find((i) => i.id === job.id && i.type === 'image')
     if (!o) return notify('The image was removed before it could be replaced.')
-    const bytes = items.reduce((sum, i) => sum + (i.src?.length || 0), 0) - o.src.length + src.length
-    if (bytes > 98 * 1024 * 1024) return notify('This image would exceed the project size limit.')
-    const f = frames.find((f) => inFrame(o, f))
-    // Compare with the shape the annotations were placed on, so a second
-    // replacement neither hides nor doubles an earlier drift.
-    const base = (f && intent?.screens[String(f.id)]?.alignment?.previous) || previous
-    const warning = alignmentWarning(base, next)
-    commit({
-      items: items.map((i) => (i === o ? { ...o, src } : i)),
-      ...(intent && f && intent.screens[String(f.id)]
-        ? { intent: setAlignment(intent, f.id, warning) }
-        : {}),
-    })
-    notify(warning ? 'Screenshot replaced. Its shape changed, so check the annotations.' : 'Screenshot replaced')
+    if (o.src !== job.src) return notify('The screenshot changed while the new one loaded. Try again.')
+    if (imageBytes(items) - o.src.length + src.length > limit)
+      return notify('This image would exceed the project size limit.')
+    // Identical bytes already in the sketch or its history are stored once.
+    src = shareSource(src, [project, ...history.past, ...history.future])
+    const f = job.frame != null && frames.find((f) => String(f.id) === job.frame)
+    const nextIntent = intent && f ? replaceShot(intent, f.id, previous, next) : null
+    const nextItems = items.map((i) => (i === o ? { ...o, src } : i))
+    commit({ items: nextItems, ...(nextIntent ? { intent: nextIntent } : {}) })
+    const drift = nextIntent?.screens[job.frame]?.alignment
+    const dropped = trimHistory(history, nextItems)
+    notify(
+      (drift ? 'Screenshot replaced. Its shape changed, so check the annotations.' : 'Screenshot replaced') +
+        (dropped ? ' Older undo steps were cleared to save memory.' : ''),
+    )
   }
   const replacer = useRef()
   replacer.current = replaceWith
   async function replaceWith(file) {
-    const id = replacing.current
+    const job = replacing.current
     replacing.current = null
-    if (!file || id == null) return
-    const old = items.find((i) => i.id === id)
+    if (!file || !job) return
+    // Check the size before reading: base64 is 4/3 of the file.
+    const old = items.find((i) => i.id === job.id)
+    if (imageBytes(items) - (old?.src?.length || 0) + 4 * Math.ceil(file.size / 3) > limit)
+      return notify('This image would exceed the project size limit. Choose a smaller one.')
     const src = await new Promise((resolve) => {
       const reader = new FileReader()
       reader.onload = () => resolve(reader.result)
@@ -499,8 +527,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       reader.readAsDataURL(file)
     })
     if (!isRaster(src)) return notify('Choose a PNG, JPEG, GIF, WebP, BMP or AVIF image.')
-    const [previous, next] = await Promise.all([aspect(old?.src || ''), aspect(src)])
-    applyReplacement.current(id, src, previous, next)
+    const [previous, next] = await Promise.all([aspect(job.src), aspect(src)])
+    if (!next) return notify('This image could not be read, so the screenshot was not replaced.')
+    applyReplacement.current(job, src, previous, next)
   }
   function related(o) {
     return o.group ? items.filter((i) => i.group === o.group).map((i) => i.id) : [o.id]
@@ -631,7 +660,20 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         let copied = members(),
           f = copied.find((o) => o.type === 'frame')
         let list = duplicate(copied, f ? box(frames).x + box(frames).w + 70 - f.x : 22, f ? 0 : 22)
-        add(list)
+        // A duplicated screen takes its annotations along. Copied artwork alone does not.
+        let extra = {}
+        if (f && intent) {
+          const layers = new Map(copied.map((o, i) => [String(o.id), String(list[i].id)]))
+          const screens = new Map(
+            copied.filter((o) => o.type === 'frame').map((o) => [String(o.id), layers.get(String(o.id))]),
+          )
+          try {
+            extra = { intent: cloneAnnotations(intent, screens, layers) }
+          } catch (error) {
+            return notify(error.message)
+          }
+        }
+        add(list, extra)
         if (f) {
           select(list.filter((o) => o.type === 'frame').map((o) => o.id))
           fit([...items, ...list])
@@ -862,6 +904,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     openDraft,
     keepDraft,
     cancelDraft: () => setDraft(null),
+    inspectorFocus,
     showNotes: settings.notes !== false,
     promotable: !!promotable,
     promoteInk,
@@ -875,6 +918,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   useEffect(() => {
     function key(e) {
       if (batch) return
+      // Escape discards a new annotation from anywhere, even after tabbing out of its bar.
+      if (draft && e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
+        setDraft(null)
+        return
+      }
       if (e.target.matches('input,textarea,select,[contenteditable]') || e.defaultPrevented) return
       if (
         e.target.closest('button,[role=radio],[role=switch]') &&
@@ -1080,8 +1129,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
               ) : (
                 <Scene items={display} mask={settings.mask} guides={settings} />
               )}
-              <Connections E={E} display={display} />
+              {/* Frame labels, hotspots and links stay above annotation badges. */}
               <NoteLayer E={E} display={display} ghost={ghost} />
+              <Connections E={E} display={display} />
               <Selection E={E} display={display} />
               <g pointerEvents="none">
                 {ghost?.ink && <Item o={ghost.ink} />}

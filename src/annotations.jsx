@@ -1,8 +1,8 @@
 // Semantic annotations on the canvas: the world-space overlay inside the camera
 // <g> and the inline action bar for a new annotation. Annotations live in
 // project.intent, never in items, so ink tools, export and Preview never see them.
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { actions, annotationRect, fromNormalized, limits } from './intent.ts'
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { actions, fromNormalized, limits, toWorld } from './intent.ts'
 
 export const noteColors = { base: '#7c3aed', preserve: '#15803d', question: '#c2410c' }
 export const noteColor = (action) =>
@@ -57,11 +57,103 @@ function Badge({ x, y, z, label, color, action, selected }) {
   )
 }
 
-/** Numbered regions and pins, derived from normalized coordinates on every
- * render so they follow their frame. Interactive only in Design. */
+// World bounds of a region on a possibly rotated frame.
+export function regionWorld(region, f) {
+  const r = fromNormalized(region, f)
+  if (!f.rotation) return r
+  const ps = [
+    [r.x, r.y],
+    [r.x + r.w, r.y],
+    [r.x + r.w, r.y + r.h],
+    [r.x, r.y + r.h],
+  ].map(([x, y]) => toWorld({ x, y }, f))
+  const xs = ps.map((p) => p.x),
+    ys = ps.map((p) => p.y)
+  return {
+    x: Math.min(...xs),
+    y: Math.min(...ys),
+    w: Math.max(...xs) - Math.min(...xs),
+    h: Math.max(...ys) - Math.min(...ys),
+  }
+}
+
+// One annotation. Memoized: panning, other annotations and unrelated edits do
+// not re-render it. Geometry is frame-local inside the frame's rotation.
+const Note = memo(function Note({ a, f, z, selected, interactive, region }) {
+  const r = fromNormalized(region || a.region, f)
+  const pin = a.region[2] === 0 && a.region[3] === 0
+  const color = noteColor(a.action)
+  return (
+    <g
+      data-note={a.id}
+      data-code={a.code}
+      cursor={interactive ? 'pointer' : undefined}
+      transform={f.rotation ? `rotate(${f.rotation} ${f.x + f.w / 2} ${f.y + f.h / 2})` : undefined}
+    >
+      <title>{a.code + ' · ' + a.action + (a.text ? ': ' + a.text : '')}</title>
+      {!pin && (
+        <>
+          <rect
+            x={r.x}
+            y={r.y}
+            width={r.w}
+            height={r.h}
+            rx={4 / z}
+            fill={a.action === 'Preserve' ? 'url(#note-hatch)' : color}
+            fillOpacity={a.action === 'Preserve' ? 1 : selected ? 0.12 : 0.06}
+            stroke={color}
+            strokeWidth={(selected ? 2.6 : 1.8) / z}
+            strokeDasharray={a.action === 'Question' ? `${6 / z} ${4 / z}` : undefined}
+            pointerEvents={selected ? 'all' : 'none'}
+            data-note-body=""
+          />
+          {/* A wide invisible outline selects without blocking the artwork inside. */}
+          <rect
+            x={r.x}
+            y={r.y}
+            width={r.w}
+            height={r.h}
+            fill="none"
+            stroke="transparent"
+            strokeWidth={12 / z}
+            pointerEvents="stroke"
+          />
+        </>
+      )}
+      {pin && <circle cx={r.x} cy={r.y} r={3 / z} fill={color} pointerEvents="none" />}
+      <Badge
+        x={pin ? r.x - 11 / z : r.x}
+        y={pin ? r.y - 16 / z : r.y - 15 / z}
+        z={z}
+        label={selected ? a.code : noteNumber(a.code)}
+        color={color}
+        action={a.action}
+        selected={selected}
+      />
+      {selected &&
+        interactive &&
+        !pin &&
+        handles.map((h) => (
+          <g
+            key={h}
+            transform={`translate(${h.includes('w') ? r.x : r.x + r.w} ${h.includes('n') ? r.y : r.y + r.h})`}
+          >
+            <circle r={5 / z} fill="white" stroke={color} strokeWidth={1.7 / z} pointerEvents="none" />
+            <circle data-note-handle={h} r={18 / z} fill="transparent" cursor={h + '-resize'} />
+          </g>
+        ))}
+    </g>
+  )
+})
+
+/** Numbered regions and pins, derived from normalized coordinates so they
+ * follow their frame. Interactive only in Design with Select or Annotate; in
+ * every other mode the whole layer is inert through one CSS rule, so nothing in
+ * it can take a pointer from the artwork or a hotspot. Off-screen annotations
+ * are not rendered. */
 export function NoteLayer({ E: e, display, ghost }) {
   if (!e.intent || !e.showNotes) return null
-  const z = e.cam.z,
+  const { x: cx, y: cy, z } = e.cam,
     interactive = e.mode === 'Design' && ['select', 'annotate'].includes(e.tool)
   const frames = new Map(
     (display === e.items ? e.frames : display.filter((o) => o.type === 'frame' && !o.hidden)).map((f) => [
@@ -69,10 +161,30 @@ export function NoteLayer({ E: e, display, ghost }) {
       f,
     ]),
   )
-  const list = e.intent.annotations.filter((a) => !a.orphaned && frames.has(a.screen))
+  const el = e.canvas.current
+  const pad = 60 / z
+  const view = {
+    x: -cx / z - pad,
+    y: -cy / z - pad,
+    w: (el?.clientWidth || innerWidth) / z + 2 * pad,
+    h: (el?.clientHeight || innerHeight) / z + 2 * pad,
+  }
+  const seen = (r) =>
+    r.x <= view.x + view.w && r.x + r.w >= view.x && r.y <= view.y + view.h && r.y + r.h >= view.y
   const draft = e.draft && frames.get(e.draft.screen)
+  const shapes = []
+  for (const a of e.intent.annotations) {
+    const f = !a.orphaned && frames.get(a.screen)
+    if (!f) continue
+    const selected = e.note === a.id
+    const live = ghost?.note?.id === a.id ? ghost.note.region : null
+    if (!selected && !seen(regionWorld(live || a.region, f))) continue
+    shapes.push(
+      <Note key={a.id} a={a} f={f} z={z} selected={selected} interactive={interactive} region={live} />,
+    )
+  }
   return (
-    <g className="notes" data-notes="" pointerEvents={interactive ? undefined : 'none'}>
+    <g className={'notes' + (interactive ? '' : ' inert')} data-notes="">
       <defs>
         <pattern
           id="note-hatch"
@@ -92,72 +204,17 @@ export function NoteLayer({ E: e, display, ghost }) {
           />
         </pattern>
       </defs>
-      {list.map((a) => {
-        const f = frames.get(a.screen)
-        const live = ghost?.note?.id === a.id ? ghost.note : null
-        const r = live ? fromNormalized(live.region, f) : annotationRect(a, f)
-        const pin = a.region[2] === 0 && a.region[3] === 0
-        const color = noteColor(a.action),
-          selected = e.note === a.id
-        return (
-          <g key={a.id} data-note={a.id} data-code={a.code} cursor={interactive ? 'pointer' : undefined}>
-            <title>{a.code + ' · ' + a.action + (a.text ? ': ' + a.text : '')}</title>
-            {!pin && (
-              <>
-                <rect
-                  x={r.x}
-                  y={r.y}
-                  width={r.w}
-                  height={r.h}
-                  rx={4 / z}
-                  fill={a.action === 'Preserve' ? 'url(#note-hatch)' : color}
-                  fillOpacity={a.action === 'Preserve' ? 1 : selected ? 0.12 : 0.06}
-                  stroke={color}
-                  strokeWidth={(selected ? 2.6 : 1.8) / z}
-                  strokeDasharray={a.action === 'Question' ? `${6 / z} ${4 / z}` : undefined}
-                  pointerEvents={selected ? 'all' : 'none'}
-                  data-note-body=""
-                />
-                {/* A wide invisible outline selects without blocking the artwork inside. */}
-                <rect
-                  x={r.x}
-                  y={r.y}
-                  width={r.w}
-                  height={r.h}
-                  fill="none"
-                  stroke="transparent"
-                  strokeWidth={12 / z}
-                  pointerEvents="stroke"
-                />
-              </>
-            )}
-            {pin && <circle cx={r.x} cy={r.y} r={3 / z} fill={color} pointerEvents="none" />}
-            <Badge
-              x={pin ? r.x - 11 / z : r.x}
-              y={pin ? r.y - 16 / z : r.y - 15 / z}
-              z={z}
-              label={selected ? a.code : noteNumber(a.code)}
-              color={color}
-              action={a.action}
-              selected={selected}
-            />
-            {selected &&
-              interactive &&
-              !pin &&
-              handles.map((h) => (
-                <g
-                  key={h}
-                  transform={`translate(${h.includes('w') ? r.x : r.x + r.w} ${h.includes('n') ? r.y : r.y + r.h})`}
-                >
-                  <circle r={5 / z} fill="white" stroke={color} strokeWidth={1.7 / z} pointerEvents="none" />
-                  <circle data-note-handle={h} r={18 / z} fill="transparent" cursor={h + '-resize'} />
-                </g>
-              ))}
-          </g>
-        )
-      })}
+      {shapes}
       {draft && (
-        <g pointerEvents="none" data-note-draft="">
+        <g
+          pointerEvents="none"
+          data-note-draft=""
+          transform={
+            draft.rotation
+              ? `rotate(${draft.rotation} ${draft.x + draft.w / 2} ${draft.y + draft.h / 2})`
+              : undefined
+          }
+        >
           {(() => {
             const r = fromNormalized(e.draft.region, draft)
             const color = noteColor(e.draft.action)
@@ -218,9 +275,21 @@ export function ActionBar({ E: e }) {
     const away = (ev) => {
       if (bar.current && !bar.current.contains(ev.target)) keep.current()
     }
+    // A touch that opened the bar is followed by compatibility mouse events,
+    // which would move focus to the page. Keep focus on the instruction.
+    const opened = Date.now()
+    const settle = (ev) => {
+      if (Date.now() - opened > 1000 || bar.current?.contains(ev.target)) return
+      if (ev.type === 'mousedown') ev.preventDefault()
+      else if (!bar.current?.contains(document.activeElement)) input.current?.focus({ preventScroll: true })
+    }
     document.addEventListener('pointerdown', away, true)
+    document.addEventListener('mousedown', settle, true)
+    document.addEventListener('click', settle, true)
     return () => {
       document.removeEventListener('pointerdown', away, true)
+      document.removeEventListener('mousedown', settle, true)
+      document.removeEventListener('click', settle, true)
       const prior = before.current
       if (prior && prior !== document.body && prior.isConnected && !bar.current?.isConnected)
         prior.focus?.({ preventScroll: true })
@@ -233,7 +302,7 @@ export function ActionBar({ E: e }) {
     const stage = bar.current.offsetParent
     const W = stage?.clientWidth || innerWidth,
       H = stage?.clientHeight || innerHeight
-    const r = fromNormalized(d.region, frame),
+    const r = regionWorld(d.region, frame),
       c = e.cam
     const bw = bar.current.offsetWidth,
       bh = bar.current.offsetHeight
