@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import fs from 'node:fs/promises'
 import { unzipSync } from 'fflate'
 const btn = (p, name) => p.getByRole('button', { name, exact: true })
-const layers = (p) => p.locator('.board > g > g[data-id]')
+const layers = (p) => p.locator('.board > g > g[data-id], .board > g > g[data-ink-run] > g[data-id]')
 const drag = async (p, x, y, dx, dy) => {
   await p.mouse.move(x, y)
   await p.mouse.down()

@@ -441,8 +441,9 @@ test('edges lists all relation types and returns sorted deterministic edges', ()
     ...(b.code ? { toCode: b.code } : {}),
     ...(data ? { data } : {}),
   })
-  const A = S('a', 'SCR-002'),
-    B = S('b', 'SCR-001')
+  // Uncoded frames take codes in reading order, whatever the layer order.
+  const A = S('a', 'SCR-001'),
+    B = S('b', 'SCR-002')
   assert.deepEqual(all, [
     edge('contains', A, { id: 'dead' }),
     edge('contains', A, { id: 'y' }),

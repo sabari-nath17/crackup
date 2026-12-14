@@ -1947,3 +1947,8 @@ g[data-note].hl-override {
   color: #666;
   margin-top: 12px;
 }
+
+.compile-issues.stale,
+.compile-preview pre.stale {
+  opacity: 0.55;
+}
