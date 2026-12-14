@@ -1,251 +1,184 @@
-// M12: Suggestions panel for editable analyzer output
-import React, { useState, useEffect, useMemo } from 'react'
+// M12: the Suggestions panel. Analyzer output is only ever a suggestion: nothing reaches the
+// project's intent until a person presses Accept, and then it goes through E.change, which runs
+// applyIntent and the survival invariant and lands as one undo step. Dismissals are remembered per
+// project in localStorage (a display preference, not part of the project or its exports).
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
-import { Check, X, AlertTriangle, Palette, Eye, GitBranch } from 'lucide-react'
-import { analyzeProject } from './analyze/index.js'
-import { applyIntent } from './intent.ts'
-import { addRule } from './memory.ts'
+import { addRule, addGroup, ruleKeyPattern, ruleValueOk } from './intent.ts'
+import { analyzeProject } from './analyze/client.js'
 
-/** M12: Suggestions panel showing analyzer results as editable suggestions.
- * Every suggestion requires explicit Accept to commit through applyIntent.
- * Dismissed suggestions are remembered in session state. */
-export function SuggestionsPanel({ E: e }) {
-  const [results, setResults] = useState(null)
-  const [dismissed, setDismissed] = useState(new Set())
-  const [analyzing, setAnalyzing] = useState(false)
-
-  // Run analysis when panel opens or project changes significantly
-  useEffect(() => {
-    if (!e.intent) return
-
-    // Debounce analysis since it can be expensive
-    const timer = setTimeout(() => {
-      setAnalyzing(true)
-      runAnalysis()
-    }, 300)
-
-    return () => clearTimeout(timer)
-  }, [e.intent?.schemaVersion, e.items.length])
-
-  const runAnalysis = async () => {
-    try {
-      // Build screenImages map from canvas frames
-      const screenImages = new Map()
-      const frames = e.items.filter(item => item.type === 'frame')
-
-      // For now, skip actual image extraction since it needs canvas rendering
-      // In production, this would extract ImageData from each frame's screenshot
-      // screenImages.set(frame.id, imageData)
-
-      const analysisResults = analyzeProject({ items: e.items, intent: e.intent }, screenImages)
-      setResults(analysisResults)
-    } catch (error) {
-      console.error('Analysis failed:', error)
-      setResults({ error: error.message })
-    } finally {
-      setAnalyzing(false)
-    }
+const storeKey = (id) => 'crackup.dismissed.' + id
+export function readDismissed(id) {
+  try {
+    const v = JSON.parse(localStorage.getItem(storeKey(id)))
+    return Array.isArray(v) ? v.filter((k) => typeof k === 'string').slice(0, 2000) : []
+  } catch {
+    return []
   }
-
-  const activeSuggestions = useMemo(() => {
-    if (!results) return []
-
-    const suggestions = []
-
-    // Contrast issues
-    if (results.contrast) {
-      for (const issue of results.contrast) {
-        const id = `contrast-${issue.rule1}-${issue.rule2}`
-        if (!dismissed.has(id)) {
-          suggestions.push({
-            id,
-            type: 'contrast',
-            icon: AlertTriangle,
-            title: `Low contrast: ${issue.key1} / ${issue.key2}`,
-            description: `Ratio ${issue.ratio}:1 (need 4.5:1 for AA)`,
-            data: issue,
-          })
-        }
-      }
-    }
-
-    // Rule conflicts
-    if (results.conflicts) {
-      for (const conflict of results.conflicts) {
-        const id = `conflict-${conflict.category}-${conflict.key}`
-        if (!dismissed.has(id)) {
-          suggestions.push({
-            id,
-            type: 'conflict',
-            icon: GitBranch,
-            title: conflict.message,
-            description: `${conflict.values.length} conflicting values`,
-            data: conflict,
-          })
-        }
-      }
-    }
-
-    // Duplicates
-    if (results.duplicates) {
-      for (const dup of results.duplicates) {
-        const id = `duplicate-${dup.screen1}-${dup.screen2}`
-        if (!dismissed.has(id)) {
-          suggestions.push({
-            id,
-            type: 'duplicate',
-            icon: Eye,
-            title: `Possible duplicate screens`,
-            description: `${(dup.similarity * 100).toFixed(0)}% similar`,
-            data: dup,
-          })
-        }
-      }
-    }
-
-    // Drift
-    if (results.drift) {
-      for (const drift of results.drift) {
-        const id = `drift-${drift.screenId}`
-        if (!dismissed.has(id)) {
-          suggestions.push({
-            id,
-            type: 'drift',
-            icon: Palette,
-            title: `Palette drift: ${drift.name || drift.screen}`,
-            description: drift.message,
-            data: drift,
-          })
-        }
-      }
-    }
-
-    return suggestions
-  }, [results, dismissed])
-
-  const handleAccept = async (suggestion) => {
-    // Apply the suggestion through the intent guard
-    // This varies by suggestion type
-    switch (suggestion.type) {
-      case 'contrast':
-        // Could suggest adjusting one of the colors
-        // For now, just show that it was accepted
-        alert(`Contrast issue acknowledged for ${suggestion.data.key1} / ${suggestion.data.key2}`)
-        setDismissed(prev => new Set([...prev, suggestion.id]))
-        break
-
-      case 'conflict':
-        // Navigate to the Design Memory panel to resolve
-        e.setPanel('memory')
-        break
-
-      case 'duplicate':
-        // Could suggest deleting one screen
-        alert(`Navigate to screens ${suggestion.data.screen1} and ${suggestion.data.screen2} to review`)
-        setDismissed(prev => new Set([...prev, suggestion.id]))
-        break
-
-      case 'drift':
-        // Could suggest adding the drifted colors as rules
-        alert(`Check screen ${suggestion.data.screen} for palette consistency`)
-        setDismissed(prev => new Set([...prev, suggestion.id]))
-        break
-
-      default:
-        setDismissed(prev => new Set([...prev, suggestion.id]))
-    }
-  }
-
-  const handleDismiss = (id) => {
-    setDismissed(prev => new Set([...prev, id]))
-  }
-
-  if (analyzing) {
-    return (
-      <div className="panel-content">
-        <p>Analyzing project…</p>
-      </div>
-    )
-  }
-
-  if (!results) {
-    return (
-      <div className="panel-content">
-        <Button onClick={runAnalysis}>Run Analysis</Button>
-      </div>
-    )
-  }
-
-  if (results.error) {
-    return (
-      <div className="panel-content">
-        <p className="error">Analysis failed: {results.error}</p>
-        <Button onClick={runAnalysis}>Retry</Button>
-      </div>
-    )
-  }
-
-  return (
-    <div className="suggestions-panel">
-      <header className="panel-header">
-        <h3>Suggestions</h3>
-        <Button onClick={runAnalysis} title="Rerun analysis">
-          Analyze
-        </Button>
-      </header>
-
-      {activeSuggestions.length === 0 ? (
-        <div className="panel-content">
-          <p>No suggestions. Project looks good!</p>
-          {dismissed.size > 0 && (
-            <p className="note">
-              {dismissed.size} suggestion{dismissed.size === 1 ? '' : 's'} dismissed
-            </p>
-          )}
-        </div>
-      ) : (
-        <div className="suggestions-list">
-          {activeSuggestions.map(suggestion => (
-            <SuggestionCard
-              key={suggestion.id}
-              suggestion={suggestion}
-              onAccept={() => handleAccept(suggestion)}
-              onDismiss={() => handleDismiss(suggestion.id)}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  )
 }
+function writeDismissed(id, keys) {
+  try {
+    localStorage.setItem(storeKey(id), JSON.stringify(keys.slice(-2000)))
+  } catch {
+    // Storage full or blocked: dismissals last for this session only.
+  }
+}
+const labels = { palette: 'Colour', radius: 'Radius', spacing: 'Spacing', contrast: 'Contrast', duplicate: 'Duplicate', drift: 'Drift', conflict: 'Conflict' }
 
-function SuggestionCard({ suggestion, onAccept, onDismiss }) {
-  const Icon = suggestion.icon
+export function SuggestionsPanel({ E: e }) {
+  const projectId = e.project.id
+  const [result, setResult] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [dismissed, setDismissed] = useState(() => readDismissed(projectId))
+  const [edits, setEdits] = useState({})
+  const [problems, setProblems] = useState({})
+  const [accepted, setAccepted] = useState([])
+  const latest = useRef(e)
+  latest.current = e
+  const run = useCallback(async () => {
+    const E = latest.current
+    if (!E.intent) return
+    setBusy(true)
+    setError('')
+    try {
+      // Each run reads the project as it is now.
+      setResult(await analyzeProject({ items: E.items, intent: E.intent }, E.screenImage))
+      setAccepted([])
+    } catch (err) {
+      setError(String(err?.message || err))
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+  useEffect(() => {
+    run()
+  }, [run])
+
+  const dismiss = (key) => {
+    const next = [...new Set([...dismissed, key])]
+    setDismissed(next)
+    writeDismissed(projectId, next)
+  }
+  const restore = () => {
+    setDismissed([])
+    writeDismissed(projectId, [])
+  }
+  function accept(s) {
+    const d = s.draft
+    if (!d) return
+    const edit = edits[s.key] || {}
+    let ok = null
+    if (d.type === 'rule') {
+      const fields = { ...d.fields, key: (edit.key ?? d.fields.key).trim(), value: (edit.value ?? d.fields.value).trim() }
+      const problem = !ruleKeyPattern.test(fields.key)
+        ? 'Use a dotted lowercase key such as brand.primary.'
+        : !ruleValueOk(fields.category, fields.value)
+          ? 'That value does not fit a ' + fields.category + ' rule.'
+          : ''
+      setProblems((p) => ({ ...p, [s.key]: problem }))
+      if (problem) return
+      ok = e.change((i) => addRule(i, fields))
+    } else if (d.type === 'group') {
+      ok = e.change((i) => addGroup(i, edit.key ?? d.name, d.screens))
+    }
+    if (ok) setAccepted((a) => [...a, s.key])
+  }
+  function act(s) {
+    if (s.action?.type === 'show') e.showScreen?.(s.action.screen)
+    else if (s.action?.type === 'open') e.setPanel(s.action.panel)
+  }
+
+  if (!e.intent) return <p className="suggest-note">This sketch’s design intent is read-only, so there is nothing to suggest.</p>
+  const all = result?.suggestions || []
+  const shown = all.filter((s) => !dismissed.includes(s.key) && !accepted.includes(s.key))
+  const hidden = all.filter((s) => dismissed.includes(s.key)).length
   return (
-    <div className="suggestion-card">
-      <div className="suggestion-icon">
-        <Icon size={20} />
-      </div>
-      <div className="suggestion-content">
-        <h4>{suggestion.title}</h4>
-        <p>{suggestion.description}</p>
-      </div>
-      <div className="suggestion-actions">
-        <Button
-          onClick={onAccept}
-          title="Accept suggestion"
-          className="accept-btn"
-        >
-          <Check size={16} />
+    <section className="suggest-panel" aria-label="Suggestions" aria-busy={busy}>
+      <p className="suggest-note">
+        Suggestions come from your screenshots and rules. Nothing is added until you accept it, and every accept can be undone.
+      </p>
+      <div className="suggest-bar">
+        <Button className="row" onClick={run} disabled={busy}>
+          {busy ? 'Analyzing…' : 'Analyze again'}
         </Button>
-        <Button
-          onClick={onDismiss}
-          title="Dismiss suggestion"
-          className="dismiss-btn"
-        >
-          <X size={16} />
-        </Button>
+        {result && !busy && (
+          <span className="suggest-via" data-via={result.via}>
+            {result.via === 'worker' ? 'Ran in a worker' : 'Ran here'}
+          </span>
+        )}
       </div>
-    </div>
+      {error && <p className="suggest-note suggest-error" role="alert">Analysis failed: {error}</p>}
+      {result && !busy && shown.length === 0 && !error && <p className="suggest-note" role="status">No open suggestions.</p>}
+      <ul className="suggest-list">
+        {shown.map((s) => {
+          const edit = edits[s.key] || {}
+          const set = (patch) => setEdits((o) => ({ ...o, [s.key]: { ...o[s.key], ...patch } }))
+          return (
+            <li key={s.key} className={'suggest-card ' + s.severity} data-suggestion={s.key} data-kind={s.kind}>
+              <div className="suggest-head">
+                {s.swatch && <i className="suggest-swatch" style={{ background: s.swatch }} aria-hidden="true" />}
+                <span className="suggest-kind">{labels[s.kind] || s.kind}</span>
+                {s.codes.map((c) => (
+                  <code key={c}>{c}</code>
+                ))}
+              </div>
+              <p className="suggest-title">{s.title}</p>
+              <p className="suggest-detail">{s.detail}</p>
+              {s.draft?.type === 'rule' && (
+                <div className="suggest-edit">
+                  <label>
+                    Key
+                    <input aria-label="Rule key" value={edit.key ?? s.draft.fields.key} onChange={(ev) => set({ key: ev.target.value })} />
+                  </label>
+                  <label>
+                    Value
+                    <input aria-label="Rule value" value={edit.value ?? s.draft.fields.value} onChange={(ev) => set({ value: ev.target.value })} />
+                  </label>
+                </div>
+              )}
+              {s.draft?.type === 'group' && (
+                <div className="suggest-edit">
+                  <label>
+                    Group name
+                    <input aria-label="Group name" value={edit.key ?? s.draft.name} onChange={(ev) => set({ key: ev.target.value })} />
+                  </label>
+                </div>
+              )}
+              {problems[s.key] && (
+                <p className="suggest-error" role="alert">
+                  {problems[s.key]}
+                </p>
+              )}
+              <div className="suggest-actions">
+                {s.draft && (
+                  <Button className="row accept" onClick={() => accept(s)}>
+                    {s.draft.type === 'group' ? 'Accept: group them' : 'Accept: add proposed rule'}
+                  </Button>
+                )}
+                {s.action && (
+                  <Button className="row" onClick={() => act(s)}>
+                    {s.action.type === 'show' ? 'Show screen' : 'Open'}
+                  </Button>
+                )}
+                <Button className="row" onClick={() => dismiss(s.key)}>
+                  Dismiss
+                </Button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+      {result?.notes?.map((n) => (
+        <p key={n} className="suggest-note suggest-skip">
+          {n}
+        </p>
+      ))}
+      {hidden > 0 && (
+        <Button className="row" onClick={restore}>
+          Show {hidden} dismissed
+        </Button>
+      )}
+    </section>
   )
 }

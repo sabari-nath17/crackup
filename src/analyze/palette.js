@@ -1,151 +1,59 @@
-// M12: Deterministic palette extraction from screenshot pixels
-// Uses k-means clustering with a fixed seed for deterministic results
+// M12: deterministic palette extraction from screenshot pixels by median cut.
+// There is no random seed to vary: the same pixels always give the same palette.
+import { toHex } from './color.js'
 
-/** Extract dominant colors from image data using k-means with deterministic seed.
- * @param {ImageData} imageData - Canvas ImageData from screenshot
- * @param {number} k - Number of colors to extract (default 8)
- * @param {number} seed - Random seed for deterministic results (default 42)
- * @returns {string[]} Array of hex color strings
- */
-export function extractPalette(imageData, k = 8, seed = 42) {
-  if (!imageData || !imageData.data || imageData.data.length === 0) return []
+const maxSamples = 20000
 
-  const pixels = []
-  const { data, width, height } = imageData
-
-  // Sample pixels (every 4th pixel for performance on large images)
-  const step = Math.max(1, Math.floor(Math.sqrt(width * height) / 100))
-  for (let i = 0; i < data.length; i += step * 4) {
-    const r = data[i]
-    const g = data[i + 1]
-    const b = data[i + 2]
-    const a = data[i + 3]
-    // Skip fully transparent pixels
-    if (a < 10) continue
-    pixels.push([r, g, b])
-  }
-
-  if (pixels.length === 0) return []
-  if (pixels.length < k) {
-    // Fewer pixels than requested colors, return unique pixels
-    const unique = new Map()
-    for (const [r, g, b] of pixels) {
-      const hex = rgbToHex(r, g, b)
-      unique.set(hex, [r, g, b])
-    }
-    return [...unique.keys()]
-  }
-
-  // Deterministic k-means clustering
-  const centroids = kMeans(pixels, k, seed)
-
-  // Convert to hex and sort by luminance for consistent ordering
-  return centroids
-    .map(([r, g, b]) => rgbToHex(Math.round(r), Math.round(g), Math.round(b)))
-    .sort((a, b) => {
-      const lumA = luminance(hexToRgb(a))
-      const lumB = luminance(hexToRgb(b))
-      return lumB - lumA // Brightest first
-    })
-}
-
-/** K-means clustering with deterministic seeding */
-function kMeans(pixels, k, seed) {
-  const rng = seededRandom(seed)
-
-  // Initialize centroids using k-means++ for better initial distribution
-  const centroids = []
-  centroids.push(pixels[Math.floor(rng() * pixels.length)])
-
-  while (centroids.length < k) {
-    const distances = pixels.map(p => {
-      const minDist = Math.min(...centroids.map(c => colorDistance(p, c)))
-      return minDist * minDist
-    })
-    const totalDist = distances.reduce((sum, d) => sum + d, 0)
-    let rand = rng() * totalDist
-    for (let i = 0; i < distances.length; i++) {
-      rand -= distances[i]
-      if (rand <= 0) {
-        centroids.push(pixels[i])
-        break
-      }
-    }
-  }
-
-  // Lloyd's algorithm: iterate until convergence or max iterations
-  const maxIterations = 20
-  for (let iter = 0; iter < maxIterations; iter++) {
-    // Assign pixels to nearest centroid
-    const clusters = Array.from({ length: k }, () => [])
-    for (const pixel of pixels) {
-      let minDist = Infinity
-      let nearestIdx = 0
-      for (let i = 0; i < k; i++) {
-        const dist = colorDistance(pixel, centroids[i])
-        if (dist < minDist) {
-          minDist = dist
-          nearestIdx = i
+/** Dominant colours of an ImageData-like { data, width, height }.
+ * Returns [{ hex, share }] sorted by share, then hex. Translucent pixels are skipped. */
+export function extractPalette(image, k = 6) {
+  const px = sample(image)
+  if (!px.length || k < 1) return []
+  const boxes = [px]
+  // Split the box with the widest colour range at its median until there are k boxes.
+  while (boxes.length < k) {
+    let at = -1,
+      best = 0,
+      channel = 0
+    boxes.forEach((box, i) => {
+      if (box.length < 2) return
+      for (let c = 0; c < 3; c++) {
+        let lo = 255,
+          hi = 0
+        for (const p of box) {
+          lo = Math.min(lo, p[c])
+          hi = Math.max(hi, p[c])
         }
+        if (hi - lo > best) [best, at, channel] = [hi - lo, i, c]
       }
-      clusters[nearestIdx].push(pixel)
-    }
-
-    // Update centroids (mean of assigned pixels)
-    let changed = false
-    for (let i = 0; i < k; i++) {
-      if (clusters[i].length === 0) continue
-      const newCentroid = [
-        clusters[i].reduce((sum, p) => sum + p[0], 0) / clusters[i].length,
-        clusters[i].reduce((sum, p) => sum + p[1], 0) / clusters[i].length,
-        clusters[i].reduce((sum, p) => sum + p[2], 0) / clusters[i].length,
-      ]
-      if (colorDistance(centroids[i], newCentroid) > 1) {
-        centroids[i] = newCentroid
-        changed = true
-      }
-    }
-
-    if (!changed) break
+    })
+    if (at < 0) break
+    const box = boxes[at].sort((a, b) => a[channel] - b[channel] || a[0] - b[0] || a[1] - b[1] || a[2] - b[2])
+    const mid = box.length >> 1
+    boxes.splice(at, 1, box.slice(0, mid), box.slice(mid))
   }
-
-  return centroids
+  const out = boxes
+    .filter((b) => b.length)
+    .map((b) => {
+      const mean = [0, 1, 2].map((c) => b.reduce((s, p) => s + p[c], 0) / b.length)
+      return { hex: toHex(mean), share: b.length / px.length }
+    })
+  // Boxes can average to one colour; merge those.
+  const merged = new Map()
+  for (const o of out) merged.set(o.hex, (merged.get(o.hex) || 0) + o.share)
+  return [...merged].map(([hex, share]) => ({ hex, share })).sort((a, b) => b.share - a.share || (a.hex < b.hex ? -1 : 1))
 }
 
-/** Euclidean distance in RGB space */
-function colorDistance([r1, g1, b1], [r2, g2, b2]) {
-  const dr = r1 - r2
-  const dg = g1 - g2
-  const db = b1 - b2
-  return Math.sqrt(dr * dr + dg * dg + db * db)
-}
-
-/** Seeded pseudo-random number generator (LCG) */
-function seededRandom(seed) {
-  let state = seed
-  return () => {
-    state = (state * 1664525 + 1013904223) % 4294967296
-    return state / 4294967296
+function sample(image) {
+  const { data, width, height } = image || {}
+  if (!data || !(width > 0) || !(height > 0) || data.length < width * height * 4) return []
+  const total = width * height,
+    step = Math.max(1, Math.ceil(total / maxSamples)),
+    out = []
+  for (let i = 0; i < total; i += step) {
+    const o = i * 4
+    if (data[o + 3] < 128) continue
+    out.push([data[o], data[o + 1], data[o + 2]])
   }
-}
-
-function rgbToHex(r, g, b) {
-  return '#' + [r, g, b].map(x => {
-    const hex = Math.max(0, Math.min(255, x)).toString(16)
-    return hex.length === 1 ? '0' + hex : hex
-  }).join('')
-}
-
-function hexToRgb(hex) {
-  const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex)
-  return result ? [
-    parseInt(result[1], 16),
-    parseInt(result[2], 16),
-    parseInt(result[3], 16)
-  ] : [0, 0, 0]
-}
-
-/** Relative luminance for sorting */
-function luminance([r, g, b]) {
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return out
 }

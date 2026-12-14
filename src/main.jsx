@@ -22,6 +22,7 @@ import {
 import { Scene, Scenery, Item, lines, FontProvider, Layout, InkLayer, ordered } from './art'
 import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
 import { Panel } from './panels'
+import { ReviewMode } from './guest' // M12
 import {
   ensureScreens,
   isOpaqueIntent,
@@ -148,12 +149,25 @@ function App({ initial, savedCloud, example, pairing }) {
     setBrowser(false)
   }
   const current = projects.find((p) => p.id === pid)
+  // M12: ?review opens the current project read-only for a guest, locally. Real sharing needs a backend.
+  const reviewFlag = typeof location !== 'undefined' && new URLSearchParams(location.search).has('review')
   return (
     <>
       <svg style={{ position: 'fixed', width: 0, height: 0 }}>
         <Scenery />
       </svg>
-      {browser || !current ? (
+      {reviewFlag ? (
+        current ? (
+          <ReviewMode
+            project={current}
+            onSave={(intent) =>
+              setProjects((prev) => prev.map((o) => (o.id === current.id ? { ...o, intent, updated: Date.now() } : o)))
+            }
+          />
+        ) : (
+          <p className="review-empty">There is no project to review.</p>
+        )
+      ) : browser || !current ? (
         <Projects
           {...{
             projects,
@@ -240,6 +254,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     [preview, play] = useState(false),
     [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState(null)
+  const [reviewing, setReviewing] = useState(false) // M12: Present for review
   const [custom, setCustom] = useState(() => read('my-elements') || [])
   const [localSettings, configure] = useState(() => {
     if (guest) return { ...defaults, ...project.settings, ...guest.tools }
@@ -435,6 +450,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         } catch {
           // A state that cannot be coded is restored as it was.
         }
+      // M12: reviews record what guests said, so undo and redo never take them back.
+      if (intent?.reviews.length && next.intent && next.intent !== intent && isCanonical(next.intent))
+        next.intent = { ...next.intent, reviews: intent.reviews }
       head.current.project = next
       save(next)
       // Moving through history can put a large screenshot on the other stack.
@@ -445,7 +463,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setDraft(null)
     setLinkDraft(null)
     target(null)
-    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile'].includes(panel)) setPanel(null)
+    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile', 'suggestions'].includes(panel)) setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)
@@ -526,6 +544,18 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     const next = removeAnnotation(intent, id)
     if (next !== intent) commit({ intent: next })
     setNote(null)
+  }
+  // M12: a guest's review is saved outside undo history, and nothing else changes.
+  function saveReviews(next) {
+    const { project } = latest()
+    const saved = { ...project, intent: next, updated: Date.now() }
+    head.current.project = saved
+    save(saved)
+  }
+  function showScreen(id) {
+    const f = frames.find((f) => String(f.id) === String(id))
+    if (f && !locked) fit([f])
+    if (f) select([f.id])
   }
   function jumpNote(a) {
     const f = frames.find((f) => String(f.id) === a.screen)
@@ -1236,6 +1266,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     promoteInk,
     screenImage,
     replaceImage,
+    present: () => setReviewing(true), // M12
+    showScreen, // M12
   }
   editorLive.current.E = E
   E.pad = usePadHost(E)
@@ -1244,7 +1276,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
 
   useEffect(() => {
     function key(e) {
-      if (batch) return
+      if (batch || reviewing) return // M12: reviewing
       // Escape discards a new link from anywhere too.
       if (linkDraft && e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault()
@@ -1371,7 +1403,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       if (e.key === ' ') state.space = false
     }
     function copy(e) {
-      if (batch) return
+      if (batch || reviewing) return // M12: reviewing
       if (ids.length && !editor && !e.target.matches('input,textarea')) {
         e.preventDefault()
         clipboard.current = members()
@@ -1381,7 +1413,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       }
     }
     function paste(e) {
-      if (batch) return
+      if (batch || reviewing) return // M12: reviewing
       if (editor || e.target.matches('textarea,input')) return
       const data = e.clipboardData
       if (data.files.length) importImages(data.files)
@@ -1424,6 +1456,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       className={'studio ' + (guest ? 'guest-editor ' : '') + (focus ? 'focus' : '')}
     >
       {!focus && <Header E={E} />}
+      {reviewing && intent && (
+        <ReviewMode project={project} owner onSave={saveReviews} onExit={() => setReviewing(false)} />
+      )}
       <section
         className="stage"
         style={{ backgroundColor: settings.background }}
