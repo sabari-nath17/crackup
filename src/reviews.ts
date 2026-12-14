@@ -3,9 +3,7 @@
 // to have changed only the append-only intent.reviews list. Pure, so tests can attack it directly.
 import {
   applyIntent,
-  isCanonical,
   limits,
-  normalizeIntent,
   reviewStatuses,
   type Intent,
   type Review,
@@ -42,18 +40,18 @@ export function addReview(project: Project, entry: Entry, now = Date.now()): Add
   if (!status && !comment) return { ok: false, message: 'Write a comment or choose a decision.' }
   if (comment.length > limits.notes) return { ok: false, message: 'That comment is too long.' }
   const items = project.items as never[]
-  let before: Intent
-  try {
-    before = isCanonical(project.intent) ? project.intent : normalizeIntent(project.intent, items)
-  } catch {
-    return { ok: false, message: 'This project cannot be reviewed.' }
-  }
+  // The baseline is the intent as the guard would store it unchanged (canonical, screens reconciled).
+  // A review is then compared against that, so reconciling a sketch that was never edited is not
+  // mistaken for the guest changing it.
+  const same = applyIntent({ items, intent: project.intent } as never, (i) => i)
+  if (!same.ok) return { ok: false, message: same.message }
+  const before = same.intent
   const note = before.annotations.find((a) => a.id === entry.annotation)
   if (!note || note.orphaned) return { ok: false, message: 'That annotation is no longer here.' }
   const review: Review = { id: uid(), annotation: note.id, guest, created: now, updated: now }
   if (status) review.status = status
   if (comment) review.comment = comment
-  const done = applyIntent({ items, intent: project.intent } as never, { ...before, reviews: [...before.reviews, review] })
+  const done = applyIntent({ items, intent: before } as never, { ...before, reviews: [...before.reviews, review] })
   if (!done.ok) return { ok: false, message: done.message }
   // The guard accepted it; now prove nothing but the review changed.
   if (!onlyReviewsGrew(before, done.intent) || done.intent.reviews.length !== before.reviews.length + 1)

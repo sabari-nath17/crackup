@@ -252,7 +252,8 @@ test('a review adds exactly one entry and nothing else; decisions need a live an
   refused({ annotation: p.note.id, guest: 'A', comment: 'x'.repeat(4001) })
   refused({ annotation: p.note.id, guest: 'A', comment: '   ' })
   refused({ annotation: '__proto__', guest: 'A', comment: 'hi' })
-  const orphan = { ...p, intent: { ...p.intent, annotations: [{ ...p.intent.annotations[0], orphaned: true }] } }
+  // Deleting its screen orphans the annotation: it can no longer be reviewed.
+  const orphan = { items: p.items.filter((o) => o.id !== 'f1'), intent: p.intent }
   assert.equal(addReview(orphan, { annotation: p.note.id, guest: 'A', comment: 'late' }).ok, false)
 })
 
