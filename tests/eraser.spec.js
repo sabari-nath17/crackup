@@ -276,25 +276,28 @@ test('partial scrub previews on one trail mask and commits the identical cuts', 
         return c.getImageData(0, 0, img.width, img.height).data
       }
       const [u, v] = [read(x), read(y)]
-      // Compare 4×4 block averages: a missing or extra cut changes whole blocks,
-      // while a renderer's one-pixel edge antialiasing does not.
+      // Compare 8×8 block averages: a missing or extra cut changes whole blocks,
+      // while a renderer's one-pixel edge shift does not. WebKit antialiases the
+      // edges of a masked group one pixel differently, which a full shifted row
+      // in a 4×4 block scores at about 110, over the threshold. In an 8×8 block
+      // it stays under 60 while uncovered ink still scores about 440.
       const W = x.width,
         H = x.height
       let off = 0,
         blocks = 0
-      for (let by = 0; by + 4 <= H; by += 4)
-        for (let bx = 0; bx + 4 <= W; bx += 4) {
+      for (let by = 0; by + 8 <= H; by += 8)
+        for (let bx = 0; bx + 8 <= W; bx += 8) {
           let diff = 0
           for (let c = 0; c < 3; c++) {
             let su = 0,
               sv = 0
-            for (let j = 0; j < 4; j++)
-              for (let i = 0; i < 4; i++) {
+            for (let j = 0; j < 8; j++)
+              for (let i = 0; i < 8; i++) {
                 const k = ((by + j) * W + bx + i) * 4 + c
                 su += u[k]
                 sv += v[k]
               }
-            diff += Math.abs(su - sv) / 16
+            diff += Math.abs(su - sv) / 64
           }
           blocks++
           if (diff > 60) off++
