@@ -1,3 +1,4 @@
+import { ordered } from './stack.js'
 // Test in each layer's local display units. Rotation is undone on the pointer,
 // while non-uniform resizing is applied to the original ink outline only once.
 const shapes = new Set(['line', 'arrow', 'rect', 'ellipse'])
@@ -91,8 +92,65 @@ export function startErase(d, items, radius, settings) {
   const only = settings.only
   d.eligible = items.filter((o) => eligibleForErase(o, d.objects) && (!only || only(o))).map(target)
   d.changes = new Map()
+  // Partial erasing over the topmost ink run previews as one trail mask on that
+  // layer, instead of rewriting a mask on every stroke it touches each frame:
+  // per-stroke SVG masks are what made a long scrub drop frames. The cuts are
+  // still recorded per stroke and committed on release. A layer holding any
+  // stroke this drag must not touch falls back to per-stroke previews.
+  const { ink } = ordered(only ? items.filter(only) : items)
+  d.trailIds =
+    d.partial && ink.length && ink.every((o) => eligibleForErase(o, d.objects)) ? new Set(ink) : null
+  if (d.trailIds) {
+    let x0 = Infinity,
+      y0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity
+    for (const o of ink) {
+      // Rotation can reach half the diagonal past the centre in any direction.
+      const half = Math.hypot(o.w, o.h) / 2 + (o.strokeWidth || 0) + 2,
+        cx = o.x + o.w / 2,
+        cy = o.y + o.h / 2
+      x0 = Math.min(x0, cx - half)
+      y0 = Math.min(y0, cy - half)
+      x1 = Math.max(x1, cx + half)
+      y1 = Math.max(y1, cy + half)
+    }
+    d.inkBox = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+  }
   d.ctx = document.createElement('canvas').getContext('2d')
   d.ctx.lineJoin = d.ctx.lineCap = 'round'
+}
+// A coarse coverage bitmap of what an object can hit, rasterized once per drag
+// and padded by a few cells, so it can only over-report. A sample it rules out
+// skips the exact (and costly) isPointInPath and isPointInStroke tests.
+const gridSize = 256
+function coverage(d, t, path, pad) {
+  const { w, h } = t.o
+  const cell = Math.max((w + 2 * pad) / gridSize, (h + 2 * pad) / gridSize, d.radius / 4, 0.05)
+  const cols = Math.max(1, Math.ceil((w + 2 * pad) / cell)),
+    rows = Math.max(1, Math.ceil((h + 2 * pad) / cell))
+  const g = (d.gridCtx ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true }))
+  if (!g) return null
+  const c = g.canvas
+  if (c.width < cols) c.width = cols
+  if (c.height < rows) c.height = rows
+  g.setTransform(1, 0, 0, 1, 0, 0)
+  g.clearRect(0, 0, cols, rows)
+  g.setTransform(1 / cell, 0, 0, 1 / cell, pad / cell, pad / cell)
+  g.lineJoin = g.lineCap = 'round'
+  g.fillStyle = g.strokeStyle = '#000'
+  if (t.filled) g.fill(path)
+  // Wider than the exact test by four cells, so rounding and antialiasing never miss.
+  g.lineWidth = d.radius * 2 + t.stroke + 4 * cell
+  g.stroke(path)
+  const data = g.getImageData(0, 0, cols, rows).data
+  const lit = new Uint8Array(cols * rows)
+  for (let i = 0; i < lit.length; i++) lit[i] = data[i * 4 + 3] ? 1 : 0
+  return (x, y) => {
+    const i = Math.floor((x + pad) / cell),
+      j = Math.floor((y + pad) / cell)
+    return i >= 0 && j >= 0 && i < cols && j < rows && lit[j * cols + i] === 1
+  }
 }
 function intersects(d, t, a, b) {
   const path = (t.path ??= outline(t))
@@ -116,10 +174,12 @@ function intersects(d, t, a, b) {
   }
   if (end < start) return false
   const n = Math.max(1, Math.min(4096, Math.ceil((Math.hypot(dx, dy) * (end - start)) / (0.65 * r))))
+  if (t.near === undefined) t.near = coverage(d, t, path, pad)
   for (let i = 0; i <= n; i++) {
     const u = start + ((end - start) * i) / n
     const x = a.x + u * dx,
       y = a.y + u * dy
+    if (t.near && !t.near(x, y)) continue
     if (
       ((t.filled && ctx.isPointInPath(path, x, y)) || ctx.isPointInStroke(path, x, y)) &&
       !masked(t.o, x, y, r)
@@ -144,7 +204,8 @@ function sweepTarget(d, t, last, p) {
   const a = local(t, last),
     b = local(t, p)
   if (!intersects(d, t, a, b)) return
-  d.rebuild = true
+  if (d.trailIds?.has(o)) d.trailMoved = true
+  else d.rebuild = true
   if (!d.partial) {
     d.changes.set(o, null)
     return
@@ -173,10 +234,11 @@ export function erase(d, p, setGhost) {
   for (const t of d.eligible) sweepTarget(d, t, last, p)
   d.points.push(p)
   // A host-only draft has no preview: skip the per-frame rebuild entirely.
-  if (setGhost && d.rebuild && d.raf == null)
+  if (setGhost && (d.rebuild || d.trailMoved) && d.raf == null)
     d.raf = requestAnimationFrame(() => {
       d.raf = null
-      setGhost({ items: erasedItems(d) })
+      d.trailMoved = false
+      setGhost({ items: previewItems(d), trail: d.trailIds && trailMask(d) })
     })
 }
 // Every skipped sample must stay within a small fraction of the radius of the
@@ -196,25 +258,45 @@ function straight(run, b, r) {
   }
   return true
 }
-// Reuse each erased layer until its cuts change, so unchanged layers keep their
-// identity and skip rendering while the gesture continues.
-export function erasedItems(d) {
-  if (!d.rebuild) return d.next
+// The drag's trail, in world units, for the ink layer's mask.
+function trailMask(d) {
+  if (!d.trailLength) d.trailLength = 0
+  const pts = d.points
+  let path = d.trailPath || ''
+  for (let i = d.trailLength; i < pts.length; i++) path += (i ? 'L' : 'M') + pts[i].x + ' ' + pts[i].y
+  if (pts.length === 1) path += 'l0.001 0'
+  d.trailPath = path
+  d.trailLength = pts.length
+  return { d: path, r: d.radius, box: d.inkBox }
+}
+// What the canvas shows during the drag: strokes on the trail-masked layer keep
+// their stored cuts, since the trail itself shows what is being erased.
+function previewItems(d) {
+  if (!d.rebuild) return d.next || d.start
   d.rebuild = false
-  const built = (d.built ??= new Map())
+  return (d.next = apply(d, d.trailIds))
+}
+function apply(d, skip) {
   const result = []
   for (const o of d.start) {
     const edits = d.changes.get(o)
     if (edits === null) continue
-    if (!edits) {
+    if (!edits || skip?.has(o)) {
       result.push(o)
       continue
     }
+    // Reuse each erased layer until its cuts change, so unchanged layers keep
+    // their identity and skip rendering while the gesture continues.
+    const built = (d.built ??= new Map())
     let next = built.get(o)
     if (!next) built.set(o, (next = { ...o, cuts: [...(o.cuts || []), ...edits.map((c) => [...c])] }))
     result.push(next)
   }
-  return (d.next = result)
+  return result
+}
+/** The layers as the drag leaves them, with every cut and removal applied. */
+export function erasedItems(d) {
+  return apply(d, null)
 }
 
 // Apply a finished gesture to the document as it is now, not as it was when
