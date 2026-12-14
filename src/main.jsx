@@ -25,6 +25,7 @@ import { Panel } from './panels'
 import {
   ensureScreens,
   isOpaqueIntent,
+  opaqueReason,
   isCanonical,
   normalizeIntent,
   raiseSeq,
@@ -184,6 +185,12 @@ function App({ initial, savedCloud, example, pairing }) {
     </>
   )
 }
+// Why a sketch's design intent is kept as it is and read-only.
+const readOnlyMessages = {
+  newer: 'This sketch was saved by a newer version of Crackup.',
+  older: "This sketch's design intent comes from an earlier build and is kept as it is, read-only.",
+  capacity: 'This sketch has used every rule code, so its design intent is kept as it is, read-only.',
+}
 function Editor({ project, save, notify, back, initialPanel = null, guest, remoteView, remoteState }) {
   const canvas = useRef(),
     live = useRef(),
@@ -202,6 +209,13 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   // The selected annotation (by ID) and a new annotation awaiting its action bar.
   const [ruleId, setRuleId] = useState(null)
   const returnTo = useRef(null)
+  const live = useRef({ alive: true, E: null })
+  useEffect(() => {
+    live.current.alive = true
+    return () => {
+      live.current.alive = false
+    }
+  }, [])
   const [note, setNote] = useState(null),
     [draft, setDraft] = useState(null),
     [linkDraft, setLinkDraft] = useState(null)
@@ -265,6 +279,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     // Intent from a newer build stays opaque and read-only. Older projects get
     // codes on their next edit. Until then they are derived.
     future = isOpaqueIntent(project.intent, project.items),
+    readOnly = future ? readOnlyMessages[opaqueReason(project.intent, project.items)] || readOnlyMessages.newer : '',
     intent = useMemo(() => {
       if (guest || future) return null
       try {
@@ -436,7 +451,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   // Annotations. Creation waits for the action bar so it is one undo entry.
   function openDraft(d) {
-    if (!intent) return notify('This sketch was saved by a newer version of Crackup.')
+    if (!intent) return notify(readOnly || readOnlyMessages.newer)
     select([])
     setNote(null)
     if (panel && panel !== 'annotations' && panel !== 'layers') setPanel(null)
@@ -580,7 +595,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   // the budget by throwing; the commit path runs the shared guard.
   function change(fn) {
     if (!intent) {
-      notify('This sketch was saved by a newer version of Crackup.')
+      notify(readOnly || readOnlyMessages.newer)
       return null
     }
     try {
@@ -1049,6 +1064,10 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     }
   }
   const E = {
+    // The editor as of the latest render, or null once this project's editor
+    // has gone. Asynchronous work commits through it, never a captured snapshot.
+    latest: () => (live.current.alive ? live.current.E : null),
+    readOnly,
     guest,
     stream: guest?.stream,
     canUndo: guest ? remoteState.undo && !remoteState.pending : !!history.past.length,
@@ -1161,6 +1180,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     screenImage,
     replaceImage,
   }
+  live.current.E = E
   E.pad = usePadHost(E)
   const { state, ghost, events, hoverDot } = useCanvas(E)
   camera.live.dragging = () => state.drag != null || state.touch.size > 0

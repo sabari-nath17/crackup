@@ -1,5 +1,5 @@
 import { validIntent, canonicalProject } from './intent.ts'
-import { reservedKeys, requireValid, checkData, checkImage, isRaster, checkIntentData, toWire, fromWire } from './safeData.js'
+import { reservedKeys, requireValid, checkData, checkImage, isRaster, checkIntentData } from './safeData.js'
 export { isRaster }
 const backupKey = 'crackup.projects.v1'
 const recoveryKey = 'crackup.pending.v1'
@@ -197,7 +197,7 @@ function download(blob, name) {
 
 export function downloadProject(project) {
   download(
-    new Blob([JSON.stringify(toWire(project))], { type: 'application/json' }),
+    new Blob([JSON.stringify(project)], { type: 'application/json' }),
     filename(project.name) + '.crackup',
   )
 }
@@ -224,7 +224,7 @@ export async function readProject(file) {
   } catch {
     throw new Error('This file is not a valid Crackup project.')
   }
-  return canonicalProject(validateProject(fromWire(project)))
+  return canonicalProject(validateProject(project))
 }
 
 export function validateProject(project) {

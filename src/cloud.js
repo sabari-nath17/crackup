@@ -1,6 +1,5 @@
 import { validateProject } from './io.js'
 import { canonicalProject } from './intent.ts'
-import { toWire, fromWire } from './safeData.js'
 import { uid } from './model.js'
 
 const encoder = new TextEncoder()
@@ -45,7 +44,7 @@ function validate(projects) {
 }
 
 async function seal(projects, key) {
-  const plain = new Blob([JSON.stringify(validate(projects).map(toWire))])
+  const plain = new Blob([JSON.stringify(validate(projects))])
   if (plain.size > maxBytes) throw Error(tooBig)
   const packed = await new Response(plain.stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
   if (packed.byteLength + 28 > 4_000_000) throw Error(tooBig)
@@ -74,8 +73,7 @@ async function unseal(data, key) {
     chunks.push(value)
   }
   // Unsealing is a boundary: repair supported intent once, as storage loads do.
-  const read = JSON.parse(await new Blob(chunks).text())
-  return validate(Array.isArray(read) ? read.map(fromWire) : read).map(canonicalProject)
+  return validate(JSON.parse(await new Blob(chunks).text())).map(canonicalProject)
 }
 
 export async function exchange({ code, revision }, method, projects) {

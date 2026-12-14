@@ -482,13 +482,21 @@ export function RuleInspector({ E: e }) {
 /** The Design memory panel. */
 export function MemoryPanel({ E: e }) {
   const file = useRef()
+  // Whether this panel is still open, for imports that finish after a file read.
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
   const [proposed, setProposed] = useState(false)
   const [level, setLevel] = useState('project')
   const index = useMemo(
     () => (e.intent ? ruleIndex({ ...e.project, intent: e.intent }, e.intent) : null),
     [e.intent, e.items],
   )
-  if (!e.intent) return <p>Design memory from a newer version of Crackup is read-only.</p>
+  if (!e.intent) return <p>{e.readOnly || 'Design memory from a newer version of Crackup is read-only.'}</p>
   const p = { ...e.project, intent: e.intent }
   const all = Object.values(e.intent.rules)
   const live = new Set([...index.by.values()].flat().map((r) => r.id))
@@ -544,8 +552,12 @@ export function MemoryPanel({ E: e }) {
       result = importTokens(doc)
     }
     await new Promise((resolve) => setTimeout(resolve, 0))
-    // One pass and one guarded commit, whatever the size.
-    const res = e.change((i) => {
+    // The read took time: commit to the editor as it is now, never the state the
+    // import started from, and give up if that project or this panel has gone.
+    const now = e.latest?.() || null
+    if (!now || !open.current) return e.notify('Token import stopped: the sketch or panel it was for has closed.')
+    // One pass, one guarded commit and its own undo step, whatever the size.
+    const res = now.change((i) => {
       const out = applyTokens(i, result.rules)
       return [out, out.intent]
     })

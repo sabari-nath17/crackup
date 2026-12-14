@@ -338,3 +338,103 @@ test('review 7: a 5,050-token import reports what it left out and keeps the page
   expect(longest).toBeLessThan(1000)
   expect(await rules(p)).toHaveLength(5000)
 })
+
+async function importDoc(p, doc, name = 'fixture.tokens.json') {
+  const chooser = p.waitForEvent('filechooser')
+  await panel(p).getByRole('button', { name: 'Import tokens' }).click()
+  await (await chooser).setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)) })
+}
+// Hold the token file read open until the test lets it finish.
+const holdRead = (p) =>
+  p.evaluate(() => {
+    const original = File.prototype.text
+    File.prototype.text = async function () {
+      const text = await original.call(this)
+      if (this.name === 'fixture.tokens.json') await new Promise((resolve) => (window.finishTokenRead = resolve))
+      return text
+    }
+  })
+
+test('review C: an alias exports and re-imports to the same tokens, with one value everywhere', async ({
+  page: p,
+}) => {
+  await upload(p, sketch({ id: 'alias-source' }))
+  await openMemory(p)
+  await importDoc(p, {
+    color: { $type: 'color', brand: { $value: { colorSpace: 'srgb', components: [1, 0, 0] } }, also: { $value: '{color.brand}' } },
+  })
+  await expect(p.locator('.toast')).toContainText('Imported 2 tokens')
+  let pending = p.waitForEvent('download')
+  await panel(p).getByRole('button', { name: 'JSON' }).click()
+  const json = JSON.parse(await fs.readFile(await (await pending).path(), 'utf8'))
+  expect(json.color).toBeUndefined()
+  expect(json.colors.also.$value).toEqual(json.colors.brand.$value)
+  expect(json.colors.also.$extensions['app.crackup'].alias).toBe('{colors.brand}')
+  await upload(p, sketch({ id: 'alias-destination', name: 'Again' }))
+  await openMemory(p)
+  await importDoc(p, json)
+  await expect(p.locator('.toast')).toContainText('Imported 2 tokens.')
+  await expect(panel(p).locator('.rule-row')).toHaveCount(2)
+  // Edit the target: the alias keeps its value on the screen, in CSS and in JSON.
+  await panel(p).locator('.rule-row', { hasText: 'brand' }).click()
+  const value = panel(p).getByLabel('Rule value', { exact: true })
+  await value.fill('#333333')
+  await value.press('Enter')
+  await panel(p).getByRole('button', { name: 'All rules' }).click()
+  pending = p.waitForEvent('download')
+  await panel(p).getByRole('button', { name: 'CSS' }).click()
+  const css = await fs.readFile(await (await pending).path(), 'utf8')
+  pending = p.waitForEvent('download')
+  await panel(p).getByRole('button', { name: 'JSON' }).click()
+  const again = JSON.parse(await fs.readFile(await (await pending).path(), 'utf8'))
+  expect(css).toContain('--colors-also: rgb(255, 0, 0);')
+  expect(css).toContain('--colors-brand: #333333;')
+  expect(again.colors.also.$value).toEqual(json.colors.also.$value)
+  await pickFrame(p, 's1')
+  await expect(panel(p).locator('.rule-section')).toContainText('also = {"colorSpace":"srgb","components":[1,0,0]}')
+})
+
+test('review D: a slow token import commits to the latest state, as its own undo step', async ({ page: p }) => {
+  await upload(p, sketch({ id: 'import-race' }))
+  await openMemory(p)
+  await holdRead(p)
+  await importDoc(p, { colors: { $type: 'color', imported: { $value: '#123456' } } })
+  await expect.poll(() => p.evaluate(() => typeof window.finishTokenRead)).toBe('function')
+  await addRule(p, panel(p), { category: 'colors', key: 'typed.while.reading', value: '#abcdef' })
+  await expect(panel(p).locator('.rule-inspector')).toBeVisible()
+  await panel(p).getByRole('button', { name: 'All rules' }).click()
+  await expect(panel(p).locator('.rule-row')).toContainText('typed.while.reading')
+  await p.evaluate(() => window.finishTokenRead())
+  await expect(p.locator('.toast')).toContainText('Imported 1 token.')
+  await expect(panel(p).locator('.rule-row')).toHaveCount(2)
+  // Undo takes back the import only; the edit made during the read stays.
+  await btn(p, 'Undo').click()
+  await expect(panel(p).locator('.rule-row')).toHaveCount(1)
+  await expect(panel(p).locator('.rule-row')).toContainText('typed.while.reading')
+  expect((await rules(p)).map((r) => r.key)).toEqual(['typed.while.reading'])
+})
+
+test('review D: an import whose sketch has closed stops with a message', async ({ page: p }) => {
+  await upload(p, sketch({ id: 'import-gone' }))
+  await openMemory(p)
+  await holdRead(p)
+  await importDoc(p, { colors: { $type: 'color', imported: { $value: '#123456' } } })
+  await expect.poll(() => p.evaluate(() => typeof window.finishTokenRead)).toBe('function')
+  await upload(p, sketch({ id: 'other', name: 'Other' }))
+  await p.evaluate(() => window.finishTokenRead())
+  await expect(p.locator('.toast')).toContainText('Token import stopped')
+  expect((await download(p)).intent.rules).toEqual({})
+  await btn(p, 'Projects').click()
+  await p.getByRole('button', { name: /Memory/ }).first().click()
+  await expect(btn(p, 'Preview')).toBeVisible()
+  expect((await download(p)).intent.rules).toEqual({})
+})
+
+test('review E: a sketch whose rule cannot be coded opens read-only, with every rule kept', async ({ page: p }) => {
+  const rule = { id: 'r1', code: 'RUL-typo', scope: { level: 'project', target: '' }, category: 'colors', key: 'brand', value: '#111111', status: 'approved', version: 1, created: 1, updated: 1 }
+  const intent = { schemaVersion: 4, seq: { RUL: 999999 }, rules: { r1: rule } }
+  await upload(p, sketch({ id: 'full', intent }))
+  await openMemory(p)
+  await expect(panel(p).locator('p')).toContainText('used every rule code')
+  expect((await download(p)).intent).toEqual(intent)
+})

@@ -70,137 +70,91 @@ export function checkImage(src) {
   requireValid(signatures[match[1].toLowerCase()].test(header))
 }
 
-// Plain-text fields of supported records: shown only in form fields and React
-// text nodes, never as markup, attributes or CSS. Each is a string when present.
-// A reference source is also exempt here: canonicalization repairs it or removes
-// it, so one stale address never rejects a whole file.
-// Every schema version this build reads lists its plain-text fields here.
-const plainFields = {
-  annotations: { 2: ['text'], 3: ['text'], 4: ['text'] },
-  references: { 3: ['title', 'source'], 4: ['title', 'source'] },
-  links: { 3: ['note'], 4: ['note'] },
+// Free-text intent fields. These are exempt from the generic `url(` and
+// `javascript:` string check, and only these, because they are prose a designer
+// writes ("avoid url() in CSS"). Safety is enforced where they are used instead:
+// every sink renders them as React text or form values, paint values go through
+// the paint guard before swatches or CSS, and the CSS exporter escapes or drops
+// values that are not valid for their token type. Exports that write intent into
+// other formats (M5 Markdown, M6 ZIP) must escape free-form intent at output.
+// The exemption covers every schema from the one that introduced the field, so
+// newer, opaque intent keeps the same field contract and passes through.
+// A reference source is also exempt: canonicalization repairs it or removes it,
+// so one stale address never rejects a whole file. Nothing here rewrites data.
+const freeText = {
+  annotations: [2, ['text']],
+  references: [3, ['title', 'note', 'source']],
+  links: [3, ['note']],
 }
-const ruleText = new Set([3, 4])
+// Rule value, note and prior values are free text from v3, when rules were reserved.
+const ruleTextFrom = 3
+// The schema this build writes (intent.ts schemaVersion; safeData stays import-free).
+export const currentSchema = 4
+const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o)
+// In a supported schema a free-text field is a string. In a newer one only a
+// string is exempt; anything else there gets the generic checks.
+let future = false
+const textOrNone = (t, depth = 4) => {
+  if (t == null || typeof t === 'string' || typeof t === 'boolean') return
+  if (typeof t === 'number') return requireValid(Number.isFinite(t))
+  requireValid(future)
+  checkData(t, depth)
+}
 /** The data part of the intent boundary check: generic checks everywhere, with
- * plain-text exceptions for fields of the supported schema. Throws when invalid. */
+ * the free-text exceptions above. Throws when invalid. */
 export function checkIntentData(intent) {
   const { screens, annotations, references, links, rules, ...rest } = intent
   checkData(rest, 1)
-  // Rule text (value, note, prior values) in schema 3 is plain text, cleaned at
-  // canonicalization: an unsafe value is removed and flagged, never fatal.
-  if (ruleText.has(intent.schemaVersion) && rules && typeof rules === 'object' && !Array.isArray(rules)) {
+  const v = Number.isInteger(intent.schemaVersion) ? intent.schemaVersion : 0
+  future = v > currentSchema
+  if (v >= ruleTextFrom && isObj(rules)) {
     for (const [key, r] of Object.entries(rules)) {
       requireValid(!reservedKeys.has(key))
-      if (r && typeof r === 'object' && !Array.isArray(r)) {
-        const { value, note, history, ...fields } = r
-        for (const t of [value, note]) requireValid(t == null || typeof t !== 'object')
-        if (Array.isArray(history))
-          for (const h of history) {
-            if (h && typeof h === 'object' && !Array.isArray(h)) {
-              const { value: hv, ...hf } = h
-              requireValid(hv == null || typeof hv !== 'object')
-              checkData(hf, 4)
-            } else checkData(h, 4)
-          }
-        else checkData(history, 3)
-        checkData(fields, 3)
-      } else checkData(r, 3)
+      if (!isObj(r)) {
+        checkData(r, 3)
+        continue
+      }
+      const { value, note, history, ...fields } = r
+      for (const t of [value, note]) textOrNone(t)
+      if (Array.isArray(history))
+        for (const h of history) {
+          if (isObj(h)) {
+            const { value: hv, ...hf } = h
+            textOrNone(hv)
+            checkData(hf, 4)
+          } else checkData(h, 4)
+        }
+      else checkData(history, 3)
+      checkData(fields, 3)
     }
   } else checkData(rules, 1)
-  // Legacy records before migration and opaque newer ones get the generic checks.
-  const v = intent.schemaVersion
   for (const [key, list] of Object.entries({ annotations, references, links })) {
-    const exempt = plainFields[key][v]
-    if (!exempt || !Array.isArray(list)) {
+    const [from, exempt] = freeText[key]
+    if (v < from || !Array.isArray(list)) {
       checkData(list, 2)
       continue
     }
     for (const o of list) {
-      if (o && typeof o === 'object' && !Array.isArray(o)) {
-        const fields = { ...o }
-        for (const k of exempt) {
-          requireValid(fields[k] == null || typeof fields[k] === 'string')
-          delete fields[k]
-        }
-        checkData(fields, 3)
-      } else checkData(o, 3)
+      if (!isObj(o)) {
+        checkData(o, 3)
+        continue
+      }
+      const fields = { ...o }
+      for (const k of exempt) {
+        textOrNone(fields[k])
+        delete fields[k]
+      }
+      checkData(fields, 3)
     }
   }
-  if (screens && typeof screens === 'object' && !Array.isArray(screens)) {
+  if (isObj(screens)) {
     for (const [key, screen] of Object.entries(screens)) {
       requireValid(!reservedKeys.has(key))
-      if (screen && typeof screen === 'object' && !Array.isArray(screen)) {
+      if (isObj(screen)) {
         const { route, notes, ...meta } = screen
-        for (const v of [route, notes]) requireValid(v == null || typeof v !== 'object')
+        for (const t of [route, notes]) requireValid(t == null || typeof t !== 'object')
         checkData(meta, 3)
       } else checkData(screen, 3)
     }
   } else checkData(screens, 2)
-}
-
-// Wire format. Older readers apply the generic data check, which refuses
-// `url(` and `javascript:` in strings, to intent from schemas they do not know.
-// So writers encode any such plain-text string as { $text: base64 } in files
-// and cloud snapshots, and readers decode it before validation. Screen routes
-// and notes are exempt in every reader and stay as they are. An object whose
-// only key is `$text` is reserved for this encoding.
-const wireRisk = /url\s*\(|javascript\s*:/i
-const toB64 = (s) => {
-  const bytes = new TextEncoder().encode(s)
-  let bin = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return btoa(bin)
-}
-const fromB64 = (b) => new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0)))
-function encode(v, depth) {
-  if (typeof v === 'string') return wireRisk.test(v) ? { $text: toB64(v) } : v
-  if (depth > 24 || !v || typeof v !== 'object') return v
-  if (Array.isArray(v)) return v.map((x) => encode(x, depth + 1))
-  const out = {}
-  for (const [k, x] of Object.entries(v)) out[k] = encode(x, depth + 1)
-  return out
-}
-function decode(v, depth) {
-  if (depth > 24 || !v || typeof v !== 'object') return v
-  if (Array.isArray(v)) return v.map((x) => decode(x, depth + 1))
-  const keys = Object.keys(v)
-  if (keys.length === 1 && keys[0] === '$text' && typeof v.$text === 'string') {
-    try {
-      return fromB64(v.$text)
-    } catch {
-      return v
-    }
-  }
-  const out = {}
-  for (const [k, x] of Object.entries(v)) out[k] = decode(x, depth + 1)
-  return out
-}
-/** A project as written to a file or cloud snapshot. Only schema 4+ intent is encoded. */
-export function toWire(project) {
-  const i = project?.intent
-  if (!i || typeof i !== 'object' || Array.isArray(i) || !(i.schemaVersion >= 4)) return project
-  const { screens, ...rest } = i
-  const out = encode(rest, 0)
-  if (screens && typeof screens === 'object' && !Array.isArray(screens)) {
-    out.screens = {}
-    for (const [k, s] of Object.entries(screens)) {
-      if (!s || typeof s !== 'object' || Array.isArray(s)) {
-        out.screens[k] = s
-        continue
-      }
-      const { route, notes, ...meta } = s
-      out.screens[k] = {
-        ...encode(meta, 2),
-        ...(route !== undefined ? { route } : {}),
-        ...(notes !== undefined ? { notes } : {}),
-      }
-    }
-  } else if (screens !== undefined) out.screens = screens
-  return { ...project, intent: out }
-}
-/** A project as read from a file or cloud snapshot, before validation. */
-export function fromWire(project) {
-  const i = project?.intent
-  if (!i || typeof i !== 'object' || Array.isArray(i)) return project
-  return { ...project, intent: decode(i, 0) }
 }

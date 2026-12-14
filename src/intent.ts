@@ -377,6 +377,16 @@ const text = (v: unknown, max = limits.text) => (typeof v === 'string' ? v.slice
 const has = <T extends string>(list: readonly T[], v: unknown): v is T => list.includes(v as T)
 export const validKey = (k: unknown): k is string =>
   typeof k === 'string' && /^[\w.-]{1,128}$/.test(k) && !reserved.has(k)
+/** A deterministic replacement ID: `base`, else `base-2`, `base-3`… unused in `ids`.
+ * Reads never invent random IDs, so one file always opens to the same records. */
+export function freshId(base: string, ids: Set<string>) {
+  const b = (validKey(base) ? base : 'item').slice(0, 112)
+  if (!ids.has(b)) return b
+  let n = 2
+  while (ids.has(b + '-' + n)) n++
+  return b + '-' + n
+}
+const withId = (o: Raw, base: string): Raw => (validKey(o.id) ? o : { ...o, id: base })
 const codeNumber = (code: unknown, kind?: Kind) => {
   const m = typeof code === 'string' ? codePattern.exec(code) : null
   return m && (!kind || m[1] === kind) && +m[2] > 0 ? +m[2] : 0
@@ -416,49 +426,76 @@ export function routeProblem(v: unknown) {
 }
 
 /** True for intent written by a newer build. It is kept as opaque data. */
-const clean = new WeakMap<object, { items?: unknown; ok: boolean }>()
+const clean = new WeakMap<object, { items?: unknown; ok: boolean; reason: OpaqueReason }>()
+export type OpaqueReason = '' | 'newer' | 'older' | 'capacity'
 /** True when older intent migrates without losing a record or a relationship
  * and its canonical form fits the budget. Every migrated link must survive
  * canonicalization with its target kind and ID, and no v2 target may name both
  * an annotation and a screen. With `items`, frames count as screens. Cached. */
 export function upgradesCleanly(raw: unknown, items?: Item[]): boolean {
-  if (!plain(raw)) return true
+  const why = opaqueReason(raw, items)
+  return why === '' || why === 'newer'
+}
+// Records that normalization keeps only when it can code them. A writable
+// import must keep every one: when codes run out, the file stays opaque.
+const survives = (m: Raw, n: Intent) => {
+  const count = (v: unknown) => (Array.isArray(v) ? Math.min(v.filter(plain).length, limits.list) : 0)
+  const rules = plain(m.rules)
+    ? Object.entries(m.rules)
+        .slice(0, limits.list)
+        .filter(([k, r]) => plain(r) && validKey(k)).length
+    : 0
+  return (
+    Object.keys(n.rules).length === rules &&
+    n.annotations.length === count(m.annotations) &&
+    n.references.length === count(m.references)
+  )
+}
+/** Why intent must stay as it is, read-only: `newer` (a newer schema), `older`
+ * (an upgrade would lose data or change identities or relationships) or
+ * `capacity` (some record could not be given a code). '' when it is writable. */
+export function opaqueReason(raw: unknown, items?: Item[]): OpaqueReason {
+  if (!plain(raw)) return ''
   const v = Number.isInteger(raw.schemaVersion) ? (raw.schemaVersion as number) : 0
-  if (v >= schemaVersion) return true
+  if (v > schemaVersion) return 'newer'
+  if (v === schemaVersion && isCanonical(raw)) return ''
   const hit = clean.get(raw)
-  if (hit && hit.items === items) return hit.ok
-  let ok = true
+  if (hit && hit.items === items) return hit.reason
+  let reason: OpaqueReason = ''
   try {
     const m = migrateIntent(raw)
     for (const k of ['annotations', 'references', 'links'])
-      if (Array.isArray(m[k]) && (m[k] as unknown[]).length > limits.list) ok = false
+      if (Array.isArray(m[k]) && (m[k] as unknown[]).length > limits.list) reason = 'older'
     // Links made by the 2 → 3 migration must keep their targets; v3 links are already typed.
-    if (ok && v < 3 && Array.isArray(m.links) && m.links.length) {
+    if (!reason && v < 3 && Array.isArray(m.links) && m.links.length) {
       const frames = frameKeys(items)
       const screens = plain(raw.screens) ? raw.screens : {}
       for (const l of m.links as Raw[]) {
         const t = l.target as { kind: string; id: string }
-        if (t.kind === 'annotation' && (Object.hasOwn(screens, t.id) || frames?.has(t.id))) ok = false
+        if (t.kind === 'annotation' && (Object.hasOwn(screens, t.id) || frames?.has(t.id))) reason = 'older'
       }
       const want = new Set((m.links as Raw[]).map((l) => cleanLink(l)).map(linkKey))
       const kept = normalizeIntent(raw, items).links
       const got = new Set(kept.map(linkKey))
-      for (const k of want) if (!got.has(k)) ok = false
+      for (const k of want) if (!got.has(k)) reason = 'older'
     }
     // Rules and groups from before v4 must survive the typed shape unchanged:
-    // every field they carry must come through cleaning as it was.
-    if (ok && v < 4) ok = reservedUpgrade(m)
-    if (ok) ok = intentCost(normalizeIntent(raw, items)) <= limits.total
+    // every field, identity and relationship must come through cleaning as it was.
+    if (!reason && v < 4 && !reservedUpgrade(m)) reason = 'older'
+    if (!reason) {
+      const n = normalizeIntent(raw, items)
+      if (!survives(m, n)) reason = 'capacity'
+      else if (v < schemaVersion && intentCost(n) > limits.total) reason = 'older'
+    }
   } catch {
-    ok = false
+    reason = 'older'
   }
-  clean.set(raw, { items, ok })
-  return ok
+  clean.set(raw, { items, ok: !reason, reason })
+  return reason
 }
 /** Intent this build must keep as it is and show read-only: written by a newer
  * build, or older intent that would lose data or relationships on upgrade. */
-export const isOpaqueIntent = (raw: unknown, items?: Item[]) =>
-  isFutureIntent(raw) || !upgradesCleanly(raw, items)
+export const isOpaqueIntent = (raw: unknown, items?: Item[]) => opaqueReason(raw, items) !== ''
 export const isFutureIntent = (raw: unknown) =>
   plain(raw) && Number.isInteger(raw.schemaVersion) && (raw.schemaVersion as number) > schemaVersion
 
@@ -975,7 +1012,7 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       const c = keep(screen.code, 'SCR')
       if (c) screen.code = c
       else delete screen.code
-      if (!screen.id) screen.id = uid()
+      if (!screen.id) screen.id = ('screen-' + key).slice(0, 128)
       if (frames && !frames.has(key)) screen.deleted = true
       out.screens[key] = screen
     }
@@ -999,10 +1036,10 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     const list = src.annotations
       .filter(plain)
       .slice(0, limits.list)
-      .map((o) => {
-        const a = cleanAnnotation(o, frames)
+      .map((o, n) => {
+        const a = cleanAnnotation(withId(o, 'annotation-' + (n + 1)), frames)
         a.code = keep(a.code, 'ANN')
-        while (ids.has(a.id)) a.id = uid()
+        a.id = freshId(a.id, ids)
         ids.add(a.id)
         if (inkIds) a.ink = a.ink.filter((k) => inkIds.has(k))
         return a
@@ -1023,10 +1060,10 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     const list = src.references
       .filter(plain)
       .slice(0, limits.list)
-      .map((o) => {
-        const r = cleanReference(o, itemIds)
+      .map((o, n) => {
+        const r = cleanReference(withId(o, 'reference-' + (n + 1)), itemIds)
         r.code = keep(r.code, 'REF')
-        while (ids.has(r.id)) r.id = uid()
+        r.id = freshId(r.id, ids)
         ids.add(r.id)
         return r
       })
@@ -1050,8 +1087,8 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     const notes = new Set(out.annotations.map((a) => a.id))
     const ids = new Set<string>(),
       pairs = new Map<string, Link>()
-    for (const o of src.links.filter(plain).slice(0, limits.list)) {
-      const l = cleanLink(o)
+    for (const [n, o] of src.links.filter(plain).slice(0, limits.list).entries()) {
+      const l = cleanLink(withId(o, 'link-' + (n + 1)))
       if (!refs.has(l.ref) || !l.target.id) continue
       // Links to annotations that are gone, or to screens never recorded, are dropped.
       if (l.target.kind === 'annotation' && !notes.has(l.target.id)) continue
@@ -1061,7 +1098,7 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
         same.adopt = traitList([...same.adopt, ...l.adopt])
         continue
       }
-      while (ids.has(l.id)) l.id = uid()
+      l.id = freshId(l.id, ids)
       ids.add(l.id)
       pairs.set(linkKey(l), l)
     }
@@ -1102,7 +1139,7 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       if (!plain(r) || !validKey(key)) continue
       const rule = cleanRule(r, key)
       rule.code = keep(rule.code, 'RUL')
-      while (ids.has(rule.id)) rule.id = uid()
+      rule.id = freshId(rule.id, ids)
       ids.add(rule.id)
       list.push(rule)
     }
@@ -1239,14 +1276,18 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
       if (r.code != null && (typeof r.code !== 'string' || r.code.length > 32)) return false
       if (canonicalCode(r.code, 'RUL') && !code(r.code, 'RUL')) return false
     }
+    // Before v4 rules were reserved loose records: anything an M3 reader took is
+    // read, and upgradesCleanly decides whether it upgrades or stays opaque.
   }
   if (raw.groups != null) {
     if (!Array.isArray(raw.groups) || raw.groups.length > limits.list) return false
     const ids = new Set<unknown>()
     for (const g of raw.groups) {
       if (!plain(g) || !str(g.id, limits.id)) return false
-      // Older documents with repeated group IDs stay readable as opaque data.
-      if (g.id != null && ids.has(g.id) && (v as number) >= 4) return false
+      // Before v4 groups were reserved loose records, so the M3 reader's shape is
+      // all that is required: repeats and odd fields make the file opaque below.
+      if ((v as number) < 4) continue
+      if (g.id != null && ids.has(g.id)) return false
       ids.add(g.id)
       if (g.screens != null && (!Array.isArray(g.screens) || g.screens.length > limits.list)) return false
     }
@@ -1260,7 +1301,10 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   }
   // An older document that cannot be upgraded without loss stays as it is,
   // readable and read-only (see isOpaqueIntent), within the raw budget.
-  if ((v as number) < schemaVersion && !upgradesCleanly(raw, items)) return true
+  // Older intent that cannot upgrade without loss, and any intent whose records
+  // could not all be coded, stays as it is: readable and read-only.
+  const why = opaqueReason(raw, items)
+  if (why === 'capacity' || (why === 'older' && (v as number) < schemaVersion)) return true
   // The budget covers what the project becomes: defaults filled, screens coded
   // and annotations reconciled, so an accepted file always exports and syncs.
   try {
@@ -1404,7 +1448,7 @@ export function ensureScreens(project: ProjectLike): Intent {
     }
     edit()
     for (const key of missing)
-      screens[key] = { ...screens[key], id: screens[key]?.id || uid(), code: pad('SCR', ++seq) }
+      screens[key] = { ...screens[key], id: screens[key]?.id || ('screen-' + key).slice(0, 128), code: pad('SCR', ++seq) }
   }
   // An annotation is orphaned exactly while its frame is missing, so deleting a
   // frame keeps its annotations and undoing the delete clears the flag.
@@ -2183,6 +2227,7 @@ export type Applied =
  * the project's items (codes, orphans), then checks that the result stays
  * within budget and would re-import. The editor's commit path, every lifecycle
  * helper's caller and later the MCP server and browser extension use it. */
+const codesFull = 'This sketch has used every rule code, so the change was not applied.'
 export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) => Intent)): Applied {
   const refuse = (message: string): Applied => ({ ok: false, reason: 'invalid', message })
   try {
@@ -2192,6 +2237,9 @@ export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) =>
       ? project.intent
       : normalizeIntent(project.intent, project.items)
     const proposed = typeof next === 'function' ? next(current) : next
+    // Never accept a writable result that would lose a record it could not code.
+    if (!isCanonical(proposed) && opaqueReason(proposed, project.items) === 'capacity')
+      return { ok: false, reason: 'budget', message: codesFull }
     const intent = ensureScreens({ ...project, intent: proposed })
     if (intentCost(intent) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
     // Exactly the import rule: the boundary validation, the generic data checks,
@@ -2207,6 +2255,8 @@ export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) =>
     for (const k of ['annotations', 'references', 'links'] as const)
       if (saved[k].length !== intent[k].length)
         return refuse('Something this change refers to no longer exists, so it was not applied.')
+    if (Object.keys(saved.rules).length !== Object.keys(intent.rules).length)
+      return { ok: false, reason: 'budget', message: codesFull }
     if (intentCost(saved) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
     return { ok: true, intent: saved }
   } catch (error) {
@@ -2624,6 +2674,9 @@ function reservedUpgrade(m: Raw): boolean {
           if (v != null && typeof v !== 'string') return false
           continue
         }
+        // The dictionary key is the rule's identity: an ID that differs from it,
+        // or repeats another rule's, would be rewritten, so the data stays opaque.
+        if (f === 'id' && v !== k) return false
         if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
       }
     }

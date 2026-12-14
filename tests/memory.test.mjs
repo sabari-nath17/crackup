@@ -27,6 +27,8 @@ import {
   limits,
   cleanRule,
   isOpaqueIntent,
+  opaqueReason,
+  emptyIntent,
 } from '../src/intent.ts'
 import { focusSet } from '../src/references.ts'
 import {
@@ -495,61 +497,106 @@ test('1: typed v3 links upgrade to v4 even when a frame and an annotation share 
   assert.deepEqual(up.links.map((l) => l.target.kind).sort(), ['annotation', 'screen'])
 })
 
-test('1: M4 files and snapshots pass through an M3 reader intact, and M3 data upgrades losslessly', async () => {
-  const m3 = await import('./fixtures/m3-reader/io.js')
-  const m3cloud = await import('./fixtures/m3-reader/cloud.js')
+test('A: this build keeps free text as written, and the released build syncs its files', async () => {
+  const prod = await import('./fixtures/prod-reader/io.js')
+  const prodCloud = await import('./fixtures/prod-reader/cloud.js')
   const { createCode, exchange } = await import('../src/cloud.js')
-  const { toWire } = await import('../src/safeData.js')
   const { isOpaqueIntent, schemaVersion } = await import('../src/intent.ts')
+  const { currentSchema } = await import('../src/safeData.js')
   assert.equal(schemaVersion, 4)
+  assert.equal(currentSchema, schemaVersion)
   const { list, intent, g } = world()
-  // Codex's fixture: a benign note an old generic check would refuse.
-  let [r, i] = addRule(
-    intent,
-    { category: 'colors', key: 'brand', value: '#7c3aed', note: 'Avoid url(example) syntax in the app.' },
-    1,
-  )
-  i = setGroup(i, g.id, { name: 'Checkout javascript: flows' })
+  // Free text in the listed fields is stored and read back exactly, with no encoding.
+  const note = '\uFEFFAvoid url(example) syntax 👋 \uD800 javascript: too.'
+  let [r, i] = addRule(intent, { category: 'colors', key: 'brand', value: '#7c3aed', note }, 1)
+  i = setGroup(i, g.id, { name: 'Checkout flows' })
   const project = canonicalProject(base(list, i))
-  // File: M4 writes, M3 reads and writes back, M4 reads the same intent.
-  const file = JSON.stringify(toWire(project))
-  const inM3 = await m3.readProject(new Blob([file]))
-  assert.equal(inM3.intent.schemaVersion, 4)
-  assert.deepEqual(inM3.intent, JSON.parse(file).intent)
-  const back = await readProject(new Blob([JSON.stringify(inM3)]))
+  const file = JSON.stringify(project)
+  assert.ok(file.includes('url(example)'))
+  const back = await readProject(new Blob([file]))
   assert.deepEqual(back.intent, project.intent)
-  assert.equal(back.intent.rules[r.id].note, 'Avoid url(example) syntax in the app.')
-  // Cloud: M4 seals, M3 opens and seals again, M4 opens.
+  assert.equal(back.intent.rules[r.id].note, note)
   cloudMock()
   const code = createCode()
   await exchange({ code }, 'PUT', [project])
-  const [m3copy] = (await m3cloud.exchange({ code }, 'GET')).projects
-  assert.equal(m3copy.intent.schemaVersion, 4)
-  await m3cloud.exchange({ code }, 'PUT', [m3copy])
-  const [again] = (await exchange({ code }, 'GET')).projects
-  assert.deepEqual(again.intent, project.intent)
-  // The other way: reserved v3 metadata that the typed shape would change stays as written, read-only.
+  assert.deepEqual((await exchange({ code }, 'GET')).projects[0].intent, project.intent)
+  // An object where only text may be is still refused, as is url( in any other field.
+  for (const bad of [
+    { ...i, rules: { ...i.rules, [r.id]: { ...i.rules[r.id], note: { $text: 'x' } } } },
+    { ...i, groups: [{ ...i.groups[0], color: 'url(evil)' }] },
+    { ...i, extra: { css: 'url(evil)' } },
+  ])
+    assert.throws(() => validateProject(base(list, bad)), /Invalid/)
+  // The released build (0a86d2b) reads and syncs a v4 project without such text.
+  const plainNote = canonicalProject(base(list, setRule(i, r.id, { note: 'Use the brand colour.' })))
+  const inProd = await prod.readProject(new Blob([JSON.stringify(plainNote)]))
+  assert.deepEqual(inProd.intent, plainNote.intent)
+  await prodCloud.exchange({ code }, 'PUT', [inProd])
+  assert.deepEqual((await exchange({ code }, 'GET')).projects[0].intent, plainNote.intent)
+  await exchange({ code }, 'PUT', [plainNote])
+  assert.deepEqual((await prodCloud.exchange({ code }, 'GET')).projects[0].intent, plainNote.intent)
+  // Known limit since M1: the released build refuses intent that contains url( text.
+  await assert.rejects(prod.readProject(new Blob([file])), /Invalid|unsupported/)
+  // Pre-intent production files still load, and sync both ways.
+  const old = { id: 'p', name: 'P', updated: 1, items: list }
+  assert.equal((await readProject(new Blob([JSON.stringify(old)]))).intent, undefined)
+  await prodCloud.exchange({ code }, 'PUT', [old])
+  assert.equal((await exchange({ code }, 'GET')).projects[0].items.length, list.length)
+  // Newer intent passes through verbatim, free text included.
+  const v5 = { schemaVersion: 5, rules: { n: { note: 'url(x) prose', value: { rich: true } } }, annotations: [{ text: 'url(y)' }] }
+  assert.deepEqual((await readProject(new Blob([JSON.stringify(base(list, v5))]))).intent, v5)
+  assert.equal(isOpaqueIntent(v5, list), true)
+})
+
+test('B: legacy reserved rules and groups upgrade, or stay opaque, deterministically', async () => {
+  const { list } = world()
+  const open = async (intent) => readProject(new Blob([JSON.stringify(base(list, intent))]))
+  // Reserved metadata the typed shape would change stays as written, read-only.
   const legacy = {
     schemaVersion: 3,
     rules: { r: { id: 'r', code: 'RUL-001', statement: 'Keep labels', metadata: { note: 'keep' } } },
     groups: [{ name: 'Legacy checkout', oldMetadata: { note: 'keep' } }],
   }
-  const opened = await readProject(new Blob([JSON.stringify(base(list, legacy))]))
-  assert.deepEqual(opened.intent, legacy)
-  assert.equal(isOpaqueIntent(opened.intent, list), true)
-  // Lossless reserved data upgrades, with deterministic group IDs on every open.
-  const clean = { schemaVersion: 3, groups: [{ name: 'Checkout', screens: ['s1'] }] }
-  const a = await readProject(new Blob([JSON.stringify(base(list, clean))]))
-  const b = await readProject(new Blob([JSON.stringify(base(list, clean))]))
+  assert.deepEqual((await open(legacy)).intent, legacy)
+  assert.equal(isOpaqueIntent(legacy, list), true)
+  // An M3-valid group whose screens is not a list opens, opaque, rather than being refused.
+  const odd = { schemaVersion: 3, groups: [{ id: 'g', name: 'Legacy', screens: 'Checkout' }] }
+  assert.deepEqual((await open(odd)).intent, odd)
+  assert.equal(isOpaqueIntent(odd, list), true)
+  // Two rules sharing an internal ID, or an ID that is not its key, would change identity: opaque.
+  const rule = (id, n) => ({ id, code: 'RUL-00' + n, scope: { level: 'project', target: '' }, category: 'colors', key: 'k' + n, value: '#111111', status: 'approved', version: 1, created: 1, updated: 1 })
+  const twins = { schemaVersion: 3, rules: { first: rule('same', 1), second: rule('same', 2) } }
+  const [x, y] = [await open(twins), await open(twins)]
+  assert.deepEqual(x.intent, twins)
+  assert.deepEqual(x.intent, y.intent)
+  // Lossless reserved data upgrades, with deterministic IDs on every open.
+  const clean = { schemaVersion: 3, groups: [{ name: 'Checkout', screens: ['s1'] }], rules: { a: rule('a', 1) } }
+  const [a, b] = [await open(clean), await open(clean)]
+  assert.equal(a.intent.schemaVersion, 4)
   assert.deepEqual(a.intent.groups, [{ id: 'group-1', name: 'Checkout', screens: ['s1'] }])
   assert.deepEqual(a.intent, b.intent)
-  assert.equal(a.intent.schemaVersion, 4)
-  // A sketch saved by the M4 build before this bump (v3 with typed rules) upgrades.
-  const early = { ...project.intent, schemaVersion: 3 }
-  assert.equal(
-    (await readProject(new Blob([JSON.stringify(base(list, early))]))).intent.rules[r.id].note,
-    'Avoid url(example) syntax in the app.',
-  )
+  // In this build's own files a repeated ID is repaired, the same way on every read.
+  const dup = { schemaVersion: 4, rules: { first: rule('same', 1), second: rule('same', 2) }, annotations: [{ code: 'ANN-001', screen: 's1' }, { id: 'annotation-1', code: 'ANN-002', screen: 's1' }] }
+  const [c, d] = [await open(dup), await open(dup)]
+  assert.deepEqual(c.intent, d.intent)
+  assert.deepEqual(Object.keys(c.intent.rules), ['same', 'same-2'])
+  // A missing annotation ID is derived from its place, and stays unique.
+  assert.deepEqual(c.intent.annotations.map((n) => n.id), ['annotation-1', 'annotation-1-2'])
+})
+
+test('E: a rule that cannot be coded keeps the file opaque, never dropped', async () => {
+  const { list } = world()
+  const rule = { id: 'r1', code: 'RUL-typo', scope: { level: 'project', target: '' }, category: 'colors', key: 'brand', value: '#111111', status: 'approved', version: 1, created: 1, updated: 1 }
+  const full = { schemaVersion: 4, seq: { RUL: limits.seq }, rules: { r1: rule } }
+  const p = await readProject(new Blob([JSON.stringify(base(list, full))]))
+  assert.deepEqual(p.intent, full)
+  assert.equal(isOpaqueIntent(p.intent, list), true)
+  assert.equal(opaqueReason(p.intent, list), 'capacity')
+  // The guard never accepts a writable result that lost a record either.
+  assert.equal(applyIntent(base(list, emptyIntent()), full).ok, false)
+  // With room, the same rule is repaired and kept.
+  const room = await readProject(new Blob([JSON.stringify(base(list, { ...full, seq: { RUL: 0 } }))]))
+  assert.equal(room.intent.rules.r1.code, 'RUL-001')
 })
 
 test('4 and 5: only live approved values resolve, and an explicit same-level override records its defeat', () => {
@@ -832,4 +879,49 @@ test('7: large imports apply in one pass, report what a cap leaves out and stay 
     [applyTokens(out.intent, res.rules, 2).added, applyTokens(out.intent, res.rules, 2).updated],
     [0, 0],
   )
+})
+
+test('C: aliases resolve to one value in the screen, CSS and JSON, and survive export and re-import', async () => {
+  const { importTokens: it, exportTokens: et, exportCss: ec } = await import('../src/memory.ts')
+  const { projectRules: pr } = await import('../src/intent.ts')
+  // Codex's source: a target under `color`, an alias to it, and an explicit $root alias.
+  const doc = {
+    color: {
+      brand: { $type: 'color', $value: { colorSpace: 'srgb', components: [1, 0, 0], alpha: 1 } },
+      alias: { $type: 'color', $value: '{color.brand}' },
+    },
+    spacing: {
+      base: { $root: { $type: 'dimension', $value: { value: 8, unit: 'px' } }, small: { $type: 'dimension', $value: '4px' } },
+      also: { $type: 'dimension', $value: '{spacing.base.$root}' },
+    },
+  }
+  const first = it(doc)
+  assert.deepEqual(first.skipped, [])
+  const view = (rs) => rs.map((r) => [r.category, r.key, r.value, r.alias ?? null]).sort((a, b) => (a[1] < b[1] ? -1 : 1))
+  const red = JSON.stringify({ colorSpace: 'srgb', components: [1, 0, 0], alpha: 1 })
+  assert.deepEqual(view(first.rules), [
+    ['colors', 'alias', red, '{colors.brand}'],
+    ['spacing', 'also', '8px', '{spacing.base}'],
+    ['spacing', 'base', '8px', null],
+    ['spacing', 'base.small', '4px', null],
+    ['colors', 'brand', red, null],
+  ])
+  // No colors.color nesting, and the export re-imports to the same tokens.
+  const json = et(first.rules)
+  assert.equal(json.color, undefined)
+  assert.equal(json.colors.alias.$value.components[0], 1)
+  assert.equal(json.colors.alias.$extensions['app.crackup'].alias, '{colors.brand}')
+  assert.deepEqual(view(it(json).rules), view(first.rules))
+  // Edit the target: the alias rule keeps its stored value everywhere.
+  let { list, intent: i } = world()
+  for (const t of it({ colors: { $type: 'color', brand: { $value: '#111111' }, alias: { $value: '{colors.brand}' } } }).rules)
+    [, i] = addRule(i, { ...t, status: 'approved' })
+  const brand = Object.values(i.rules).find((r) => r.key === 'brand')
+  i = setRule(i, brand.id, { value: '#333333' })
+  const p = { ...base(list, i), intent: i }
+  const onScreen = effectiveRules(p, { kind: 'screen', id: 's1' }).find((x) => x.key === 'alias').value
+  const out = pr(i).rules
+  const inJson = it(et(out)).rules.find((r) => r.key === 'alias').value
+  const inCss = /--colors-alias: ([^;]+);/.exec(ec(out))[1]
+  assert.deepEqual([onScreen, inJson, inCss], ['#111111', '#111111', '#111111'])
 })

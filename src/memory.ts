@@ -144,9 +144,15 @@ export function valueProblem(category: RuleCategory, value: string, type?: strin
   if (banned.test(value)) return 'Value is not allowed.'
   return ''
 }
+// Group names that mean a category, so `color.brand` and `colors.brand` are one token.
+const categoryNames: Record<string, RuleCategory> = { color: 'colors', colour: 'colors', colours: 'colors', space: 'spacing' }
+const named = (seg: string | undefined): RuleCategory | null =>
+  seg && (ruleCategories as readonly string[]).includes(seg) && seg !== 'negative'
+    ? (seg as RuleCategory)
+    : (seg && Object.hasOwn(categoryNames, seg) && categoryNames[seg]) || null
 const categoryOf = (path: string[], type: string | undefined, value: string): RuleCategory => {
-  if (path[0] && (ruleCategories as readonly string[]).includes(path[0]) && path[0] !== 'negative')
-    return path[0] as RuleCategory
+  const n = named(path[0])
+  if (n) return n
   if (type && fromType[type]) {
     if (fromType[type] === 'spacing' && /radius|corner|border/i.test(path.join('.'))) return 'geometry'
     return fromType[type]
@@ -162,7 +168,7 @@ const categoryOf = (path: string[], type: string | undefined, value: string): Ru
  * `$root` tokens, aliases (resolved, and kept as `alias`), colour, dimension
  * and duration objects, typed numbers and composite values. */
 export function importTokens(doc: unknown): ImportResult {
-  type Raw = { path: string[]; type?: string; value: unknown }
+  type Raw = { path: string[]; type?: string; value: unknown; alias?: string }
   const raw = new Map<string, Raw>()
   let omitted = 0
   const walk = (node: unknown, path: string[], type: string | undefined, depth: number) => {
@@ -174,11 +180,16 @@ export function importTokens(doc: unknown): ImportResult {
     const o = node as Record<string, unknown>
     const t = typeof o.$type === 'string' ? o.$type : type
     if (Object.hasOwn(o, '$value')) {
+      // Our own export keeps an alias beside the resolved value.
+      const ext = o.$extensions && typeof o.$extensions === 'object' ? (o.$extensions as Record<string, unknown>)['app.crackup'] : null
+      const kept = ext && typeof ext === 'object' ? (ext as Record<string, unknown>).alias : undefined
+      const alias = typeof kept === 'string' && aliasPattern.test(kept) && kept.length <= 202 ? kept : undefined
       if (raw.size >= tokenLimit) omitted++
-      else raw.set(path.join('.'), { path, type: t, value: o.$value })
+      else raw.set(path.join('.'), { path, type: t, value: o.$value, alias })
     }
     for (const k of Object.keys(o)) {
-      if (k === '$root') walk(o[k], path, t, depth + 1)
+      // A root token is addressed as `group.$root`; its rule key is the group's path.
+      if (k === '$root') walk(o[k], [...path, '$root'], t, depth + 1)
       else if (!k.startsWith('$')) walk(o[k], [...path, k], t, depth + 1)
     }
   }
@@ -187,21 +198,29 @@ export function importTokens(doc: unknown): ImportResult {
     skipped: ImportResult['skipped'] = []
   const seen = new Set<string>()
   // Follow an alias chain to a concrete value, refusing cycles and long chains.
-  const resolve = (start: Raw): { value: unknown; type?: string; alias?: string } | { reason: string } => {
+  const resolve = (
+    start: Raw,
+  ): { value: unknown; type?: string; alias?: string; target?: string } | { reason: string } => {
     let at = start,
-      alias: string | undefined
+      alias: string | undefined,
+      target: string | undefined
     for (let n = 0; n < 10; n++) {
       const m = typeof at.value === 'string' ? aliasPattern.exec(at.value) : null
-      if (!m) return { value: at.value, type: start.type ?? at.type, alias }
+      if (!m) return { value: at.value, type: start.type ?? at.type, alias: alias ?? start.alias, target }
       alias ??= at.value as string
+      target ??= m[1].trim()
       const next = raw.get(m[1].trim())
       if (!next) return { reason: 'Unresolved alias ' + at.value + '.' }
       at = next
     }
     return { reason: 'Alias chain is too long or circular.' }
   }
+  // Where each token landed, to point aliases at the imported identity.
+  const landed = new Map<string, TokenRule>()
+  const pointing: [TokenRule, string][] = []
   for (const t of raw.values()) {
     const name = t.path.join('.')
+    const path = t.path.at(-1) === '$root' ? t.path.slice(0, -1) : t.path
     const r = resolve(t)
     if ('reason' in r) {
       skipped.push({ path: name, reason: r.reason })
@@ -212,8 +231,8 @@ export function importTokens(doc: unknown): ImportResult {
       skipped.push({ path: name, reason: v.reason })
       continue
     }
-    const category = categoryOf(t.path, r.type, v.value)
-    const key = ruleKey(category === t.path[0] ? t.path.slice(1).join('.') || t.path[0] : name)
+    const category = categoryOf(path, r.type, v.value)
+    const key = ruleKey(named(path[0]) === category ? path.slice(1).join('.') || path[0] : path.join('.'))
     if (!key) {
       skipped.push({ path: name, reason: 'No usable name.' })
       continue
@@ -229,20 +248,30 @@ export function importTokens(doc: unknown): ImportResult {
       continue
     }
     seen.add(k)
-    rules.push({
+    const rule: TokenRule = {
       category,
       key,
       value: v.value,
       ...(r.type ? { tokenType: r.type } : {}),
       ...(r.alias ? { alias: r.alias } : {}),
-    })
+    }
+    rules.push(rule)
+    landed.set(name, rule)
+    if (r.target) pointing.push([rule, r.target])
+  }
+  // An alias names the token it resolved through as this import stored it, so a
+  // re-export and re-import keep pointing at the same rule.
+  for (const [rule, target] of pointing) {
+    const to = landed.get(target)
+    if (to) rule.alias = '{' + to.category + '.' + to.key + '}'
   }
   return { rules, skipped, omitted }
 }
 
 // A rule value as a token $value of its type.
+// Aliases are resolved when imported: every rule stores its value, which the
+// screen, CSS and JSON all use. The alias is kept beside it as where it came from.
 function toTokenValue(type: string | undefined, r: Out): unknown {
-  if (r.alias) return r.alias
   const v = r.value
   if (/^[[{]/.test(v)) {
     try {
@@ -268,7 +297,11 @@ export function exportTokens(rules: Out[], conflicts: Conflict[] = []) {
   for (const r of [...rules].sort(byKey)) {
     if (r.category === 'negative' || !r.key) continue
     const type = r.tokenType || inferType(r.category, r.value)
-    const token = { $value: toTokenValue(type, r), ...(type ? { $type: type } : {}) }
+    const token = {
+      $value: toTokenValue(type, r),
+      ...(type ? { $type: type } : {}),
+      ...(r.alias ? { $extensions: { 'app.crackup': { alias: r.alias } } } : {}),
+    }
     const parts = [r.category, ...r.key.split('.')]
     let node = out
     for (const part of parts.slice(0, -1)) {
@@ -370,6 +403,20 @@ function cssValue(v: string) {
   }
   return ''
 }
+// CSS is an output sink: a value is written only when it is valid for its token
+// type, so free text can never close the declaration or the rule. Anything else
+// is left out and counted.
+const cssText = /^[\w\s,.'"%#()+\-/]*$/
+function cssFits(type: string | undefined, category: RuleCategory, v: string) {
+  if (v.length > limits.ruleValue || unsafe.test(v.replace(/^cubic-bezier\([^)]*\)$/i, ''))) return false
+  if (type === 'color' || category === 'colors') return colorPattern.test(v)
+  if (type === 'dimension') return dimensionPattern.test(v)
+  if (type === 'duration') return durationPattern.test(v)
+  if (type === 'number' || type === 'fontWeight') return /^-?\d+(?:\.\d+)?$/.test(v)
+  if (type === 'cubicBezier') return /^cubic-bezier\([\d\s,.-]+\)$/.test(v)
+  // Font families and other plain text: letters, numbers, commas and balanced quotes.
+  return cssText.test(v) && (v.match(/"/g) || []).length % 2 === 0 && (v.match(/'/g) || []).length % 2 === 0
+}
 /** Write rules as CSS custom properties on :root. Keys map dots to dashes.
  * Unsettled conflicts are listed in a header comment. */
 export function exportCss(rules: Out[], conflicts: Conflict[] = []) {
@@ -387,17 +434,20 @@ export function exportCss(rules: Out[], conflicts: Conflict[] = []) {
       c.chosen +
       '. */\n',
   ).map((line) => '/*' + line.slice(2, -3).replace(/\*\//g, '* /') + '*/\n')
-  const lines = [...rules]
-    .sort(byKey)
-    .map((r) => ({ ...r, value: cssValue(r.value) }))
-    .filter(
-      (r) =>
-        r.category !== 'negative' &&
-        r.key &&
-        r.value &&
-        !unsafe.test(r.value.replace(/^cubic-bezier\([^)]*\)$/i, '')),
-    )
-    .map((r) => '  --' + r.category + '-' + r.key.replace(/\./g, '-') + ': ' + r.value + ';')
+  let dropped = 0
+  const lines: string[] = []
+  for (const r of [...rules].sort(byKey)) {
+    if (r.category === 'negative' || !r.key || !ruleKey(r.key)) continue
+    const value = cssValue(r.value)
+    if (!value) continue
+    if (!cssFits(r.tokenType || inferType(r.category, r.value), r.category, value)) {
+      dropped++
+      continue
+    }
+    lines.push('  --' + r.category + '-' + ruleKey(r.key).replace(/\./g, '-') + ': ' + value + ';')
+  }
+  if (dropped)
+    head.push('/* Left out ' + dropped + ' value' + (dropped > 1 ? 's' : '') + ' that are not valid CSS for their token type. */\n')
   return head.join('') + ':root {\n' + lines.join('\n') + '\n}\n'
 }
 
