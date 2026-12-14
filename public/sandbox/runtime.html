@@ -116,9 +116,14 @@
       await probe('sessionStorage', () => { sessionStorage.setItem('x', '1'); return true })
       await probe('indexedDB', () => { indexedDB.open('x'); return true })
       await probe('cookies', () => { document.cookie = 'x=1'; return document.cookie.includes('x=1') })
-      await probe('fetch', async () => { await fetch(location.href); return true })
-      await probe('xhr', () => new Promise((res, rej) => { const x = new XMLHttpRequest(); x.onload = () => res(true); x.onerror = () => rej(new Error('blocked')); x.open('GET', location.href); x.send() }))
-      await probe('websocket', () => new Promise((res) => { try { const w = new WebSocket('wss://example.invalid'); w.onopen = () => res(true); w.onerror = () => res(false) } catch { res(false) } }))
+      // Network is checked against the policy this page enforces, not by sending requests: a blocked
+      // request is logged as a console error on every preview. tests/components.spec.js still sends real
+      // fetch and XHR requests from this frame and proves they fail.
+      await probe('network', () => {
+        const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]')
+        const policy = (meta && meta.getAttribute('content')) || ''
+        return !(/(^|;)\s*default-src 'none'/.test(policy) && /(^|;)\s*connect-src 'none'/.test(policy))
+      })
       await probe('serviceWorker', () => !!navigator.serviceWorker)
       reached.originIsOpaque = location.origin === 'null' || window.origin === 'null'
       return reached

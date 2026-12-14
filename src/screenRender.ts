@@ -5,6 +5,7 @@
 import { cropOf, inScreen, toLocal, type Annotation, type Item } from './intent.ts'
 import { redactRGBA, type Redaction } from './redact.ts'
 import { isRaster } from './safeData.js'
+import { dataBlob } from './dataBlob.js'
 
 export interface RenderOptions {
   /** Masks to bake. Pass [] only for an explicitly confirmed clean internal copy. */
@@ -26,14 +27,6 @@ const palette = { base: '#7c3aed', preserve: '#15803d', question: '#c2410c' }
 const colorOf = (action: string) =>
   action === 'Preserve' ? palette.preserve : action === 'Question' ? palette.question : palette.base
 
-function dataBlob(src: string): Blob {
-  const m = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(src)
-  if (!m) throw new Error('Unsupported image data.')
-  const bin = m[2] ? atob(m[3]) : decodeURIComponent(m[3])
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  return new Blob([bytes as BlobPart], { type: m[1] })
-}
 const decode = (src: string) => createImageBitmap(dataBlob(src))
 
 const png = async (canvas: HTMLCanvasElement) => {

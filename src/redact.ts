@@ -10,6 +10,7 @@
 // reaches it or its SVG twin (`maskPlan`), so a mask is never skipped by a path.
 import { type Intent, type Item, type Redaction, cropOf, inScreen, limits, nextRedactionNumber, toLocal } from './intent.ts'
 import { clamp, uid } from './model.js'
+import { dataBlob } from './dataBlob.js'
 
 export type RedactionStyle = 'blur' | 'solid'
 export type { Redaction }
@@ -261,7 +262,7 @@ export function redactRGBA(
  * a PNG data URL. Browser only (canvas); the pixel work is `redactRGBA`. */
 export async function bakeRedactions(src: string, masks: { region: Region; style: RedactionStyle }[]): Promise<string> {
   if (!masks.length) return src
-  const bitmap = await createImageBitmap(await (await fetch(src)).blob())
+  const bitmap = await createImageBitmap(src.startsWith('data:') ? dataBlob(src) : await (await fetch(src)).blob())
   try {
     const canvas = document.createElement('canvas')
     canvas.width = bitmap.width

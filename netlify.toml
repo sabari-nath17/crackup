@@ -6,13 +6,18 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
 
+# Netlify may combine these values with the /sandbox/* rule below instead of
+# replacing them, and a browser then enforces both policies. So this policy also
+# admits the sandbox runtime: its inline script hash (checked by
+# tests/showcase.test.mjs) and same-origin framing only. Cross-origin framing
+# stays blocked.
 [[headers]]
   for = "/*"
   [headers.values]
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "no-referrer"
-    X-Frame-Options = "DENY"
-    Content-Security-Policy = "default-src 'self'; script-src 'self' 'sha256-BkKP2XO6WOEc3kXOiLr2ZoY83hamalKjPY9xBcbXVuw='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    X-Frame-Options = "SAMEORIGIN"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'sha256-BkKP2XO6WOEc3kXOiLr2ZoY83hamalKjPY9xBcbXVuw=' 'sha256-7/IsJULd+igKNFx+cdbMJlTreysS/hw6tw0nmKlU8vc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
 
 # M9: the component sandbox page. It is framed by the app (same origin) inside <iframe sandbox="allow-scripts">,
 # runs its own inline script, and may not reach the network. These replace the site-wide values above.
