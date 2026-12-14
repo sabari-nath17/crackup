@@ -5,6 +5,17 @@ import { cutGeometry } from './eraser.js'
 import art from './trails.webp'
 import { ordered, freeInk } from './stack'
 export { ordered }
+export function LiveInk({ canvas, tip }) {
+  return (
+    <div className="live" aria-hidden="true">
+      <canvas className="live" ref={canvas} />
+      <svg className="live" focusable="false">
+        <path ref={tip} />
+      </svg>
+    </div>
+  )
+}
+
 export function lines(o) {
   if (o.noWrap) return [o.text]
   const ctx = (lines.ctx ??= document.createElement('canvas').getContext('2d'))
@@ -294,7 +305,12 @@ function Rim({ o, scope }) {
 // Comparing immutable item references avoids a full React reconciliation.
 const same = (a, b) => a === b || !!(a && b && a.length === b.length && a.every((item, i) => item === b[i]))
 const renderItem = (o, scope, frames) => (
-  <Item key={o.id} o={o} scope={scope} clip={freeInk(o) ? undefined : frames?.find((f) => inFrame(o, f))?.id} />
+  <Item
+    key={o.id}
+    o={o}
+    scope={scope}
+    clip={freeInk(o) ? undefined : frames?.find((f) => inFrame(o, f))?.id}
+  />
 )
 const Block = memo(
   function Block({ items, scope, frames }) {
@@ -309,42 +325,21 @@ function batches(items, scope, frames = null) {
     blocks.push(<Block key={i} items={items.slice(i, i + 64)} scope={scope} frames={frames} />)
   return blocks
 }
-export const Scene = memo(function Scene({ items, mask, scope = 'main', guides, trail }) {
+export const Scene = memo(function Scene({ items, mask, scope = 'main', guides }) {
   const { frames, objects, ink } = ordered(items)
   return (
     <>
       <Layout frames={frames} objects={objects} mask={mask} scope={scope} guides={guides} />
-      <TrailMasked trail={trail}>{batches(ink, scope)}</TrailMasked>
+      <g data-ink-run="">{batches(ink, scope)}</g>
     </>
   )
 })
-export const InkLayer = memo(function InkLayer({ ink, trail }) {
-  return <TrailMasked trail={trail}>{batches(ink, 'main')}</TrailMasked>
+// The topmost ink run sits in one wrapper. During a partial erase the preview
+// masks it with the eraser's trail (see erasePreview.js). The wrapper is always
+// there, so starting or ending a drag never remounts the strokes inside it.
+export const InkLayer = memo(function InkLayer({ ink }) {
+  return <g data-ink-run="">{batches(ink, 'main')}</g>
 })
-// A partial-erase drag in progress: the topmost ink run is masked by the
-// eraser's trail as one layer. The group is always there, so starting or
-// ending a drag never remounts the strokes inside it.
-function TrailMasked({ trail, children }) {
-  return (
-    <g data-ink-run="" mask={trail ? 'url(#erase-trail)' : undefined}>
-      {trail && (
-        <mask id="erase-trail" maskUnits="userSpaceOnUse" {...rect(trail.box)}>
-          <rect {...rect(trail.box)} fill="white" />
-          <path
-            d={trail.d}
-            fill="none"
-            stroke="black"
-            strokeWidth={trail.r * 2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </mask>
-      )}
-      {children}
-    </g>
-  )
-}
-const rect = (b) => ({ x: b.x, y: b.y, width: b.w, height: b.h })
 export const Layout = memo(
   function Layout({ frames, objects, mask, scope, guides }) {
     return (

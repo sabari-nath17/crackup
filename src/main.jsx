@@ -19,7 +19,7 @@ import {
   purple,
   black,
 } from './model'
-import { Scene, Scenery, Item, lines, FontProvider, Layout, InkLayer, ordered } from './art'
+import { Scene, Scenery, Item, lines, FontProvider, Layout, InkLayer, LiveInk, ordered } from './art'
 import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
 import { Panel } from './panels'
 import { ReviewMode } from './guest' // M12
@@ -226,6 +226,7 @@ const readOnlyMessages = {
 function Editor({ project, save, notify, back, initialPanel = null, guest, remoteView, remoteState }) {
   const canvas = useRef(),
     live = useRef(),
+    predictedTip = useRef(),
     textInput = useRef(),
     exportNode = useRef(),
     photo = useRef(),
@@ -1297,6 +1298,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     inFocus,
     canvas,
     live,
+    predictedTip,
     history,
     undo,
     redo,
@@ -1645,9 +1647,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           >
             <g transform={matrix(cam)}>
               {planes ? (
-                <InkLayer ink={planes.ink} trail={ghost?.trail} />
+                <InkLayer ink={planes.ink} />
               ) : (
-                <Scene items={display} mask={settings.mask} guides={settings} trail={ghost?.trail} />
+                <Scene items={display} mask={settings.mask} guides={settings} />
               )}
               {/* Frame labels, hotspots and links stay above annotation badges. */}
               <MaskLayer E={E} display={display} ghost={ghost} />
@@ -1700,7 +1702,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
             </g>
           </svg>
         </div>
-        <canvas className="live" ref={live} />
+        <LiveInk canvas={live} tip={predictedTip} />
         {E.pad.phase === 'live' && (
           <>
             <canvas className="live remote-ink" ref={E.pad.live} />

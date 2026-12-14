@@ -117,10 +117,12 @@ test('Hit testing respects rotation, cancellation, grouped strokes, protected la
   await expect(layer(p, 'bar')).toHaveCount(1)
   await p.mouse.move(...at(m, 400, 180))
   await p.mouse.down()
-  await expect(layer(p, 'bar')).toHaveCount(0)
+  // Mid-gesture the preview hides the layer in place. Escape shows it again.
+  await expect(layer(p, 'bar')).toBeHidden()
   await p.keyboard.press('Escape')
   await p.mouse.up()
   await expect(layer(p, 'bar')).toHaveCount(1)
+  await expect(layer(p, 'bar')).toBeVisible()
   await click(p, 'Eraser')
   await sweep(p, m, [360, 160], [480, 160])
   await expect(layer(p, 'bar')).toHaveCount(0)
@@ -237,7 +239,7 @@ test('hardware eraser tip and partial cuts on legacy horizontal rules survive im
   ).toEqual([17, 255, 17])
 })
 
-// A partial scrub previews through one trail mask on the ink layer, then commits
+// A partial scrub previews through one canvas over the ink layer, then commits
 // per-stroke cuts that look exactly the same.
 const strokes = (n) =>
   Array.from({ length: n }, (_, i) => ({ ...bar, id: 'bar' + i, y: 80 + i * 30, h: 20, fill: '#1d4ed8' }))
@@ -246,24 +248,8 @@ async function screenshotBoard(p) {
   await p.addStyleTag({ content: '.board g[pointer-events="none"] > circle { visibility: hidden !important }' })
   return p.locator('.board').screenshot({ animations: 'disabled' })
 }
-test('partial scrub previews on one trail mask and commits the identical cuts', async ({ page: p }) => {
-  const m = await init(p, strokes(8))
-  await click(p, 'Eraser')
-  await settings(p, 'Partial eraser')
-  await click(p, 'Close panel')
-  await p.mouse.move(...at(m, 300, 60))
-  await p.mouse.down()
-  await p.mouse.move(...at(m, 420, 340), { steps: 12 })
-  await p.mouse.move(...at(m, 520, 60), { steps: 12 })
-  // Mid-drag: the trail masks the ink layer and no stroke has a new mask yet.
-  await expect(p.locator('.board mask#erase-trail')).toHaveCount(1)
-  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(0)
-  const during = await screenshotBoard(p)
-  await p.mouse.up()
-  await expect(p.locator('.board mask#erase-trail')).toHaveCount(0)
-  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(8)
-  const after = await screenshotBoard(p)
-  const diff = await p.evaluate(
+const blockDiff = (p, during, after) =>
+  p.evaluate(
     async ([a, b]) => {
       const load = (s) =>
         new Promise((r) => {
@@ -278,25 +264,28 @@ test('partial scrub previews on one trail mask and commits the identical cuts', 
         return c.getImageData(0, 0, img.width, img.height).data
       }
       const [u, v] = [read(x), read(y)]
-      // Compare 4×4 block averages: a missing or extra cut changes whole blocks,
-      // while a renderer's one-pixel edge antialiasing does not.
+      // Compare 8×8 block averages: a missing or extra cut changes whole blocks,
+      // while a renderer's one-pixel edge shift does not. WebKit antialiases the
+      // edges of a masked group one pixel differently, which a full shifted row
+      // in a 4×4 block scores at about 110, over the threshold. In an 8×8 block
+      // it stays under 60 while uncovered ink still scores about 440.
       const W = x.width,
         H = x.height
       let off = 0,
         blocks = 0
-      for (let by = 0; by + 4 <= H; by += 4)
-        for (let bx = 0; bx + 4 <= W; bx += 4) {
+      for (let by = 0; by + 8 <= H; by += 8)
+        for (let bx = 0; bx + 8 <= W; bx += 8) {
           let diff = 0
           for (let c = 0; c < 3; c++) {
             let su = 0,
               sv = 0
-            for (let j = 0; j < 4; j++)
-              for (let i = 0; i < 4; i++) {
+            for (let j = 0; j < 8; j++)
+              for (let i = 0; i < 8; i++) {
                 const k = ((by + j) * W + bx + i) * 4 + c
                 su += u[k]
                 sv += v[k]
               }
-            diff += Math.abs(su - sv) / 16
+            diff += Math.abs(su - sv) / 64
           }
           blocks++
           if (diff > 60) off++
@@ -305,6 +294,27 @@ test('partial scrub previews on one trail mask and commits the identical cuts', 
     },
     [during.toString('base64'), after.toString('base64')],
   )
+test('partial scrub previews on one canvas and commits the identical cuts', async ({ page: p }) => {
+  const m = await init(p, strokes(8))
+  await click(p, 'Eraser')
+  await settings(p, 'Partial eraser')
+  await click(p, 'Close panel')
+  await p.mouse.move(...at(m, 300, 60))
+  await p.mouse.down()
+  await p.mouse.move(...at(m, 420, 340), { steps: 12 })
+  await p.mouse.move(...at(m, 520, 60), { steps: 12 })
+  // Mid-drag: a canvas over the board stands in for the hidden ink run, and no
+  // stroke has a new mask yet.
+  await expect(p.locator('canvas[data-erase-preview]')).toHaveCount(1)
+  await expect(p.locator('.board g[data-ink-run]')).toHaveCSS('visibility', 'hidden')
+  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(0)
+  const during = await screenshotBoard(p)
+  await p.mouse.up()
+  await expect(p.locator('canvas[data-erase-preview]')).toHaveCount(0)
+  await expect(p.locator('.board g[data-ink-run]')).toHaveCSS('visibility', 'visible')
+  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(8)
+  const after = await screenshotBoard(p)
+  const diff = await blockDiff(p, during, after)
   expect(diff).toBeLessThan(0.0005)
 })
 test('a protected stroke on the ink layer keeps the per-stroke preview', async ({ page: p }) => {
@@ -316,10 +326,42 @@ test('a protected stroke on the ink layer keeps the per-stroke preview', async (
   await p.mouse.down()
   await p.mouse.move(...at(m, 400, 320), { steps: 10 })
   await expect(p.locator('.board mask#erase-trail')).toHaveCount(0)
+  await expect(p.locator('canvas[data-erase-preview]')).toHaveCount(0)
   await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(3)
   await p.mouse.up()
   await expect(layer(p, 'locked').locator('mask')).toHaveCount(0)
   await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(3)
+})
+test('a second scrub over cut strokes previews on the canvas exactly as it commits', async ({ page: p }) => {
+  const m = await init(p, strokes(8))
+  await click(p, 'Eraser')
+  await settings(p, 'Partial eraser')
+  await click(p, 'Close panel')
+  await sweep(p, m, [300, 60], [420, 340])
+  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(8)
+  await p.mouse.move(...at(m, 260, 340))
+  await p.mouse.down()
+  await p.mouse.move(...at(m, 560, 60), { steps: 14 })
+  await expect(p.locator('canvas[data-erase-preview]')).toHaveCount(1)
+  const during = await screenshotBoard(p)
+  await p.mouse.up()
+  await expect(p.locator('canvas[data-erase-preview]')).toHaveCount(0)
+  const after = await screenshotBoard(p)
+  expect(await blockDiff(p, during, after)).toBeLessThan(0.0005)
+})
+test('ink with a shadow previews through the trail mask instead of the canvas', async ({ page: p }) => {
+  const m = await init(p, [...strokes(3), { ...bar, id: 'shade', y: 200, shadow: true }])
+  await click(p, 'Eraser')
+  await settings(p, 'Partial eraser')
+  await click(p, 'Close panel')
+  await p.mouse.move(...at(m, 400, 60))
+  await p.mouse.down()
+  await p.mouse.move(...at(m, 400, 320), { steps: 10 })
+  await expect(p.locator('canvas[data-erase-preview]')).toHaveCount(0)
+  await expect(p.locator('.board mask#erase-trail')).toHaveCount(1)
+  await p.mouse.up()
+  await expect(p.locator('.board mask#erase-trail')).toHaveCount(0)
+  await expect(p.locator('.board [data-id] mask')).toHaveCount(4)
 })
 test('moving free ink previews live inside the ink-run wrapper', async ({ page: p }) => {
   const m = await init(p, strokes(2))

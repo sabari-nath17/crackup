@@ -46,7 +46,28 @@ function previewBatch(points, painted) {
   return Array.from({ length: frameLimit }, (_, i) => points[start + Math.round(i * step)])
 }
 
-export function startPreview(canvas, rect, { points, tool, size, color, opacity, cam }) {
+// Keep the forecast short enough to limit overshoot on turns and stops.
+const predictionHorizonMs = 24
+const predictionLifetimeMs = 40
+function predictedTail(event, rect, cam, tip) {
+  let samples
+  try {
+    samples = event.getPredictedEvents()
+  } catch {
+    return []
+  }
+  const path = [tip]
+  const world = ({ x, y }) => ({ x: (x - cam.x) / cam.z, y: (y - cam.y) / cam.z })
+  for (const sample of (samples ?? []).slice(0, 4)) {
+    const lead = sample.timeStamp - event.timeStamp
+    if (!(lead > 0 && lead <= predictionHorizonMs)) continue
+    const distance = Math.hypot(sample.clientX - event.clientX, sample.clientY - event.clientY)
+    if (distance >= 1 && distance <= 64) path.push(inkPoint(sample, rect, world, event))
+  }
+  return path.length > 1 ? path : []
+}
+
+export function startPreview(canvas, rect, { points, tool, size, color, opacity, cam }, tip) {
   if (!canvas || !rect.width || !rect.height || typeof Path2D === 'undefined') return
   let ctx
   try {
@@ -69,12 +90,37 @@ export function startPreview(canvas, rect, { points, tool, size, color, opacity,
   ctx.fillStyle = color
   // Composite the entire stroke once, so translucent overlapping caps do
   // not accumulate opacity at frame boundaries.
-  canvas.style.opacity = String(opacity ?? 1)
+  const layer = tip ? canvas.parentElement : canvas
+  layer.style.opacity = String(opacity ?? 1)
+  if (tip) {
+    tip.setAttribute('fill', color)
+    tip.setAttribute('transform', `translate(${cam.x} ${cam.y}) scale(${cam.z})`)
+  }
   let frame = null
   let painted = 0
   let initialPressure = points[0].pressure
+  let predictionEvent, expiry
+  function clearPrediction() {
+    if (expiry == null) return
+    clearTimeout(expiry)
+    tip.removeAttribute('d')
+    expiry = undefined
+  }
+  function paintPrediction() {
+    const event = predictionEvent
+    predictionEvent = null
+    if (!event || layer.style.visibility === 'hidden') return clearPrediction()
+    const remaining = predictionLifetimeMs - (performance.now() - event.timeStamp)
+    if (!(remaining > 0)) return clearPrediction()
+    const tail = predictedTail(event, rect, cam, points.at(-1))
+    if (!tail.length) return clearPrediction()
+    clearTimeout(expiry)
+    tip.setAttribute('d', strokePath(tail, tool, size))
+    expiry = setTimeout(clearPrediction, remaining)
+  }
   function paint() {
     frame = null
+    paintPrediction()
     if (painted === points.length) return
     // The first positive pressure can arrive a frame after contact. Remove
     // the provisional half-pressure dot before painting a lighter stroke.
@@ -89,7 +135,9 @@ export function startPreview(canvas, rect, { points, tool, size, color, opacity,
     if (d) ctx.fill(new Path2D(d))
     painted = points.length
   }
-  function schedule() {
+  function schedule(event) {
+    const native = event?.nativeEvent ?? event
+    predictionEvent = tip && event?.pointerType === 'pen' && native.getPredictedEvents ? native : null
     if (frame === null) frame = requestAnimationFrame(paint)
   }
   schedule()
@@ -97,14 +145,17 @@ export function startPreview(canvas, rect, { points, tool, size, color, opacity,
     schedule,
     // The SVG ghost temporarily replaces freehand ink during hold detection.
     hide(hidden) {
-      canvas.style.visibility = hidden ? 'hidden' : ''
+      if (hidden) clearPrediction()
+      layer.style.visibility = hidden ? 'hidden' : ''
     },
     clear() {
       if (frame !== null) cancelAnimationFrame(frame)
+      clearPrediction()
+      predictionEvent = null
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.clearRect(0, 0, width, height)
-      canvas.style.visibility = ''
-      canvas.style.opacity = ''
+      layer.style.visibility = ''
+      layer.style.opacity = ''
     },
   }
 }

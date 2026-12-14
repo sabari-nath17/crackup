@@ -1,6 +1,72 @@
 # Verification record
 
-Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
+Run from 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
+
+## Release candidate: iPad eraser, 15 December 2026
+
+The candidate combines the pen prediction work from the user's Codex session, the iPad pairing fixes (protocol v3, `06f4820`), the trail-mask eraser (`dcd798c`, adapted without Focus Mode) and the eraser changes below. The user found the eraser still laggy on the `06f4820` draft with a real iPad and Mac.
+
+**Method.** [The pad benchmark](../tests/pad-eraser-bench.mjs) imports 400 or 2,000 dense freehand strokes (180-point filled outlines) on a Chrome Mac and erases on the pad for 2 s, two pen samples per 8 ms tick, in a zigzag that keeps reaching new ink. The pad is either Playwright WebKit at full speed or Chromium with CDP CPU throttling at 4×, a stand-in for an iPad's main thread. Throttling does not slow rasterization, and WebKit on an M-series Mac rasterizes faster than an iPad, so neither is an iPad. Frame times are `requestAnimationFrame` intervals on the pad during the drag. At 60 Hz, 16.7 ms means no dropped frame. Latency runs from an eraser sample to the DOM change or preview-canvas stroke that shows it. Lift is pen up to the pad's last change, and to the first change on the Mac. Every build was run as a production bundle through `vite preview`. Other sessions loaded the machine (load average 14–22), so single runs vary. The first table gives two runs per build, alternated in the same window.
+
+Frame p95 in ms on 400 strokes in Quick Draw, two runs each:
+
+| Pad | Erase | `06f4820` (draft) | after `dcd798c` | release candidate |
+|---|---|---:|---:|---:|
+| WebKit | partial | 27, 126 | 145, 437 | 19, 19 |
+| Chromium 4× | partial | 33, 83 | 50, 183 | 16.7, 16.8 |
+| Chromium 4× | whole | 16.7, 33 | 16.8, 117 | 16.8, 16.8 |
+
+In those six release-candidate runs, two frames exceeded 50 ms (67 ms and 82 ms), both at pen-down while the canvas preview was first painted. The other four runs had none. Sample-to-preview latency was 4–8 ms at the median and 13–17 ms at p95, against 20–32 ms p95 for `06f4820` on the throttled pad.
+
+The full matrix, one run each. Columns are frame p50 / p95 / max in ms, then frames over 50 ms:
+
+| Pad | Surface | Erase | Strokes | `06f4820` | after `dcd798c` | release candidate |
+|---|---|---|---:|---|---|---|
+| WebKit | Quick Draw | whole | 400 | 17 / 21 / 36, 0 | 27 / 240 / 264, 11 | 17 / 18 / 21, 0 |
+| Chromium 4× | Quick Draw | partial | 400 | 67 / 133 / 133, 15 | 17 / 50 / 117, 5 | 17 / 17 / 50, 0 |
+| Chromium 4× | Quick Draw | whole | 400 | 17 / 33 / 67, 1 | 17 / 33 / 50, 0 | 17 / 17 / 17, 0 |
+| WebKit | Quick Draw | partial | 2,000 | 174 / 502 / 502, 6 | 1,875 / 1,875 / 1,875, 2 | 17 / 19 / 41, 0 |
+| WebKit | Quick Draw | whole | 2,000 | 72 / 147 / 202, 19 | 1,002 / 1,166 / 1,166, 3 | 17 / 26 / 30, 0 |
+| Chromium 4× | Quick Draw | partial | 2,000 | 133 / 417 / 417, 9 | 133 / 650 / 650, 5 | 17 / 17 / 83, 1 |
+| Chromium 4× | Quick Draw | whole | 2,000 | 133 / 383 / 383, 9 | 417 / 1,267 / 1,267, 3 | 17 / 17 / 50, 0 |
+| WebKit | Studio | partial | 400 | 59 / 145 / 191, 20 | 87 / 139 / 149, 19 | 17 / 18 / 23, 0 |
+| Chromium 4× | Studio | partial | 400 | 17 / 67 / 117, 7 | 17 / 17 / 50, 0 | 17 / 17 / 50, 1 |
+| Chromium 4× | Studio | whole | 400 | 17 / 33 / 83, 2 | 17 / 17 / 50, 0 | 17 / 17 / 17, 0 |
+| WebKit | standalone | partial | 400 | 21 / 43 / 47, 0 | 328 / 555 / 555, 6 | 17 / 18 / 48, 0 |
+| Chromium 4× | standalone | partial | 400 | 33 / 50 / 83, 1 | 17 / 50 / 100, 3 | 17 / 17 / 50, 0 |
+| Chromium 4× | standalone | partial | 2,000 | 83 / 167 / 167, 14 | 100 / 1,667 / 1,667, 2 | 17 / 50 / 217, 4 |
+| Chromium 4× | Studio | partial | 2,000 | 283 / 883 / 883, 8 | 267 / 2,200 / 2,200, 5 | 17 / 17 / 117, 1 |
+
+The release-candidate column is the run before outline pre-parsing was added, at a lower load. A rerun of the finished build under load average 22 matched it at 400 strokes, apart from a single 66.7 ms pen-down frame on the throttled partial case and a 242 ms outlier on standalone WebKit. At 2,000 strokes it was noisier, with Chromium 4× Quick Draw partial reaching a p95 of 433 ms in that loaded run. At 2,000 strokes the target is not claimed. The pen-down paint and the lift still cost 100–850 ms on the throttled pad: one React commit of up to 1,700 masked strokes, plus the 2,000-layer editor's save in the standalone case.
+
+**What was wrong.**
+
+- After `dcd798c`, partial erasing in Quick Draw on the pad showed nothing until lift. The pad's scene never rendered the trail mask, and the trail strokes no longer received per-stroke previews.
+- Every frame of a drag called `setGhost`, which re-rendered the whole pad surface or editor, toolbars included. In a whole erase, removing a layer shifted the 64-layer render blocks, so every later block re-rendered.
+- A trail mask over the ink run, like the earlier per-stroke masks, makes the browser repaint every stroke under it on every frame. This was the WebKit cost, which CPU throttling cannot show.
+- The `dcd798c` coverage bitmaps rasterized and read back (`getImageData`) every stroke the eraser came near. A whole sweep removes most strokes at their first hit, so this cost more than it saved: 2.3 s of a 2-second 2,000-stroke whole erase at 4×.
+- The pad rendered every cut stroke a second time when the Mac's identical copy arrived.
+
+**What changed.** [The preview](../src/erasePreview.js) writes to the SVG without React. It hides layers erased whole, and for a partial sweep it paints the ink run once into a canvas over the board and erases only each new trail segment from it. [The ink hit test](../src/inkHit.js) replaced canvas calls with arithmetic on flattened, grid-bucketed outlines. Coverage bitmaps are built only for a layer tested more than six times. The pad keeps its own erased objects when the Mac's copy matches. The Mac never previewed pad erases and sends one scene with the acknowledgement at lift, so the Mac echo was not a drag cost.
+
+**Correctness.** [The regression benchmark](../tests/padEraserPerf.spec.js) pairs a 4× throttled Chromium pad with a Chrome Mac and erases 400 strokes, partial and whole. It checks that the Mac's saved sketch equals a standalone erase of the samples it received, that one Undo restores the original exactly, and that one Redo reapplies the erase. It also requires frame p95 ≤ 17 ms, no frame over 50 ms and latency p95 under 34 ms. Set `PAD_PERF_STRICT=0` to keep only the correctness checks on a loaded machine. Screenshot comparisons in [the eraser specs](../tests/eraser.spec.js) check that the canvas preview matches the committed cuts on a first and second scrub, in both engines. A trail drawn at 30% width fails them with 1.0–1.6% of blocks different, against a 0.05% limit. [The hit-test spec](../tests/inkHit.spec.js) compares the arithmetic test with canvas `isPointInPath` and `isPointInStroke` at 162,000 points on 36 strokes from six nib profiles: 0.03–0.05% disagree, each within 0.2 units of a point where the canvas answer itself flips.
+
+**Gate.** At the release-candidate head, `npm test` passed all 74 unit tests and `npm run build` exited 0. The full Chrome Playwright suite passed 101 cases with 1 skipped. The WebKit pad, eraser, touch, stylus, pen and hit-test specs passed all 27 cases. The strict budget, `PAD_PERF_STRICT=1` on the throttled pad alone, passed with p95 and maximum frame times of 16.8 ms and no stall, for both partial and whole erasing. In one earlier full run under load average 22, two `padResilience` and `padStress` timing checks failed. Both passed when rerun alone, and one passed four repeats. Each step of the assembly passed the same gate before the next began. A 3-worker Chrome run after the pen commit timed out on three tests that passed alone, so later runs used 2 workers.
+
+### iPad eraser checklist
+
+Run on the draft with a real iPad (Safari, 60 Hz and ProMotion if available) paired with Chrome on a Mac on the same Wi-Fi.
+
+1. Import [Solar network](examples/solar-network.crackup) or draw about 400 strokes on the Mac, then pair.
+2. Quick Draw, whole eraser: scrub quickly for ten seconds across dense ink. Strokes should vanish under the Pencil with no visible delay or hitch. The Mac's copy updates when the Pencil lifts.
+3. Turn on **Partial eraser** on the Mac. Scrub again on the iPad: the cut should follow the Pencil tip continuously. At lift the result must look the same as during the drag, with no flash of the erased ink.
+4. Scrub a second time over strokes that already have cuts. The earlier cuts must stay cut during the drag.
+5. Repeat steps 2 to 4 in **Studio** on the iPad.
+6. Undo once on the Mac after each gesture. One Undo must restore exactly the ink of that gesture. Redo reapplies it.
+7. While erasing on the iPad, draw a stroke on the Mac. Both survive. Erase on the Mac while the iPad holds a stroke.
+8. Pinch with two fingers mid-erase, or press Escape on the Mac. The gesture cancels and every stroke reappears.
+9. Try a sketch with a shadowed stroke (Style → Shadow) and erase partially across it. It previews through the slower mask path and must still match at lift.
+10. Note any hitch at pen-down on a very large sketch (2,000+ strokes). That one-time paint is the known remaining cost.
 
 ## Third review fixes, 14 December 2026
 
@@ -235,4 +301,4 @@ Compared the working editor to the [design concept](design/editor.png) at its na
 
 On an iPad with a compatible Pencil, compare slow and fast strokes, pressure ramps, inclination, hover, writing with a resting palm before and after pen contact, interrupted gestures, split view, background and relaunch, orientation changes and system handwriting in an editable text field. Test both strict touch suppression and pinch navigation. Check the low-power and high-refresh modes and measure input-to-display latency with an external camera.
 
-Browser pen events do not establish Apple Pencil model identity. Native double-tap, squeeze, haptics, hardware hover and Scribble availability have not been validated. There is no native iCloud, SharePlay, Image Playground, SF Symbols distribution or proprietary Mockup project import. Web templates are independent editable compositions. No claim of exact native artwork, complete behavioral parity or zero latency is supported.
+Browser pen events identify the input type. Physical testing is still needed for Pencil model behavior, hardware gestures, hover, handwriting, and end-to-end latency.

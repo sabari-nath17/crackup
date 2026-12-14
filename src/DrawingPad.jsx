@@ -26,7 +26,7 @@ import { padStats } from './padStats'
 import { receiveIntent, modeFlags, PadModes } from './padIntent'
 import { PadModeBar } from './padModeBar'
 import { validateProject } from './io'
-import { Scene, Scenery, Item } from './art'
+import { Scene, Scenery, Item, LiveInk } from './art'
 import { useCanvas } from './input'
 import { useCamera, matrix, gridStyle, followView } from './camera'
 import { penTools, purple, clamp } from './model'
@@ -220,6 +220,13 @@ function Session({ secret, auto, Editor, pair }) {
             if (!previous[o]) throw Error()
             items[i] = previous[o]
           } else {
+            // The pad already shows its own copy of a layer it just erased.
+            // Keeping that object skips a second render of every cut stroke.
+            const mine = link.mine?.get(o?.id)
+            if (mine && sameLayer(mine, o)) {
+              items[i] = mine
+              continue
+            }
             items[i] = restoreImage(previous, o)
             changed.push(items[i])
           }
@@ -368,9 +375,25 @@ function Session({ secret, auto, Editor, pair }) {
   )
 }
 
+// Same keys and values. Nested values such as cuts compare as JSON.
+function sameLayer(a, b) {
+  if (!b || typeof b !== 'object') return false
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const k of keys) {
+    const x = a[k],
+      y = b[k]
+    if (x === y) continue
+    if (!x || !y || typeof x !== 'object' || typeof y !== 'object' || JSON.stringify(x) !== JSON.stringify(y))
+      return false
+  }
+  return true
+}
+
 function Surface({ link, scene, view, ack, switchMode }) {
   const canvas = useRef(),
-    live = useRef()
+    live = useRef(),
+    predictedTip = useRef()
   const [cam, update] = useState({ x: 0, y: 0, z: 1 })
   const [tool, choose] = useState(link.ink || 'pen')
   const [color, setColor] = useState(link.color || purple)
@@ -443,6 +466,7 @@ function Surface({ link, scene, view, ack, switchMode }) {
   const { events, state, ghost, hoverDot } = useCanvas({
     canvas,
     live,
+    predictedTip,
     camera,
     cam,
     tool,
@@ -463,7 +487,12 @@ function Surface({ link, scene, view, ack, switchMode }) {
     commit({ items: next }) {
       const id = link.last
       if (next.length > items.length) setPending((prev) => [...prev, { id, item: next.at(-1) }])
-      else setErased({ id, items: next, base: scene.items })
+      else {
+        const before = new Set(scene.items)
+        link.mine = new Map()
+        for (const o of next) if (!before.has(o)) link.mine.set(o.id, o)
+        setErased({ id, items: next, base: scene.items })
+      }
     },
     world: (p) => {
       const c = camera.live.cam
@@ -580,7 +609,7 @@ function Surface({ link, scene, view, ack, switchMode }) {
             </g>
           </svg>
         </div>
-        <canvas className="live" ref={live} />
+        <LiveInk canvas={live} tip={predictedTip} />
         <svg width="0" height="0" style={{ position: 'absolute' }}>
           <Scenery />
         </svg>
