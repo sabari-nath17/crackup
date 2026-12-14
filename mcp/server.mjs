@@ -190,11 +190,14 @@ export class CrackupServer {
     }
   }
 
-  /** A redaction that may cover this frame: it names the frame or its code, or names nothing at all. */
-  covered(intent, frameId, code) {
-    return (intent.redactions || []).some((r) => {
-      const where = r?.screen ?? r?.frame ?? r?.target
-      return where == null || String(where) === String(frameId) || where === code
+  /** A redaction that may cover this frame: it names the frame or its code, or
+   * names nothing at all. Both the stored and the canonical records count, since
+   * canonicalization drops a field it does not know (an empty screen names nothing). */
+  covered(intent, frameId, code, raw) {
+    const list = [...(Array.isArray(raw?.redactions) ? raw.redactions : []), ...(intent.redactions || [])]
+    return list.some((r) => {
+      const where = r?.screen || r?.frame || r?.target
+      return !where || String(where) === String(frameId) || where === code
     })
   }
 
@@ -239,7 +242,7 @@ export class CrackupServer {
     async get_screen({ screenCode }) {
       const { project, intent, result } = await this.compiled({ mode: 'project' })
       const { id, frame, meta } = this.frameOf(intent, project, screenCode)
-      if (this.covered(intent, id, screenCode))
+      if (this.covered(intent, id, screenCode, project.intent))
         refuse(`Redaction is required for ${screenCode}: this server cannot bake masks, so it returns no pixels. Export the handover from Crackup instead.`)
       const cx = (o) => o.x + o.w / 2,
         cy = (o) => o.y + o.h / 2
@@ -290,7 +293,7 @@ export class CrackupServer {
         const rec = intent.references.find((r) => r.code === referenceCode)
         const item = project.items.find((it) => String(it.id) === String(rec?.item))
         if (rec?.crop) withheld = 'cropped: the full image is withheld so the excluded area stays private'
-        else if ((intent.redactions || []).length) withheld = 'redactions exist, and this server cannot bake them'
+        else if ((intent.redactions || []).length || (Array.isArray(project.intent?.redactions) && project.intent.redactions.length)) withheld = 'redactions exist, and this server cannot bake them'
         else if (typeof item?.src === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(item.src)) {
           const [head, body] = item.src.split(',')
           images.push({ type: 'image', data: body, mimeType: head.slice(5, head.indexOf(';')) })
