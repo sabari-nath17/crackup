@@ -1354,12 +1354,6 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       // Links to annotations that are gone, or to screens never recorded, are dropped.
       if (l.target.kind === 'annotation' && !notes.has(l.target.id)) continue
       if (l.target.kind === 'screen' && !out.screens[l.target.id] && !frames?.has(l.target.id)) continue
-      // M9: links to components and states that are gone are dropped.
-      if (l.target.kind === 'component' && !out.components.some((c) => c.id === l.target.id)) continue
-      if (l.target.kind === 'state') {
-        const st = parseStateId(l.target.id)
-        if (!st || !out.components.some((c) => c.id === st.component)) continue
-      }
       const same = pairs.get(linkKey(l))
       if (same) {
         same.adopt = traitList([...same.adopt, ...l.adopt])

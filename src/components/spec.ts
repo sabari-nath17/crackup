@@ -1,7 +1,7 @@
 // M9: the compiler's view of components. Pure data out of intent; the compiler
 // renders Markdown from it (escaping every free-text field at that sink) and
 // writes one `components/<CMP-code>.spec.json` per component.
-import { effectiveRules, propDelta, stateId, componentStates } from '../intent.ts'
+import { effectiveRules, ruleIndex, propDelta, stateId, componentStates } from '../intent.ts'
 import type { Intent, Component, ComponentState, MotionSpec, Props, ProjectLike, NRect } from '../intent.ts'
 
 export const componentSchemaName = 'crackup.component/1'
@@ -81,8 +81,14 @@ export function buildComponents(ctx: ComponentContext, ids?: string[], motionOnl
       .filter((x) => x.r && !x.r.orphaned)
       .map(({ link, r }) => ({ code: r!.code, adopt: [...link.adopt], ...(link.note ? { note: link.note } : {}) }))
       .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+  const index = ruleIndex(ctx.project, intent)
+  const stateRuled = new Set(
+    Object.values(intent.rules)
+      .filter((r) => r.scope.level === 'state')
+      .map((r) => r.scope.target),
+  )
   const rulesFor = (target: Parameters<typeof effectiveRules>[1]): SpecComponentRule[] =>
-    effectiveRules(ctx.project, target, intent)
+    effectiveRules(ctx.project, target, intent, index)
       .filter((x) => x.category !== 'negative')
       .map((x) => ({ code: intent.rules[x.rule]?.code || '', category: x.category, key: x.key, value: x.value, level: x.scope.level }))
   const list = intent.components
@@ -93,7 +99,7 @@ export function buildComponents(ctx: ComponentContext, ids?: string[], motionOnl
       .map((s) => {
         const spec = c.states[s]
         const references = refsOf('state', stateId(c.id, s))
-        const rules = rulesFor({ kind: 'component', id: c.id, state: s }).filter((r) => r.level === 'state')
+        const rules = stateRuled.has(stateId(c.id, s)) ? rulesFor({ kind: 'component', id: c.id, state: s }).filter((r) => r.level === 'state') : []
         return { state: s, instruction: spec?.instruction || '', props: spec?.props || {}, references, rules }
       })
       .filter((s) => s.instruction || Object.keys(s.props).length || s.references.length || s.rules.length)

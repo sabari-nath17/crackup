@@ -103,9 +103,14 @@ The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN
 
 ## Use interactive components
 
-The component library provides live, interactive React component references in eight categories: navigation, inputs, display, feedback, overlays, motion, commerce, and layout. Each category has curated examples that render in sandboxed iframes with strict CSP—no network access, no parent DOM access, no storage.
+Open **Components** in the sketch menu. The Library has curated live components in eight categories (navigation, inputs, display, feedback, overlays, motion, commerce and layout), at least two each. Each one runs in a sandboxed frame with no network, no storage and no access to your sketch. Pick one and tap **Add to sketch**. If a screen is selected it is placed there, as a dashed purple card labelled with its code (`CMP-001`). Tap a card to open it.
 
-Component and motion compilation modes are available for generating component specifications and motion transition specs. The sandbox proves isolation: components cannot access localStorage, IndexedDB, cookies, or parent DOM.
+- **Properties.** Only the meaningful levers for that component. A changed property is marked, shows what it was, and has a reset. The export carries only these changes. Choose **Edit for** to give one placement its own value. It keeps that value when you change the component, and follows the component for everything else.
+- **States.** The full matrix of 30 states. Pick a state to see it live, write what it should do, change props in that state, and link references to it.
+- **Motion.** Add transitions between states: trigger, duration, easing, what happens if it is interrupted, a keyboard trigger, reduced motion and which screen it goes to. The preview replays when you change anything, and a plain-English description is written for you.
+- **Compile.** Choose the **Component specification** or **Motion specification** mode. You get a `components/CMP-001.spec.json` file for each component, with the changed properties, states, motion and rules, and the usual three files.
+
+Components, their states and their motion save with the sketch, in `.crackup` files and in cloud sync, and each edit is one undo step.
 
 ## Find a layer
 

@@ -268,3 +268,57 @@ test('hostile text in props and names stays inert in the live frame, the canvas 
   expect(md).not.toContain('<b ')
   expect(await p.evaluate(() => window.__pwned)).toBeUndefined()
 })
+
+// UI audit: three viewports, a screenshot of each stage under test-results/m9-audit/, and layout checks that always run.
+const audits = [
+  ['desktop-1280x800', { viewport: { width: 1280, height: 800 } }],
+  ['touch-1024x1366', { viewport: { width: 1024, height: 1366 }, hasTouch: true, isMobile: true }],
+  ['phone-390x844', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
+]
+for (const [name, opts] of audits)
+  test('audit: the Components panel and canvas cards fit at ' + name, async ({ browser }) => {
+    const ctx = await browser.newContext({ ...opts, acceptDownloads: true })
+    const p = await ctx.newPage()
+    p.on('pageerror', (err) => {
+      throw err
+    })
+    const shot = (n) => p.screenshot({ path: `test-results/m9-audit/${name}-${n}.png` })
+    await p.goto('/')
+    await expect(btn(p, 'Preview')).toBeVisible()
+    await upload(p, sketch())
+    await pickFrame(p, 'home')
+    await openComponents(p)
+    const fits = async (label) => {
+      await shot('check-' + label.toLowerCase())
+      const r = await p.evaluate(() => {
+        const a = document.querySelector('aside.panel').getBoundingClientRect()
+        const body = document.querySelector('aside.panel .body')
+        const wide = [...document.querySelectorAll('aside.panel section.cmp *')].filter((e) => e.getBoundingClientRect().right > a.right + 1 && !e.closest('iframe')).length
+        const small = [...document.querySelectorAll('aside.panel section.cmp button, aside.panel section.cmp select, aside.panel section.cmp input:not([type=range]):not([aria-hidden=true])')].filter((e) => e.offsetParent && e.getBoundingClientRect().height < 24).map((e) => e.outerHTML.slice(0, 120))
+        return { inside: a.left >= -1 && a.right <= innerWidth + 1 && a.top >= -1 && a.bottom <= innerHeight + 1, wide, small, scrolls: body.scrollHeight >= body.clientHeight, page: document.documentElement.scrollWidth <= innerWidth + 1 }
+      })
+      expect(r.inside, label + ' panel inside the viewport').toBe(true)
+      expect(r.wide, label + ' nothing wider than the panel').toBe(0)
+      expect(r.small, label + ' controls at least 24px tall').toEqual([])
+      expect(r.page, label + ' no page overflow').toBe(true)
+    }
+    await expect(live(p)).toBeVisible()
+    await fits('library')
+    await shot('1-library')
+    await p.getByRole('button', { name: /Add to sketch and the selected screen/ }).click()
+    await expect(p.locator('[data-component-card]')).toHaveCount(1)
+    await expect(live(p)).toBeVisible()
+    await fits('properties')
+    await shot('2-properties')
+    for (const [i, tab] of ['States', 'Motion', 'Instances'].entries()) {
+      await p.getByRole('tab', { name: tab }).click()
+      if (tab === 'Motion') await p.getByRole('button', { name: 'Add a transition' }).click()
+      await fits(tab)
+      await shot(`${3 + i}-${tab.toLowerCase()}`)
+    }
+    // Tapping a card on the canvas opens its component.
+    await btn(p, 'Close panel').click()
+    await p.locator('[data-component-card]').click({ force: true })
+    await expect(p.locator('[data-component-open]')).toBeVisible()
+    await ctx.close()
+  })

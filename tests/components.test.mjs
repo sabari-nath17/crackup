@@ -267,10 +267,12 @@ test('component and state links are wired, resolve through the compiler, and go 
   assert.equal(i.links.length, 2)
   assert.equal(opaqueReason(json(i), items), '')
   assert.deepEqual(re(i).intent.links, i.links)
-  // A dangling raw link is a lost relationship.
+  // A link to a component this sketch lacks is kept as data, and the compiler reports it.
   const raw = json(i)
   raw.components = []
-  assert.notEqual(opaqueReason(raw, items), '')
+  assert.equal(opaqueReason(raw, items), '')
+  assert.equal(normalizeIntent(raw, items).links.length, 2)
+  assert.ok(compile(base(items, raw), { mode: 'project' }).errors.some((e) => e.code === 'E-MISSING-DEPENDENCY'))
   // Removing the component removes the links to it and to its states.
   const gone = removeComponent(i, c.id)
   assert.equal(gone.links.length, 0)
@@ -487,4 +489,12 @@ test('the host accepts only well-formed frame messages with its own token', () =
 test('an empty intent has no components and compiles unchanged', () => {
   assert.deepEqual(emptyIntent().components, [])
   assert.equal(validIntent(emptyIntent()), true)
+})
+test('component specs carry the rules in effect, per component and per state', () => {
+  let { c, intent } = world()
+  intent = addRule(intent, { category: 'colors', key: 'brand.primary', value: '#111111', scope: { level: 'component', target: c.id } }, 1)[1]
+  intent = addRule(intent, { category: 'colors', key: 'brand.primary', value: '#222222', scope: { level: 'state', target: stateId(c.id, 'hover') } }, 1)[1]
+  const spec = JSON.parse(compile(base(items, intent), { mode: 'component' }).files['components/CMP-001.spec.json'])
+  assert.deepEqual(spec.rules.map((r) => [r.code, r.value, r.level]), [['RUL-001', '#111111', 'component']])
+  assert.deepEqual(spec.states.map((s) => [s.state, s.rules.map((r) => [r.code, r.value])]), [['hover', [['RUL-002', '#222222']]]])
 })

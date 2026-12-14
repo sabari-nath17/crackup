@@ -247,7 +247,7 @@ test('byte-identical output: a pinned hash, and the same bytes for shuffled inpu
   const at = compile(fixture(), { mode: 'project', now: Date.UTC(2026, 11, 15) })
   assert.match(at.files['intent.json'], /"generated": "2026-12-15T00:00:00.000Z"/)
 })
-const PINNED = '4443236ce08f83f322d248cfe0a7356e5c6f0e139b3d1e3eff7ec92d720b9c99'
+const PINNED = 'ceacfadac51cf298692748fb6dd665ed2eb136395624b4b0eb57811b93d79da4'
 
 test('traceability: every code appears in all three files', () => {
   for (const mode of ['project', 'screen', 'responsive', 'quick', 'rules']) {
