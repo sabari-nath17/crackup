@@ -231,3 +231,60 @@ export function findPromotionTarget(detection, items, inScreen, getReference) {
     region: null
   }
 }
+
+// ---- What a finished stroke can become -------------------------------------
+// Pure: given the stroke's samples and the sketch's screens and references,
+// decide which one-tap suggestion to offer, or none. The ink is never touched.
+import { pickScreen, regionIn } from './intent.ts'
+
+const bounds = (points) => {
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity
+  for (const p of points) {
+    if (p.x < x0) x0 = p.x
+    if (p.y < y0) y0 = p.y
+    if (p.x > x1) x1 = p.x
+    if (p.y > y1) y1 = p.y
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+const inside = (o, p) => p.x >= o.x && p.y >= o.y && p.x <= o.x + o.w && p.y <= o.y + o.h
+const clean = (points) =>
+  Array.isArray(points) && points.length <= 20000 && points.every((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+
+/**
+ * @param {Array<{x:number,y:number}>} points the stroke in world units
+ * @param {{ frames: object[], references: {id:string,item:string}[], items: object[] }} sketch
+ *   `frames` are the screens a note can be placed on; `items` is every layer.
+ * @returns {null | {kind:'annotation', label:string, screen:string, region:number[]}
+ *   | {kind:'reference', label:string, ref:string, refItem:string, end:{x:number,y:number}}
+ *   | {kind:'screens', label:string, from:string, to:string}}
+ */
+export function promotionFor(points, { frames = [], references = [], items = [] } = {}) {
+  if (!clean(points) || points.length < 3) return null
+  const circle = detectCircle(points)
+  if (circle.isCircle) {
+    const b = circle.bounds
+    const frame = pickScreen(frames, { x: b.x + b.w / 2, y: b.y + b.h / 2 }, b)
+    // A ring around a whole screen is a frame outline, not a note about a part of it.
+    if (!frame || (b.w * b.h) / (frame.w * frame.h) > 0.8) return null
+    return { kind: 'annotation', label: 'Make annotation', screen: String(frame.id), region: regionIn(b, frame) }
+  }
+  const arrow = detectArrow(points)
+  if (!arrow.isArrow) return null
+  const { start, end } = arrow
+  const byItem = new Map(references.filter((r) => !r.orphaned).map((r) => [String(r.item), r]))
+  const source = items.find((o) => byItem.has(String(o.id)) && !o.hidden && inside(o, start))
+  const pin = (p) => ({ x: p.x, y: p.y, w: 0, h: 0 })
+  const at = (list, p) => pickScreen(list, p, pin(p))
+  const targets = frames.filter((f) => !source || String(f.id) !== String(source.id))
+  if (source && at(targets, end))
+    return { kind: 'reference', label: 'Link reference', ref: byItem.get(String(source.id)).id, refItem: String(source.id), end }
+  const from = at(frames, start),
+    to = at(frames, end)
+  if (!source && from && to && String(from.id) !== String(to.id))
+    return { kind: 'screens', label: 'Link screens', from: String(from.id), to: String(to.id) }
+  return null
+}

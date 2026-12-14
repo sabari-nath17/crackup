@@ -774,7 +774,10 @@ export function useCanvas(E) {
           E.stream('finish', d, !!shape)
         }
         const ink = shape || toInk(d.points, d.tool, d.size, d.color, d.opacity)
-        commit({ items: [...items, { ...ink, id: uid() }] })
+        const id = uid()
+        commit({ items: [...items, { ...ink, id }] })
+        // M11: offer to promote a circle or an arrow
+        E.strokeDone?.(d.points, id)
       } finally {
         cancel()
       }

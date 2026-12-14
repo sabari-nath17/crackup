@@ -239,3 +239,62 @@ test('arrow detection with natural jitter', () => {
   const result = detectArrow(points)
   assert.ok(result.isArrow, 'should detect arrow with natural jitter')
 })
+
+import { promotionFor } from '../src/promote.js'
+
+const frames = [
+  { id: 'a', type: 'frame', x: 0, y: 0, w: 400, h: 800 },
+  { id: 'b', type: 'frame', x: 600, y: 0, w: 400, h: 800 },
+]
+const photo = { id: 'p', type: 'image', x: -700, y: 0, w: 400, h: 400 }
+const refs = [{ id: 'ref1', item: 'p' }]
+const ring = (cx, cy, r, n = 40) =>
+  Array.from({ length: n + 1 }, (_, i) => ({ x: cx + r * Math.cos((i / n) * 2 * Math.PI), y: cy + r * Math.sin((i / n) * 2 * Math.PI) }))
+const line = (a, b, n = 20) =>
+  Array.from({ length: n + 1 }, (_, i) => ({ x: a.x + ((b.x - a.x) * i) / n, y: a.y + ((b.y - a.y) * i) / n }))
+const sketch = { frames, references: refs, items: [...frames, photo] }
+
+test('promotionFor: a circle on a screen offers a region annotation', () => {
+  const p = promotionFor(ring(200, 300, 60), sketch)
+  assert.equal(p.kind, 'annotation')
+  assert.equal(p.label, 'Make annotation')
+  assert.equal(p.screen, 'a')
+  assert.ok(p.region.every((n) => n >= 0 && n <= 1))
+  assert.ok(Math.abs(p.region[0] - (140 / 400)) < 0.02)
+})
+
+test('promotionFor: a ring around a whole screen, or in empty space, offers nothing', () => {
+  assert.equal(promotionFor(ring(200, 400, 380), sketch), null)
+  assert.equal(promotionFor(ring(2000, 2000, 60), sketch), null)
+})
+
+test('promotionFor: an arrow from a reference to a screen offers Link reference', () => {
+  const p = promotionFor(line({ x: -500, y: 200 }, { x: 150, y: 300 }), sketch)
+  assert.equal(p.kind, 'reference')
+  assert.equal(p.label, 'Link reference')
+  assert.equal(p.ref, 'ref1')
+  assert.equal(p.refItem, 'p')
+})
+
+test('promotionFor: an arrow between two screens offers Link screens; the same screen does not', () => {
+  const p = promotionFor(line({ x: 300, y: 400 }, { x: 700, y: 400 }), sketch)
+  assert.deepEqual([p.kind, p.label, p.from, p.to], ['screens', 'Link screens', 'a', 'b'])
+  assert.equal(promotionFor(line({ x: 50, y: 100 }, { x: 350, y: 500 }), sketch), null)
+})
+
+test('promotionFor: orphaned references, hidden layers, hostile points and tiny strokes', () => {
+  const orphan = { ...sketch, references: [{ id: 'ref1', item: 'p', orphaned: true }] }
+  assert.equal(promotionFor(line({ x: -500, y: 200 }, { x: 150, y: 300 }), orphan), null)
+  const hidden = { ...sketch, items: [...frames, { ...photo, hidden: true }] }
+  assert.equal(promotionFor(line({ x: -500, y: 200 }, { x: 150, y: 300 }), hidden), null)
+  for (const bad of [null, undefined, [], [{ x: NaN, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }], 'x', [{}, {}, {}]])
+    assert.equal(promotionFor(bad, sketch), null)
+  assert.equal(promotionFor(line({ x: 100, y: 100 }, { x: 110, y: 100 }), sketch), null)
+  assert.equal(promotionFor(ring(200, 300, 4), sketch), null)
+  assert.equal(promotionFor(ring(200, 300, 60), {}), null)
+})
+
+test('promotionFor: a scribble is neither a circle nor an arrow', () => {
+  const zig = Array.from({ length: 30 }, (_, i) => ({ x: 100 + i * 5, y: 300 + (i % 2) * 80 }))
+  assert.equal(promotionFor(zig, sketch), null)
+})

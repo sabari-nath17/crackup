@@ -66,7 +66,9 @@ async function localDescription(pc, description) {
 // with different messages, so neither may pair with this one.
 export const version = 3
 // What this build can do. Features turn on only when both ends agree.
-export const capabilities = { control: true, hold: true, merge: true }
+// M11: `intent` carries project.intent as record-level operations. A peer that
+// does not advertise it simply never sees or sends intent.
+export const capabilities = { control: true, hold: true, merge: true, intent: true }
 export const mismatch = 'Update both devices: reload this page on the iPad and on the Mac, then pair again.'
 // Camera, presence and probe messages do not depend on document order. They
 // use a separate control channel, or a priority lane on older hosts, so a large

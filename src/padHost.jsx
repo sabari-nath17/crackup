@@ -8,6 +8,8 @@ import { startErase, erase, rebaseErase } from './eraser'
 import { connectPad, invite, mismatch } from './padLink'
 import { padStats } from './padStats'
 import { applyDelta, canvasPrefs, editDelta, mergeItems } from './padEdits'
+import { intentOps, mergeOps } from './padIntent'
+// M11 pad intent sync: see share() and apply()
 import './pad.css'
 
 const finite = (v, max = 1e7) => Number.isFinite(v) && Math.abs(v) <= max
@@ -56,6 +58,12 @@ function receive(s, m) {
     remember(s.targets, m.seq, { ...base, ...m.changes })
     s.held.push(m)
     drain(s)
+    return
+  }
+  if (m.type === 'intentSync') {
+    // The pad refused an intent message: send the whole intent again.
+    s.intent = null
+    share(s)
     return
   }
   if (m.type === 'canvas') {
@@ -154,7 +162,8 @@ function receive(s, m) {
   // A retried finish for a committed stroke only needs its acknowledgement.
   if (s.done.has('f' + m.id)) return s.send({ type: 'ack', id: m.id })
   const t = performance.now()
-  let items
+  let items,
+    pendingStroke
   if (d.tool === 'eraser') {
     // Rebase onto the current layers instead of replaying the whole sweep.
     const result = d.eraser && rebaseErase(d.eraser, e.items)
@@ -162,7 +171,9 @@ function receive(s, m) {
     if (result?.skipped) e.notify('Layers locked or hidden during the iPad erase were kept.')
   } else {
     const mark = (m.shape && recognized(d)) || toInk(d.points, d.tool, d.size, d.color, d.opacity)
-    items = [...e.items, { ...mark, id: uid() }]
+    const id = uid()
+    items = [...e.items, { ...mark, id }]
+    pendingStroke = [d.points, id]
   }
   if (m.id != null) s.done.add('f' + m.id)
   // The acknowledgement travels inside the resulting scene message, so the pad
@@ -171,6 +182,8 @@ function receive(s, m) {
   if (items) flushSync(() => e.commit({ items }))
   if (s.ack != null) s.send({ type: 'ack', id: s.ack })
   s.ack = null
+  // M11: a pad circle or arrow offers its promotion on the Mac.
+  if (items && pendingStroke) e.strokeDone?.(...pendingStroke)
   s.stats?.time('lift', performance.now() - t)
 }
 
@@ -236,9 +249,28 @@ function apply(s, m) {
     s.dead.add(m.seq)
     return s.send({ type: 'rejected', seq: m.seq, reason: 'limit' })
   }
+  // M11: pad intent edits merge by record id against the intent the Mac holds
+  // now, then the shared guard decides. A refusal rejects the whole edit.
+  let padIntent = null,
+    failed = false
+  if (changes.intentOps) {
+    const { intentOps: ops, ...rest } = changes
+    changes = rest
+    if (!e.intent) {
+      s.dead.add(m.seq)
+      return s.send({ type: 'rejected', seq: m.seq })
+    }
+    const merged = mergeOps(e.intent, ops, m.base.intent || null)
+    padIntent = m.changes.intent
+    if (merged.conflicts.length) conflicts = [...(conflicts || []), ...merged.conflicts]
+    changes = { ...changes, intent: merged.intent }
+  }
   s.done.add('e' + m.seq)
   s.previous = s.receipt = m.seq
   s.merged = conflicts
+  // An exact acceptance leaves the pad holding its own result already.
+  const prior = s.intent
+  if (padIntent && !conflicts?.length) s.intent = padIntent
   try {
     if (!Object.keys(changes).length) share(s)
     else
@@ -247,11 +279,18 @@ function apply(s, m) {
           const ids = new Set(changes.items.filter((o) => !o.hidden).map((o) => o.id))
           e.select(e.ids.filter((id) => ids.has(id)))
         }
-        e.commit(changes)
+        if (!e.commit(changes) && changes.intent) failed = true
       })
   } finally {
     s.receipt = undefined
     s.merged = null
+  }
+  if (failed) {
+    // The guard refused the intent (budget, survival): nothing was committed.
+    s.dead.add(m.seq)
+    s.done.delete('e' + m.seq)
+    s.intent = prior
+    s.send({ type: 'rejected', seq: m.seq })
   }
 }
 
@@ -264,7 +303,8 @@ function share(s) {
     project.name !== s.name ||
     project.start !== s.start ||
     project.textStyles !== s.textStyles ||
-    s.receipt != null
+    s.receipt != null ||
+    (s.caps?.intent && s.editor.intent && s.editor.intent !== s.intentSeen)
   if (edited || settings !== s.settings || s.locked !== locked) {
     if (edited) s.revision = (s.revision || 0) + 1
     // Send only changed layers. Unchanged image data stays on the tablet.
@@ -278,8 +318,19 @@ function share(s) {
           if (item !== before[i]) patch.push([i, item])
         })
     }
+    // M11: the pad holds `s.intent`. Send the difference, or everything the
+    // first time and after the pad asked again. Never to a peer without the capability.
+    let intent
+    const now = s.caps?.intent ? s.editor.intent : null
+    if (now && now !== s.intent) {
+      const ops = s.intent && intentOps(s.intent, now)
+      intent = s.intent ? (ops ? { ops } : undefined) : { full: now }
+      s.intent = now
+    }
+    s.intentSeen = now
     s.send({
       type: 'scene',
+      intent,
       ack: s.ack ?? undefined,
       revision: s.revision,
       receipt: s.receipt,
@@ -302,6 +353,7 @@ function share(s) {
       name: project.name,
       start: project.start,
       textStyles: project.textStyles,
+      intent: now,
     })
     Object.assign(s, {
       items,
@@ -382,7 +434,7 @@ export function usePadHost(editor) {
         if (phase !== 'live') {
           clear(s)
           clearTimeout(s.waiting)
-          s.send = s.items = s.cam = s.previous = s.shown = s.ack = s.told = null
+          s.send = s.items = s.cam = s.previous = s.shown = s.ack = s.told = s.intent = s.intentSeen = null
           s.held = []
           s.done = new Set()
           s.dead = new Set()

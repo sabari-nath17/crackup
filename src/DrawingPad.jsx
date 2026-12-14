@@ -22,6 +22,9 @@ import { fullscreenHint, fullscreenSupported, installed, toggleFullscreen, useFu
 import { restoreImage, studioQueue } from './padEdits'
 import { connectPad, mismatch, pairingCode } from './padLink'
 import { padStats } from './padStats'
+// M11
+import { receiveIntent, modeFlags, PadModes } from './padIntent'
+import { PadModeBar } from './padModeBar'
 import { validateProject } from './io'
 import { Scene, Scenery, Item } from './art'
 import { useCanvas } from './input'
@@ -106,6 +109,8 @@ function Session({ secret, auto, Editor, pair }) {
   const [view, setView] = useState()
   const [ack, setAck] = useState(0)
   const [studio, openStudio] = useState(null)
+  // M11: Mirrored shares the camera with the Mac, Independent keeps its own.
+  const [independent, setIndependent] = useState(false)
   const [message, setMessage] = useState('')
   const [stalled, setStalled] = useState(false)
   const link = useRef({
@@ -180,8 +185,10 @@ function Session({ secret, auto, Editor, pair }) {
         }
       },
       health: setStalled,
-      ready: (send) => {
+      ready: (send, caps) => {
         link.send = send
+        link.caps = caps
+        link.intentFails = 0
         send({ type: 'studio' })
       },
       receive(m) {
@@ -227,7 +234,19 @@ function Session({ secret, auto, Editor, pair }) {
           items: changed,
         })
         if (full && (items.length !== m.count || items.includes(undefined))) throw Error()
+        // M11: intent arrives as a full copy or as record operations, and only
+        // from a peer that negotiated the capability. A refused message asks the
+        // Mac for a fresh copy instead of showing anything unchecked.
+        let intent = link.queue.confirmedIntent()
+        if (link.caps?.intent && m.intent) {
+          const result = receiveIntent(items, intent, m.intent)
+          if (result.ok) {
+            intent = result.intent
+            link.intentFails = 0
+          } else if (link.intentFails++ < 3) link.send?.({ type: 'intentSync' })
+        }
         items = link.queue.scene({
+          intent,
           items,
           name: m.name,
           start: m.start,
@@ -245,6 +264,7 @@ function Session({ secret, auto, Editor, pair }) {
     })
   }
   if (status.phase === 'live' && view && scene !== empty) {
+    link.independent = independent
     const switchMode = (panel) => {
       if (link.queue.pending) return notify('Finishing your edit on the Mac…')
       if (panel && !scene.revision) return notify('Reload Crackup on your Mac and pair again to use Studio.')
@@ -265,6 +285,7 @@ function Session({ secret, auto, Editor, pair }) {
               start: scene.start,
               textStyles: scene.textStyles,
               settings: scene.settings,
+              intent: scene.intent,
             }}
             remoteState={scene}
             notify={notify}
@@ -273,6 +294,17 @@ function Session({ secret, auto, Editor, pair }) {
         ) : (
           <Surface {...{ link, scene, view, ack, switchMode }} />
         )}
+        <PadModeBar
+          mode={!studio ? PadModes.DRAWING_COMPANION : independent ? PadModes.INDEPENDENT : PadModes.MIRRORED}
+          onMode={(mode) => {
+            const flags = modeFlags(mode)
+            if (!flags.studio) return switchMode(null)
+            setIndependent(!flags.shareCamera)
+            if (!studio) switchMode('edit')
+          }}
+          queue={link.queue}
+          intent={!!scene.intent}
+        />
         {stalled && (
           <div className="pad-stalled" role="status">
             The Mac is not responding. Reconnecting…

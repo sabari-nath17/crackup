@@ -98,6 +98,7 @@ export async function createAudioRecorder(options = {}) {
     const chunks = []
     let startTime = null
     let stopTimer = null
+    let cancelled = false
 
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) {
@@ -113,6 +114,7 @@ export async function createAudioRecorder(options = {}) {
 
       // Stop all tracks
       stream.getTracks().forEach(track => track.stop())
+      if (cancelled) return
 
       const blob = new Blob(chunks, { type: recorder.mimeType })
 
@@ -188,6 +190,7 @@ export async function createAudioRecorder(options = {}) {
         return recorder.state
       },
       cancel: () => {
+        cancelled = true
         clearTimeout(stopTimer)
         if (recorder.state !== 'inactive') {
           recorder.stop()
@@ -287,4 +290,48 @@ export function useSpeechRecognition() {
       return isListening
     }
   }
+}
+
+// ---- Stored voice notes -----------------------------------------------------
+// A voice note is kept in the one M11 intent field, `voice`, keyed by annotation
+// id: { mime, data, ms }. It is bounded per note and per sketch, and `data` must
+// be a base64 audio data URL, so it is safe to hand to an <audio> element.
+export const voiceLimits = { bytes: 500 * 1024, ms: 60000, count: 20, total: 4 * 1024 * 1024 }
+const audioUrl = /^data:audio\/(?:webm|ogg|mp4|mpeg|wav|x-m4a)(?:;codecs=[a-z0-9.]+)?;base64,[A-Za-z0-9+/]+={0,2}$/i
+
+/** True when `v` is a well-formed, bounded voice note. */
+export function validVoice(v) {
+  return (
+    !!v &&
+    typeof v === 'object' &&
+    typeof v.data === 'string' &&
+    v.data.length <= voiceLimits.bytes * 1.4 &&
+    audioUrl.test(v.data) &&
+    dataUrlSize(v.data) <= voiceLimits.bytes &&
+    Number.isFinite(v.ms) &&
+    v.ms >= 0 &&
+    v.ms <= voiceLimits.ms + 500
+  )
+}
+/** The audio source of a stored note, or '' when it is not safe to play. */
+export const voiceSrc = (v) => (validVoice(v) ? v.data : '')
+const used = (intent) => Object.values(intent.voice || {}).reduce((n, v) => n + dataUrlSize(v?.data), 0)
+
+/** Intent with a note attached to annotation `id`, or an Error message in `error`. */
+export function setVoice(intent, id, note) {
+  if (!intent.annotations.some((a) => a.id === id)) return { error: 'That annotation no longer exists.' }
+  if (!validVoice(note)) return { error: 'This recording is too large or is not audio.' }
+  const rest = { ...(intent.voice || {}) }
+  delete rest[id]
+  if (Object.keys(rest).length >= voiceLimits.count) return { error: 'This sketch holds up to ' + voiceLimits.count + ' voice notes.' }
+  if (used({ voice: rest }) + dataUrlSize(note.data) > voiceLimits.total)
+    return { error: 'Voice notes in this sketch are at their size limit. Remove one first.' }
+  return { intent: { ...intent, voice: { ...rest, [id]: { mime: note.mime || 'audio/webm', data: note.data, ms: Math.round(note.ms) } } } }
+}
+/** Intent without the note of one annotation, or of every annotation that is gone. */
+export function pruneVoice(intent, id) {
+  if (!intent.voice) return intent
+  const ids = new Set(intent.annotations.map((a) => a.id))
+  const voice = Object.fromEntries(Object.entries(intent.voice).filter(([k]) => k !== id && ids.has(k)))
+  return Object.keys(voice).length === Object.keys(intent.voice).length ? intent : { ...intent, voice }
 }

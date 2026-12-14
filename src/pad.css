@@ -405,3 +405,42 @@ html.pad-page body {
   font-weight: 600;
   pointer-events: none;
 }
+
+/* M11: pad mode switch and the pad's own note undo */
+.pad-modes {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  gap: 8px;
+  max-width: calc(100vw - 16px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.pad-modes > div {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: #fffe;
+  box-shadow: 0 2px 10px #24193d33;
+}
+.pad-modes button {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #24193d;
+  font: inherit;
+  font-size: 13px;
+}
+.pad-modes button.on {
+  background: #6d4cff;
+  color: #fff;
+}
+.pad-modes button:disabled {
+  opacity: 0.4;
+}

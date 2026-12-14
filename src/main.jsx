@@ -50,6 +50,9 @@ import {
   limits,
 } from './intent.ts'
 import { NoteLayer, ActionBar } from './annotations'
+import { PromotePill } from './promotePill'
+import { promotionFor } from './promote'
+import { pruneVoice } from './voice'
 import { RefLayer, LinkBar, ScreenHalos } from './refs'
 import { linkIndex, focusSet } from './references.ts'
 import '@fontsource-variable/caveat'
@@ -188,7 +191,8 @@ function App({ initial, savedCloud, example, pairing }) {
 }
 // The editable intent of a project, or null when it is opaque or a guest's.
 function intentOf(project, guest) {
-  if (guest || isOpaqueIntent(project.intent, project.items)) return null
+  // M11: a pad edits the intent its Mac sent, and only when the Mac sent one.
+  if ((guest && !project.intent) || isOpaqueIntent(project.intent, project.items)) return null
   try {
     return ensureScreens(project)
   } catch {
@@ -261,7 +265,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   function setCam(c) {
     updateCam(c)
-    if (!guest || locked) return
+    // M11: an Independent pad keeps its camera to itself.
+    if (!guest || locked || guest.independent) return
     const { clientWidth: w, clientHeight: h } = canvas.current
     if (w && h) guest.send?.({ type: 'view', x: (w/2-c.x)/c.z, y: (h/2-c.y)/c.z, scale: c.z/Math.min(w,h) })
   }
@@ -309,7 +314,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     if (!note && panel === 'annotation') setPanel(null)
   }, [note])
   const camera = useCamera(canvas, cam, setCam, settings.step, locked, !!editor)
-  camera.live.preview = guest?.send
+  camera.live.preview = guest?.independent ? undefined : guest?.send
   const world = (p) => {
     const c = camera.live.cam
     return { x: (p.x - c.x) / c.z, y: (p.y - c.y) / c.z }
@@ -330,8 +335,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     )
     setCam({ z, x: w / 2 - center(b).x * z, y: top + (h - top - bottom) / 2 - center(b).y * z })
   }
+  const followed = useRef(false)
   useLayoutEffect(() => {
     if (!remoteView) return fit(items, true)
+    // M11: Independent starts where the Mac's view is, then stops following.
+    if (guest?.independent && followed.current) return
+    followed.current = true
     return followView(
       () => !!camera.live.dragging?.(),
       () => {
@@ -340,7 +349,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         updateCam({ x: w/2 - remoteView.x*z, y: h/2 - remoteView.y*z, z })
       },
     )
-  }, [remoteView])
+  }, [remoteView, guest?.independent])
   useEffect(() => {
     if (guest) return
     let width = canvas.current.clientWidth
@@ -502,6 +511,41 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       notify(error.message)
     }
   }
+  // M11: a finished circle or arrow offers a one-tap promotion. The ink is
+  // already committed and stays whatever is chosen.
+  const [pill, setPill] = useState(null)
+  function strokeDone(points, id) {
+    if (!intent || locked) return setPill(null)
+    const hit = promotionFor(points, {
+      frames: screenFrames,
+      references: intent.references,
+      items: latest().items,
+    })
+    if (!hit) return setPill(null)
+    let x = 0,
+      y = -Infinity
+    for (const p of points) {
+      x += p.x / points.length
+      y = Math.max(y, p.y)
+    }
+    setPill({ ...hit, id: String(id), at: { x, y }, key: uid(), stageWidth: canvas.current?.clientWidth })
+  }
+  function acceptPill() {
+    const hit = pill
+    setPill(null)
+    if (!hit || !intent) return
+    if (hit.kind === 'annotation') return openDraft({ screen: hit.screen, region: hit.region, ink: [hit.id] })
+    if (hit.kind === 'reference') {
+      const target = targetAt(hit.end, hit.refItem)
+      return target ? openLink(hit.ref, target) : notify('Drop the arrow on a screen or an annotation.')
+    }
+    // Screens: the same navigation link a Prototype hotspot makes.
+    const to = items.find((o) => String(o.id) === hit.to)
+    if (to)
+      commit((state) => ({
+        items: state.items.map((o) => (String(o.id) === hit.from ? { ...o, link: to.id } : o)),
+      }))
+  }
   function selectNote(id) {
     setNote(id)
     if (!id) {
@@ -522,7 +566,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   function deleteNote(id) {
     if (!intent) return
-    const next = removeAnnotation(intent, id)
+    // M11: a voice note goes with its annotation.
+    const next = pruneVoice(removeAnnotation(intent, id), id)
     if (next !== intent) commit({ intent: next })
     setNote(null)
   }
@@ -1202,6 +1247,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     cancelDraft: () => setDraft(null),
     inspectorFocus,
     commitIntent,
+    strokeDone,
     ruleId,
     // Opening a rule remembers where it came from; returning restores focus there.
     openRule: (id) => {
@@ -1567,6 +1613,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         )}
         {!focus && <Toolbar E={E} />}
         {draft && <ActionBar E={E} key={draft.key} />}
+        {pill && items.some((o) => String(o.id) === pill.id) && !draft && !linkDraft && (
+          <PromotePill pill={pill} cam={cam} onAccept={acceptPill} onDismiss={() => setPill(null)} />
+        )}
         {linkDraft && <LinkBar E={E} key={linkDraft.key} />}
         <Overlays E={E} />
         {panel && !focus && <Panel E={E} key={panel} />}

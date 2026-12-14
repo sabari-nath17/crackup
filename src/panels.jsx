@@ -1,4 +1,5 @@
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
+import { VoiceNote } from './voiceNote'
 import { Button } from '@ui-sdk/react/button'
 import React, { memo, useLayoutEffect, useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react'
 import './library.css'
@@ -1038,6 +1039,8 @@ function NoteInspector({ E: e }) {
           }}
         />
       </label>
+      {/* M11 */}
+      <VoiceNote e={e} a={a} />
       <Pick
         label="Strictness"
         values={['flexible', 'strict']}

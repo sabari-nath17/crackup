@@ -1860,3 +1860,62 @@ html[data-drawing] #nl-badge-frame {
   height: 100dvh;
 }
 
+
+/* M11: voice notes, dictation and the promotion pill */
+.voice-note {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0;
+}
+.voice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.voice-row button,
+.voice-dictate {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+}
+.voice-row audio {
+  max-width: 100%;
+  height: 36px;
+}
+.voice-hint {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.promote-pill {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #24193d;
+  color: #fff;
+  box-shadow: 0 4px 16px #24193d55;
+  transform: translate(-50%, 0);
+}
+.promote-pill button {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #6d4cff;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.promote-pill button.dismiss {
+  min-width: 40px;
+  padding: 0;
+  background: transparent;
+  opacity: 0.8;
+}
