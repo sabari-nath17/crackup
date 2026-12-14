@@ -101,6 +101,17 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
 
 The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
 
+## Review implementation (preview)
+
+1. Open **Sketch menu → Implementation Review** to verify AI-built changes against your original intent.
+2. For each screen, upload a revision screenshot showing the implemented version. Each revision gets a code like `REV-001` and is added to a timeline.
+3. Compare original and revised screens side by side, with a split slider, or as an opacity overlay. Annotations appear on both views so you can see which changes were addressed.
+4. Mark each annotation as **Approved**, **Needs adjustment**, or **Reopened**. Approved annotations can be promoted to design memory as project rules.
+5. The protected-region checklist highlights every Preserve annotation to verify that protected areas stayed unchanged.
+6. Use **Export unresolved only** to compile a revision request containing only open, reopened, and needs-adjustment annotations. This filtered spec goes back to the agent for another round.
+
+Revisions, verifications and annotation status save with the sketch and travel through `.crackup` files and cloud sync. Codes such as `REV-003` trace implementation iterations the same way `ANN-004` traces design intent.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.

@@ -464,6 +464,26 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **For M8 (MCP).** Serve `compile()` output unchanged. Issue `target` IDs are internal, so expose codes only.
 
+## Milestone 7 contract
+
+**Schema.** Adds `Revision` and `Verification` interfaces, `verifications` array in Intent, and `needs_adjustment` status for annotations. Revisions store raster data URLs validated by `isRaster`. No schema version bump (M7 uses reserved fields per parallel-work protocol).
+
+**Revision.** `{ id, code: 'REV-###', screen, image (data URL), created, note? }`. Stored in `intent.revisions` (Entity list). Creates `supersedes` edges to screens. Timeline per screen, ordered by creation time.
+
+**Verification.** `{ id, annotation, revision, result: 'approved' | 'needs_adjustment' | 'reopened', note?, created }`. Stored in `intent.verifications`. Creates `verifies` edges from revision to annotation. Latest verification determines effective annotation status.
+
+**Graph edges.** `supersedes` runs revision → screen with `{ image, note, created }` data. `verifies` runs revision → annotation with `{ result, note, created }` data. Both implemented in `edges()` in intent.ts.
+
+**Review helpers** (`src/review.ts`). Pure functions: `addRevision`, `setRevision`, `removeRevision`, `addVerification`, `setVerification`, `getRevisionTimeline`, `getLatestRevision`, `getAnnotationVerifications`, `getEffectiveStatus`, `getUnresolvedAnnotations`, `getProtectedRegions`. All mutations throw IntentCapacity or IntentBudget on limits.
+
+**Comparison UI** (`src/compare.jsx`). `SideBySide`, `SliderCompare`, `OpacityOverlay`, `RegionZoom`, `TimelineScrubber`. All memoized, annotations overlaid on both original and revised.
+
+**Review panel** (`src/reviewPanel.jsx`). Screen selector, add revision (file upload), timeline, comparison mode selector, annotation status updates (approve/needs adjustment/reopen), protected-region checklist, export unresolved, promote to memory. Lazy-loaded via Suspense.
+
+**Compiler revision mode.** Filters annotations where `status === 'open' || status === 'reopened' || status === 'needs_adjustment'` or `action === 'Preserve'`. Removed W-REVISION-PREVIEW warning.
+
+**UI integration.** Review panel registered in panels.jsx with 'review' key, Implementation Review menu item with CheckCircle icon, panel titles include 'Implementation Review'.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -476,9 +496,9 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
 | 4 | Done | a814cc5, 995d579, 1df570b, c87a115, e58996c |
-| 5 | Review fixes, awaiting review | 594dd63, 7ff33a0 |
+| 5 | Done | 594dd63, b125d0f (7ff33a0) |
 | 6 | Planned | |
-| 7 | Planned | |
+| 7 | Done (in worktree m7-review) | 2b556d3, 0d27291, 7571589 |
 | 8 | Planned | |
 | 9 | Planned. Component and state link-target editing deferred from M3. | |
 | 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
