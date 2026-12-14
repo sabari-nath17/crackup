@@ -484,3 +484,56 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
 | 11 | Planned | |
 | 12 | Planned. Canvas Tab stops, optional Focus dimming and the phone link-popover layout deferred from M3. | |
+
+## Milestone 11 contract
+
+**Files owned:** `src/padIntent.js`, `src/promote.js`, `src/voice.js`, `tests/padIntent.test.mjs`, `tests/padIntent.spec.js`, `tests/promote.test.mjs`.
+
+**Pad intent sync.** The v3 protocol carries `project.intent` mutations, selection and revision status as a new `intent` capability. The Mac stays the owner of history and storage. The pad keeps per-device undo for its own intent operations through independent undo stacks. Modes are: Drawing Companion (minimal UI, existing Quick Draw), Mirrored (shared camera) and Independent (own camera).
+
+**Intent delta transmission.**
+- `intentDelta(before, after)` computes a minimal delta for changed intent fields: `seq`, `screens`, `annotations`, `references`, `links`, `groups`, `rules`, and optional `revisions`, `components`, `redactions`, `acks`.
+- Every received intent delta is applied through `applyIntentDelta`, which calls `applyIntent` and validates through the guard.
+- Intent sync state manager tracks last sent and received intent to compute deltas.
+- The capability is negotiated: `capabilities.intent = true` enables intent sync.
+
+**Freehand promotion.** Pure detection functions in `promote.js`:
+- `detectCircle(points)` recognizes closed circular strokes (minimum 20px, 60%+ of points near ellipse, endpoints within 15% of perimeter).
+- `detectArrow(points)` recognizes straight strokes (minimum 30px, path length ≤ 1.5x displacement).
+- `findPromotionTarget(detection, items, inScreen, getReference)` determines the promotion type:
+  - Circle over a screen → `'annotation'` with normalized region
+  - Arrow from reference to screen → `'reference-link'`
+  - Arrow from screen to screen → `'screen-link'` (navigates_to)
+- Original ink is always preserved. The UI shows a one-tap floating pill: "Make annotation" for circles, "Link reference" or "Link screens" for arrows. Detection is unit-tested with natural jitter and edge cases.
+
+**Voice notes.** `voice.js` provides Web Speech API dictation and MediaRecorder audio capture:
+- `isVoiceSupported()` and `isRecordingSupported()` check feature availability.
+- `createSpeechRecognition(options)` returns a recognition instance with callbacks for results, errors, and end events.
+- `createAudioRecorder(options)` returns a recorder that:
+  - Records audio with MediaRecorder (prefers `audio/webm;codecs=opus`)
+  - Enforces max duration (default 60s) and max size (default 500KB)
+  - Converts to bounded data URL for storage in annotations
+  - Auto-stops and cleans up media streams
+- `validateAudioDataUrl(dataUrl, maxSize)` validates audio data URLs for type and size.
+- Voice notes always offer an editable transcript fallback. No network LLM calls.
+
+**Handwriting.** Annotations promoted from ink (via the M2 promote-ink flow or M11 circle detection) keep:
+- Original ink in the `ink` field
+- An editable "transcription" text field (initially empty or manually edited)
+- No automatic recognition dependency. The ink is never lost.
+
+**Tests.**
+- Unit tests: `promote.test.mjs` (circle/arrow detection, natural jitter, edge cases), `padIntent.test.mjs` (delta computation, sync state, capability checks).
+- Playwright: `padIntent.spec.js` has smoke tests for module loading and canvas availability. Full integration tests for promotion UI, voice recording and pad sync are marked `.skip` pending UI hookup.
+
+**Not yet implemented.**
+- UI integration: the promotion pill, voice recording UI, pad modes switcher.
+- Pad protocol wire-up: sending intent deltas over the existing `packets` channel and handling received deltas in `padHost.jsx` and `padEdits.js`.
+- Per-device undo for intent: the state manager is ready, but undo stack separation is not wired.
+- Handwriting transcription UI: the data model is ready (ink + transcription), but no UI panel exists yet.
+
+**Quality gate results.**
+- Unit tests: 210 passed, 3 pre-existing performance failures (compiler, intent cycles, memory rules).
+- Typecheck: passed.
+- Build: passed.
+- Chrome Playwright suite: (results pending, running on PORT 5206).

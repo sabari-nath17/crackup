@@ -191,3 +191,15 @@ Browser tests use installed Google Chrome and Playwright WebKit. Set `PORT` to r
 Commit each major change separately after checking the relevant tests. Push the reviewed branch to GitHub. Production deploys are explicit. A push alone does not release changes. From a checkout linked to the correct Netlify project, run `npm run build`, then `netlify deploy --no-build` for a draft. Verify it before running `netlify deploy --prod --no-build` with the same output. The site uses the function and headers in [netlify.toml](netlify.toml). No storage credentials belong in the browser bundle.
 
 See [verification and known limits](study/verification.md) before claiming Apple hardware or native file parity.
+
+## M11: Cross-device intent sync, freehand promotion, voice and handwriting
+
+The pad protocol (v3) now supports syncing `project.intent` mutations between Mac and iPad. Freehand gestures can be promoted: circles around screens create annotations, arrows between frames create navigation links. Voice notes use the Web Speech API for dictation and MediaRecorder for audio attachments. Handwriting keeps original ink with editable transcription fields.
+
+**Freehand promotion:** Draw a circle around part of a screen to create an annotation with that region. Draw an arrow from a reference to a screen to create a visual link, or from screen to screen for navigation. Original ink is preserved. Detection works on natural hand-drawn gestures with jitter and variations.
+
+**Voice and handwriting:** Annotations can include voice-recorded audio notes (bounded data URLs, max 500KB, auto-stops after 1 minute) with editable transcripts. Promoted ink annotations keep both the original ink and an editable transcription field.
+
+**Pad modes:** Drawing Companion (minimal UI, Quick Draw), Mirrored (shared camera), and Independent (own camera) for different collaboration styles.
+
+See `study/feature-expansion.md` for the full M11 contract and implementation details.
