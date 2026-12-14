@@ -748,3 +748,19 @@
     display: none;
   }
 }
+
+/* The example menu names both samples, so the choice is clear. */
+.projects .pr-menu button span:has(small) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+.projects .pr-menu button small {
+  font-size: 12px;
+  font-weight: 400;
+  color: #6b6880;
+}
+.projects .pr-tour svg {
+  color: var(--accent);
+}

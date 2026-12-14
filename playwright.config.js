@@ -16,7 +16,14 @@ export default defineConfig({
     url: local,
     reuseExistingServer: true,
   },
-  use: { baseURL: url, viewport: { width: 1280, height: 800 }, acceptDownloads: true },
+  // A fresh profile starts on Trail Finder without the feature tour ('classic'),
+  // as every spec expects. tests/showcase.spec.js clears this to test a cold visit.
+  use: {
+    baseURL: url,
+    viewport: { width: 1280, height: 800 },
+    acceptDownloads: true,
+    storageState: { cookies: [], origins: [{ origin: new URL(url).origin, localStorage: [{ name: 'first-run', value: '"classic"' }] }] },
+  },
   projects: [
     { name: 'Chrome', use: { browserName: 'chromium', channel: 'chrome' } },
     { name: 'WebKit', use: { browserName: 'webkit' } },

@@ -15,6 +15,20 @@
   </p>
 </div>
 
+## For hackathon judges
+
+Crackup is a visual direction workspace for AI-assisted development. You sketch or drop in screens, mark exactly what to change and what to protect, link references with the traits to borrow, and record design rules once. A deterministic compiler turns all of that into a handover an AI coding agent can follow (`intent.json`, instructions and acceptance criteria with stable codes such as `ANN-001`), and the built result comes back for review against the same annotations.
+
+**60 seconds.** Open [crackup-studio.netlify.app](https://crackup-studio.netlify.app/) in a fresh browser. The **Visual direction demo** (a fictional billing app with fake sample data) opens with the **Feature tour**. Press **Show me** on *Annotate a screen*, then keep pressing **Next**: protected regions, references and traits, design memory, Focus Mode, Compile (already Ready, with two acknowledged warnings), Handover ZIP (the customer table is redacted in every image), Redaction, Implementation review, a live component in its sandbox, Suggestions and guest review. The **Tour** button in the header (compass) reopens the list at any time; Esc closes it. Projects → **Example sketch** recreates the demo or Trail Finder.
+
+**Runs outside the site:** the agent skill in [`agent-skill/`](https://github.com/sabari-nath17/crackup/tree/main/agent-skill), the local MCP server in [`mcp/`](https://github.com/sabari-nath17/crackup/tree/main/mcp) and the Chrome extension in [`extension/`](https://github.com/sabari-nath17/crackup/tree/main/extension) (also downloadable from the tour as `crackup-extension.zip`).
+
+**Known limits.**
+- There is no hosted multi-user backend: projects live in the browser (IndexedDB), with an optional encrypted cloud snapshot and local guest review. Present for review is a local walkthrough, not a shared link.
+- The MCP server and the extension run on your machine (Node 26 for MCP, Chrome Developer mode for the extension).
+- MCP `get_screen` refuses any screen a redaction may cover, because Node has no rasterizer to bake masks.
+- Handover images contain a screen's raster layers only: ink, shapes and text drawn on the canvas are left out.
+
 ![Crackup replaces a screen image while its Change and Preserve annotation pins stay in place](study/demo/replace-screen.gif)
 
 _Visual review in the development build. The same screen keeps its instructions after a screenshot replacement._

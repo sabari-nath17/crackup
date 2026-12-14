@@ -46,6 +46,7 @@ import {
   PenLine,
   MessageSquarePlus,
   EyeOff,
+  Compass,
 } from 'lucide-react'
 import { center, box, purple, inFrame, penTools } from './model'
 import { Scene } from './art'
@@ -111,6 +112,11 @@ export function Header({ E: e }) {
             onClick={toggle(e, 'pad')}
           >
             <span>{e.pad.phase === 'live' ? 'Connected' : 'Pair iPad'}</span>
+          </B>
+        )}
+        {!e.guest && e.openTour && (
+          <B name="Feature tour" className="tour-open" icon={Compass} onClick={e.openTour}>
+            <span>Tour</span>
           </B>
         )}
       </div>

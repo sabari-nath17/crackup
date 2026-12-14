@@ -6,6 +6,7 @@ import {
   CloudCheck,
   CloudAlert,
   Clock3,
+  Compass,
   Copy,
   Download,
   Ellipsis,
@@ -29,6 +30,7 @@ import {
 import { project, uid, box } from './model'
 import { Scene } from './art'
 import { trails } from './seed'
+import { createDemo } from './demo.js'
 import { downloadProject, readProject } from './io'
 import './projects.css'
 
@@ -352,7 +354,7 @@ function SyncButton({ cloud }) {
   )
 }
 
-export default function Projects({ projects, setProjects, open, notify, cloud, pairOnOpen, setPairOnOpen }) {
+export default function Projects({ projects, setProjects, open, notify, cloud, pairOnOpen, setPairOnOpen, startTour }) {
   const [section, setSection] = useState('Recents')
   const [folderId, setFolderId] = useState(null)
   const [query, setQuery] = useState('')
@@ -396,8 +398,15 @@ export default function Projects({ projects, setProjects, open, notify, cloud, p
     close()
   }
 
-  function create(example = false) {
-    const p = example ? trails() : project('Untitled', [])
+  // example: '' for a blank sketch, 'demo' or 'trails' for a sample.
+  async function create(example = '') {
+    close()
+    let p
+    try {
+      p = example === 'demo' ? await createDemo() : example ? trails() : project('Untitled', [])
+    } catch (err) {
+      return notify('Could not create the demo: ' + err.message)
+    }
     open({ ...p, name: uniqueName(p.name, projects, parent), folderId: parent })
   }
 
@@ -573,11 +582,18 @@ export default function Projects({ projects, setProjects, open, notify, cloud, p
           className="pr-example"
           title="New example sketch"
           aria-label="New example sketch"
-          onClick={() => create(true)}
+          aria-haspopup="dialog"
+          onClick={(e) => setDialog({ type: 'examples', anchor: e.currentTarget.getBoundingClientRect() })}
         >
           <Mountain />
           <span>Example sketch</span>
         </button>
+        {startTour && (
+          <button className="pr-example pr-tour" title="Feature tour" aria-label="Feature tour" onClick={startTour}>
+            <Compass />
+            <span>Feature tour</span>
+          </button>
+        )}
       </aside>
 
       <main>
@@ -737,6 +753,24 @@ export default function Projects({ projects, setProjects, open, notify, cloud, p
         </div>
       </main>
 
+      {dialog?.type === 'examples' && (
+        <Modal title="New example sketch" anchor={dialog.anchor} close={close}>
+          <button onClick={() => create('demo')}>
+            <Compass />
+            <span>
+              Visual direction demo
+              <small>Every feature, ready for the tour</small>
+            </span>
+          </button>
+          <button onClick={() => create('trails')}>
+            <Mountain />
+            <span>
+              Trail Finder
+              <small>A three-screen wireframe and prototype</small>
+            </span>
+          </button>
+        </Modal>
+      )}
       {dialog?.type === 'menu' && (
         <Modal title={'Options for ' + target.name} anchor={dialog.anchor} close={close}>
           {target.deleted ? (

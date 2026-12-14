@@ -68,6 +68,8 @@ test.beforeAll(async () => {
     viewport: { width: 1280, height: 800 },
     args: ['--headless=new', `--disable-extensions-except=${unpacked}`, `--load-extension=${unpacked}`],
   })
+  // A fresh profile starts on Trail Finder without the feature tour, like every spec.
+  await context.addInitScript(() => localStorage.getItem('first-run') || localStorage.setItem('first-run', '"classic"'))
   sw = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'))
   extId = new URL(sw.url()).host
   await fs.mkdir(audit, { recursive: true })

@@ -1,9 +1,10 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useCanvas, touchViewport } from './input'
 import { useCloud } from './useCloud'
 import { checkpoint, loadLibrary, saveProjects, downloadProject, exportArt, isRaster } from './io'
 import { trails } from './seed'
+import { isDemo, createDemo } from './demo.js'
 import {
   uid,
   instantiate,
@@ -105,8 +106,25 @@ const write = (k, v) => {
   }
 }
 const clipboard = { current: null }
-function App({ initial, savedCloud, example, pairing }) {
+// The feature tour loads only when it opens.
+const Tour = lazy(() => import('./tour'))
+// A fresh profile set to 'classic' starts on Trail Finder alone, without the
+// tour, as before the demo existed. The test suite uses it.
+export const firstRunKey = 'first-run'
+const tourKey = 'tour-seen'
+function App({ initial, savedCloud, example, pairing, firstVisit }) {
   const [pairOnOpen, setPairOnOpen] = useState(pairing)
+  // The tour lives here, so it carries on while the demo opens in a new editor.
+  const [tour, setTour] = useState(() => (firstVisit && !pairing ? { open: true, expanded: true, at: -1 } : { open: false }))
+  useEffect(() => {
+    if (tour.open) write(tourKey, true)
+  }, [tour.open])
+  const openTour = () => setTour((t) => ({ ...t, open: true, expanded: true }))
+  const closeTour = () => {
+    setTour((t) => ({ ...t, open: false, pending: null }))
+    // Focus returns to the control that opens the tour again.
+    requestAnimationFrame(() => document.querySelector('.tour-open')?.focus())
+  }
   const [projects, setProjects] = useState(initial),
     [pid, setPid] = useState(
       initial.find((p) => p.id === read('active') && !p.deleted && !p.isFolder)?.id ||
@@ -155,9 +173,29 @@ function App({ initial, savedCloud, example, pairing }) {
     write('active', p.id)
     setBrowser(false)
   }
+  // Open the demo for the tour. An existing library is never changed, except that
+  // a demo is added when none is there.
+  async function openDemo() {
+    const found = projects.find(isDemo)
+    if (found) return open(found)
+    try {
+      open(await createDemo())
+    } catch (err) {
+      notify('Could not create the demo: ' + err.message)
+    }
+  }
   const current = projects.find((p) => p.id === pid)
   // M12: ?review opens the current project read-only for a guest, locally. Real sharing needs a backend.
   const reviewFlag = typeof location !== 'undefined' && new URLSearchParams(location.search).has('review')
+  // The editor renders the tour with its own command bag.
+  const tourView =
+    tour.open && !reviewFlag
+      ? (E) => (
+          <Suspense fallback={null}>
+            <Tour E={E} state={tour} setState={setTour} onClose={closeTour} openDemo={openDemo} demo={isDemo(current)} />
+          </Suspense>
+        )
+      : null
   return (
     <>
       <svg style={{ position: 'fixed', width: 0, height: 0 }}>
@@ -185,6 +223,10 @@ function App({ initial, savedCloud, example, pairing }) {
             pairOnOpen,
             setPairOnOpen,
           }}
+          startTour={() => {
+            openTour()
+            openDemo()
+          }}
         />
       ) : (
         <Editor
@@ -197,6 +239,8 @@ function App({ initial, savedCloud, example, pairing }) {
           }}
           save={(p) => setProjects((prev) => prev.map((o) => (o.id === p.id ? p : o)))}
           notify={notify}
+          tour={tourView}
+          openTour={openTour}
         />
       )}
       {message && (
@@ -223,7 +267,7 @@ const readOnlyMessages = {
   older: "This sketch's design intent comes from an earlier build and is kept as it is, read-only.",
   capacity: 'This sketch has used every rule code, so its design intent is kept as it is, read-only.',
 }
-function Editor({ project, save, notify, back, initialPanel = null, guest, remoteView, remoteState }) {
+function Editor({ project, save, notify, back, initialPanel = null, guest, remoteView, remoteState, tour, openTour }) {
   const canvas = useRef(),
     live = useRef(),
     predictedTip = useRef(),
@@ -1402,6 +1446,11 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     replaceImage,
     present: () => setReviewing(true), // M12
     showScreen, // M12
+    // The feature tour.
+    presenting: reviewing,
+    stopPresenting: () => setReviewing(false),
+    fitTo: (list) => fit(list, false, true),
+    openTour,
   }
   editorLive.current.E = E
   E.pad = usePadHost(E)
@@ -1750,6 +1799,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         {linkDraft && <LinkBar E={E} key={linkDraft.key} />}
         <Overlays E={E} />
         {panel && !focus && <Panel E={E} key={panel} />}
+        {tour && !guest && tour(E)}
       </section>
       <input
         hidden
@@ -1809,14 +1859,25 @@ async function start() {
   const pairing = /^\/pair\/?$/.test(location.pathname)
   if (pairing) history.replaceState(null, '', '/')
   const library = await loadLibrary()
-  const example = library ? null : trails()
+  // A first visit opens the Visual direction demo, with Trail Finder beside it.
+  // An existing library is used exactly as saved.
+  const classic = read(firstRunKey) === 'classic'
+  const examples = library ? [] : [trails()]
+  if (!library && !classic) {
+    const demo = await createDemo().catch((err) => {
+      console.warn('The demo sketch could not be drawn: ' + err.message)
+      return null
+    })
+    if (demo) examples.unshift(demo)
+  }
   createRoot(document.getElementById('root')).render(
     <FontProvider>
       <App
         pairing={pairing}
-        initial={library?.projects ?? [example]}
+        initial={library?.projects ?? examples}
         savedCloud={library?.cloud}
-        example={example}
+        example={examples}
+        firstVisit={!library && !classic && !read(tourKey)}
       />
     </FontProvider>,
   )

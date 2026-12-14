@@ -1,0 +1,197 @@
+/* Feature tour: a compact list, and a one-line bar after each "Show me". */
+.tour,
+.tour-bar {
+  z-index: 6;
+  left: 14px;
+  top: 12px;
+  font-size: 14px;
+  color: #25232a;
+  box-shadow:
+    0 10px 45px #21153c24,
+    0 1px 4px #1610350c;
+}
+.tour,
+.tour-bar {
+  background: #fff;
+}
+.tour {
+  width: min(372px, calc(100vw - 28px));
+  max-height: calc(100% - 124px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tour-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 4px 18px;
+  font-size: 17px;
+  letter-spacing: -0.03em;
+}
+.tour-head b {
+  outline: none;
+}
+.tour-intro {
+  margin: 0;
+  padding: 0 18px 10px;
+  color: #5d5a6b;
+  font-size: 13px;
+  line-height: 1.4;
+  border-bottom: 1px solid #edeaf4;
+}
+.tour-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 8px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tour-list li {
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+.tour-list li.current {
+  background: #f4effe;
+}
+.tour-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.tour-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.tour-row b {
+  font-weight: 640;
+  font-size: 14px;
+}
+.tour-row p {
+  margin: 2px 0 0;
+  color: #5d5a6b;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.tour .tour-show {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: #f1e9ff;
+  color: #6525bd;
+  font-weight: 630;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.tour .tour-show:hover {
+  background: #e7d9ff;
+}
+.tour-info {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #3d3a4a;
+}
+.tour-info p {
+  margin: 0 0 6px;
+}
+.tour-info pre {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f3f2f8;
+  font-size: 11.5px;
+  overflow-x: auto;
+  white-space: pre;
+}
+.tour-info code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.tour-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.tour-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #6525bd;
+  font-weight: 600;
+}
+.tour-links svg {
+  width: 14px;
+  height: 14px;
+}
+.tour-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 5px 5px 14px;
+  max-width: calc(100vw - 28px);
+  border-radius: 14px;
+}
+.tour-count {
+  color: #6b6880;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.tour-now {
+  margin: 0 6px 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tour .tour-icon,
+.tour-bar .tour-icon {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  justify-content: center;
+}
+.tour-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.tour-bar .tour-next {
+  height: 36px;
+  padding: 0 8px 0 12px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 630;
+  gap: 2px;
+  white-space: nowrap;
+}
+.tour-bar .tour-next svg {
+  width: 16px;
+  height: 16px;
+}
+.studio.focus .tour-bar {
+  top: 64px;
+}
+@media (max-width: 760px) {
+  .tour {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    top: 8px;
+    max-height: calc(100% - 96px);
+  }
+  .tour-bar {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    max-width: none;
+  }
+  .tour-now {
+    flex: 1;
+  }
+  .studio.focus .tour-bar {
+    top: auto;
+  }
+}

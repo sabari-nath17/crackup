@@ -2917,3 +2917,47 @@ html[data-drawing] #nl-badge-frame {
   background: transparent;
   opacity: 0.8;
 }
+
+/* The feature tour button, next to Pair iPad. */
+.bar .btn.tour-open {
+  background: #fff;
+  border: 1px solid #dccbfb;
+  color: #6525bd;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 630;
+}
+.bar .btn.tour-open:hover {
+  background: #f6f0ff;
+}
+.bar .btn.tour-open svg {
+  width: 18px;
+}
+/* Where the header is tight, the tour button keeps its compass and outline only. */
+@media (max-width: 1100px) {
+  .bar .btn.tour-open {
+    padding: 0;
+    width: 38px;
+    justify-content: center;
+  }
+  .bar .tour-open span {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  .bar .btn.tour-open {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+}
+/* Below 360 px the header has no room: the tour is in the Sketch menu instead. */
+@media (max-width: 360px) {
+  .bar .btn.tour-open {
+    display: none;
+  }
+}

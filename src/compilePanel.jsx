@@ -9,10 +9,11 @@ import { compileAsync } from './compileClient.js'
 import { setAcks } from './intent.ts'
 import { Pick } from './panels'
 import { HandoverControls } from './handoverPanel'
+import { compileDefaults } from './compileDefaults.js'
 
 const fileNames = ['intent.json', 'instructions.md', 'acceptance-criteria.md']
 // The panel reopens with the mode and screen last chosen, for the session.
-const last = { mode: '', screen: '' }
+const last = compileDefaults
 const modeLabels = Object.fromEntries(modes.map((m) => [m, modeNames[m] + (reservedModes[m] ? ' (later)' : '')]))
 
 export function CompilePanel({ E: e }) {

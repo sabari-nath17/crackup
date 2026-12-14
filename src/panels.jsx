@@ -1718,6 +1718,17 @@ export function Panel({ E: e }) {
             <Row icon={Settings2} onClick={() => go('canvas')}>
               Canvas & input
             </Row>
+            {e.openTour && !e.guest && (
+              <Row
+                icon={Eye}
+                onClick={() => {
+                  close()
+                  e.openTour()
+                }}
+              >
+                Feature tour
+              </Row>
+            )}
             {!installed() && (
               <Row
                 icon={Expand}

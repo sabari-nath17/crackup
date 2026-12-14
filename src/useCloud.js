@@ -33,7 +33,7 @@ export function useCloud(projects, setProjects, browsing, initial, example, noti
         response = await exchange({ code: createCode(), revision: 'new' }, 'PUT', snapshot)
       else if (action === 'join' || action === 'merge') {
         response = await exchange({ code: base?.code ?? code.trim() }, 'GET')
-        const local = snapshot.filter((p) => p !== example)
+        const local = snapshot.filter((p) => !example?.includes(p))
         const merged = mergeCopies(response.projects, local)
         if (merged !== response.projects) response = await exchange(response.cloud, 'PUT', merged)
       } else if (action === 'delete') {
