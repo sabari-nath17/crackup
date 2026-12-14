@@ -208,7 +208,7 @@ test('a viewport capture is reviewed, sent, undoable and survives reload and a .
   await app.screenshot({ path: path.join(audit, 'app-after-capture.png') })
 })
 
-test('a known route offers a new revision; choosing it stores a pending revision, not a screen', async () => {
+test('a known route offers a new revision; choosing it stores an M7 revision, not a screen or a layer', async () => {
   await openApp()
   const page = await openFixture()
   const review = await start('viewport')
@@ -223,10 +223,13 @@ test('a known route offers a new revision; choosing it stores a pending revision
   await expect(review.locator('#result[data-state=sent]')).toBeVisible()
   const saved = await download(app)
   expect(saved.intent.revisions).toHaveLength(1)
-  expect(saved.intent.revisions[0]).toMatchObject({ code: 'REV-001', status: 'pending', source: 'extension' })
+  expect(saved.intent.revisions[0]).toMatchObject({ code: 'REV-001', screen: expect.any(String) })
+  expect(saved.intent.revisions[0].image).toMatch(/^data:image\/(png|jpeg|webp);base64,/)
+  expect(saved.intent.revisions[0].note).toContain('Route: /app/settings')
+  expect(saved.intent.verifications).toEqual([])
   expect(Object.keys(saved.intent.screens).filter((k) => saved.intent.screens[k].route === '/app/settings')).toHaveLength(1)
-  const layer = saved.items.find((i) => String(i.id) === saved.intent.revisions[0].image)
-  expect(layer).toMatchObject({ type: 'image', hidden: true })
+  // No hidden layer: nothing new in the artwork, Layers or exports.
+  expect(saved.items.filter((i) => i.hidden || i.revisionOf)).toEqual([])
   await review.close().catch(() => {})
   await page.close()
 })

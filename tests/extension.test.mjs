@@ -330,7 +330,7 @@ describe('committing a capture', () => {
     assert.equal(resp.items.filter((o) => o.link).length, 0)
     assert.equal(accept([], resp).groups.length, 1)
   })
-  test('a known route can be sent as a pending revision, with the image kept hidden', async () => {
+  test('a known route becomes an M7 revision of its screen, with no layer added', async () => {
     const items = [frame]
     const base = state(items)
     const withRoute = applyIntent({ items, intent: base.intent }, { ...base.intent, screens: { f1: { ...base.intent.screens.f1, route: '/a' } } })
@@ -340,16 +340,17 @@ describe('committing a capture', () => {
     assert.equal(findScreenByRoute(st, '/zzz'), null)
     const p = await validatePayload(wire(), measure)
     const out = planCapture(st, p, 'revision', 5)
-    assert.equal(out.items.length, 2)
-    assert.equal(out.items[1].hidden, true)
-    assert.equal(out.items[1].revisionOf, 'f1')
+    // Nothing joins the artwork, Layers or exports: the image lives on the revision.
+    assert.equal(out.items, st.items)
     const r = applyIntent({ items: out.items, intent: st.intent }, out.intent)
     assert.equal(r.ok, true, r.message)
     const rev = r.intent.revisions[0]
     assert.equal(rev.code, 'REV-001')
     assert.equal(rev.screen, 'f1')
-    assert.equal(rev.status, 'pending')
-    assert.equal(rev.image, String(out.items[1].id))
+    assert.equal(rev.image, p.captures[0].image)
+    assert.match(rev.note, /browser extension/)
+    // Pending means no verdict yet, as M7 Review lists it.
+    assert.deepEqual(r.intent.verifications, [])
     assert.equal(r.intent.seq.REV, 1)
     assert.equal(Object.keys(r.intent.screens).length, 1, 'no new screen')
     assert.deepEqual(normalizeIntent(JSON.parse(JSON.stringify(r.intent)), out.items), r.intent)
@@ -474,14 +475,16 @@ describe('the message receiver', () => {
     assert.equal(h.results()[1].ok, false)
     h.dispose()
   })
-  test('choosing revision stores a pending revision against the latest state', async () => {
+  test('choosing revision stores an M7 revision against the latest state', async () => {
     const h = harness({ ask: async () => 'revision' })
     h.send(h.msg())
     await settle()
     h.send(h.msg({ id: 'm2' }))
     await settle()
     assert.equal(h.state().intent.revisions.length, 1)
-    assert.equal(h.state().intent.revisions[0].status, 'pending')
+    // Pending is an M7 revision with no verdict yet.
+    assert.match(h.state().intent.revisions[0].image, /^data:image\//)
+    assert.equal(h.state().intent.verifications.length, 0)
     assert.match(h.results()[1].message, /revision/)
   })
 })

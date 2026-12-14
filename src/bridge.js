@@ -10,6 +10,7 @@
 import { ensureScreens, entries, limits, routeProblem } from './intent.ts'
 import { isRaster } from './safeData.js'
 import { box, uid } from './model.js'
+import { addRevision } from './review.ts'
 
 export const modes = ['viewport', 'fullpage', 'element', 'region', 'delayed', 'responsive', 'sequential']
 export const maxCaptures = 10
@@ -264,30 +265,22 @@ export function planCapture(state, payload, choice, now = Date.now()) {
   return { items: nextItems, intent, note: trimmed ? 'Some element details were left out to stay within the intent budget.' : '' }
 }
 
+// A capture of a known route becomes an M7 revision of that screen, through
+// M7's own helper: a REV code, the raster image on the revision itself and the
+// page in its note. No layer is added, so nothing reaches the artwork, Layers
+// or exports. A revision with no verdict yet is what Review lists as pending.
 function planRevision(state, payload, capture, now) {
   const route = capture.metadata && capture.metadata.route
   const target = findScreenByRoute(state, route)
   if (!target) return { refuse: 'The screen for that route is gone.' }
-  const frame = state.items.find((o) => String(o.id) === target.key)
-  const image = {
-    type: 'image', id: uid(), name: 'Revision for ' + (target.screen.code || target.key), src: capture.image,
-    x: frame.x, y: frame.y, w: frame.w, h: frame.h, hidden: true, revisionOf: target.key,
+  const m = capture.metadata
+  const note = text(['Captured with the browser extension (' + payload.mode + ').', m && m.url ? 'Page: ' + m.url : '', route ? 'Route: ' + route : ''].filter(Boolean).join(' '), limits.notes)
+  try {
+    const [, intent] = addRevision(state.intent, { screen: target.key, image: capture.image, note }, now)
+    return { items: state.items, intent, revised: target.screen.code || '' }
+  } catch (error) {
+    return { refuse: error.message }
   }
-  const base = state.intent
-  const seq = base.seq.REV + 1
-  const revision = {
-    id: uid(),
-    code: 'REV-' + String(seq).padStart(3, '0'),
-    screen: target.key,
-    source: 'extension',
-    // M7 reads this: a pending revision has an image layer and no review verdict yet.
-    status: 'pending',
-    image: String(image.id),
-    created: now,
-    capture: captureRecord(payload, capture),
-  }
-  const intent = { ...base, seq: { ...base.seq, REV: seq }, revisions: [...base.revisions, revision] }
-  return { items: [...state.items, image], intent, revised: target.screen.code || '' }
 }
 
 export function findScreenByRoute(state, route) {
