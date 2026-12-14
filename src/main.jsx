@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 're
 import { createRoot } from 'react-dom/client'
 import { useCanvas, touchViewport } from './input'
 import { useCloud } from './useCloud'
-import { checkpoint, loadLibrary, saveProjects, downloadProject, exportArt } from './io'
+import { checkpoint, loadLibrary, saveProjects, downloadProject, exportArt, isRaster } from './io'
 import { trails } from './seed'
 import {
   uid,
@@ -22,7 +22,22 @@ import {
 import { Scene, Scenery, Item, lines, FontProvider, Layout, InkLayer, ordered } from './art'
 import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
 import { Panel } from './panels'
-import { ensureScreens, isFutureIntent, isCanonical, normalizeIntent, raiseSeq } from './intent.ts'
+import {
+  ensureScreens,
+  isFutureIntent,
+  isCanonical,
+  normalizeIntent,
+  raiseSeq,
+  addAnnotation,
+  setAnnotation,
+  removeAnnotation,
+  pickScreen,
+  regionIn,
+  alignmentWarning,
+  setAlignment,
+  limits,
+} from './intent.ts'
+import { NoteLayer, ActionBar } from './annotations'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
@@ -162,6 +177,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     textInput = useRef(),
     exportNode = useRef(),
     photo = useRef(),
+    replacing = useRef(null),
     history = useRef({ past: [], future: [] }).current
   const [cam, updateCam] = useState({ x: 0, y: 0, z: 1 }),
     [localLock, setLocalLock] = useState(false),
@@ -170,6 +186,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     [multi, setMulti] = useState(false),
     [mode, setMode] = useState('Design'),
     [protoTarget, target] = useState(null)
+  // The selected annotation (by ID) and a new annotation awaiting its action bar.
+  const [note, setNote] = useState(null),
+    [draft, setDraft] = useState(null)
   const [tool, setTool] = useState('select'),
     [panel, setPanel] = useState(initialPanel),
     [tab, setTab] = useState('Frames'),
@@ -225,6 +244,14 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         return isCanonical(project.intent) ? project.intent : normalizeIntent(project.intent, items)
       }
     }, [project.intent, items])
+  const selectedNote = note && intent?.annotations.find((a) => a.id === note)
+  useEffect(() => {
+    // Selecting artwork deselects the annotation, and a vanished one is dropped.
+    if (note && (ids.length || !selectedNote)) setNote(null)
+  }, [ids, selectedNote])
+  useEffect(() => {
+    if (!note && panel === 'annotation') setPanel(null)
+  }, [note])
   const camera = useCamera(canvas, cam, setCam, settings.step, locked, !!editor)
   camera.live.preview = guest?.send
   const world = (p) => {
@@ -314,8 +341,10 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       save(next)
     }
     select([])
+    setNote(null)
+    setDraft(null)
     target(null)
-    if (panel !== 'layers') setPanel(null)
+    if (panel !== 'layers' && panel !== 'annotations') setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)
@@ -353,6 +382,125 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     target(null)
     if (t !== 'select') select([])
     if (t !== 'select' && t !== 'pan' && t !== 'hotspot' && mode === 'Prototype') setMode('Design')
+  }
+  // Annotations. Creation waits for the action bar so it is one undo entry.
+  function openDraft(d) {
+    if (!intent) return notify('This sketch was saved by a newer version of Crackup.')
+    select([])
+    setNote(null)
+    if (panel && panel !== 'annotations' && panel !== 'layers') setPanel(null)
+    setDraft({ action: 'Change', text: '', ...d, key: uid() })
+  }
+  function keepDraft({ text = '' } = {}) {
+    if (!draft) return
+    setDraft(null)
+    if (!intent) return
+    try {
+      const [, next] = addAnnotation(intent, { ...draft, text: text.trim() })
+      commit({ intent: next })
+    } catch (error) {
+      notify(error.message)
+    }
+  }
+  function selectNote(id) {
+    setNote(id)
+    if (!id) {
+      if (panel === 'annotation') setPanel(null)
+      return
+    }
+    select([])
+    setPanel('annotation')
+  }
+  function editNote(id, changes) {
+    if (!intent) return
+    try {
+      const next = setAnnotation(intent, id, changes)
+      if (next !== intent) commit({ intent: next })
+    } catch (error) {
+      notify(error.message)
+    }
+  }
+  function deleteNote(id) {
+    if (!intent) return
+    const next = removeAnnotation(intent, id)
+    if (next !== intent) commit({ intent: next })
+    setNote(null)
+  }
+  function jumpNote(a) {
+    const f = frames.find((f) => String(f.id) === a.screen)
+    if (f && !locked) fit([f])
+    selectNote(a.id)
+  }
+  const inkLayers = selected.filter((o) => (o.type === 'ink' || o.drawn) && !o.locked)
+  const promotable =
+    intent && inkLayers.length > 0 && pickScreen(frames, center(box(inkLayers)), box(inkLayers))
+  function promoteInk() {
+    if (!promotable) return
+    if (inkLayers.length > limits.ink)
+      return notify('Select up to ' + limits.ink.toLocaleString() + ' strokes to make an annotation.')
+    const b = box(inkLayers)
+    openDraft({ screen: String(promotable.id), region: regionIn(b, promotable), ink: inkLayers.map((o) => String(o.id)) })
+  }
+  // The frame's screenshot: its largest visible image covering at least half of it.
+  function screenImage(f) {
+    let best = null
+    for (const o of items)
+      if (o.type === 'image' && !o.hidden && inFrame(o, f) && o.w * o.h >= (f.w * f.h) / 2 && (!best || o.w * o.h > best.w * best.h))
+        best = o
+    return best
+  }
+  // A detached file input, so the page keeps a single image picker for inserts.
+  function replaceImage(o) {
+    replacing.current = o.id
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.onchange = () => replacer.current(input.files[0])
+    input.click()
+  }
+  const aspect = (src) =>
+    new Promise((resolve) => {
+      const img = new Image()
+      img.onload = () => resolve(img.naturalWidth / img.naturalHeight || 0)
+      img.onerror = () => resolve(0)
+      img.src = src
+    })
+  // Kept current every render, so an async replacement commits against the latest project.
+  const applyReplacement = useRef()
+  applyReplacement.current = (id, src, previous, next) => {
+    const o = items.find((i) => i.id === id && i.type === 'image')
+    if (!o) return notify('The image was removed before it could be replaced.')
+    const bytes = items.reduce((sum, i) => sum + (i.src?.length || 0), 0) - o.src.length + src.length
+    if (bytes > 98 * 1024 * 1024) return notify('This image would exceed the project size limit.')
+    const f = frames.find((f) => inFrame(o, f))
+    // Compare with the shape the annotations were placed on, so a second
+    // replacement neither hides nor doubles an earlier drift.
+    const base = (f && intent?.screens[String(f.id)]?.alignment?.previous) || previous
+    const warning = alignmentWarning(base, next)
+    commit({
+      items: items.map((i) => (i === o ? { ...o, src } : i)),
+      ...(intent && f && intent.screens[String(f.id)]
+        ? { intent: setAlignment(intent, f.id, warning) }
+        : {}),
+    })
+    notify(warning ? 'Screenshot replaced. Its shape changed, so check the annotations.' : 'Screenshot replaced')
+  }
+  const replacer = useRef()
+  replacer.current = replaceWith
+  async function replaceWith(file) {
+    const id = replacing.current
+    replacing.current = null
+    if (!file || id == null) return
+    const old = items.find((i) => i.id === id)
+    const src = await new Promise((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => resolve('')
+      reader.readAsDataURL(file)
+    })
+    if (!isRaster(src)) return notify('Choose a PNG, JPEG, GIF, WebP, BMP or AVIF image.')
+    const [previous, next] = await Promise.all([aspect(old?.src || ''), aspect(src)])
+    applyReplacement.current(id, src, previous, next)
   }
   function related(o) {
     return o.group ? items.filter((i) => i.group === o.group).map((i) => i.id) : [o.id]
@@ -703,6 +851,22 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     play,
     output,
     busy,
+    note,
+    selectedNote,
+    selectNote,
+    editNote,
+    deleteNote,
+    jumpNote,
+    draft,
+    setDraft,
+    openDraft,
+    keepDraft,
+    cancelDraft: () => setDraft(null),
+    showNotes: settings.notes !== false,
+    promotable: !!promotable,
+    promoteInk,
+    screenImage,
+    replaceImage,
   }
   E.pad = usePadHost(E)
   const { state, ghost, events, hoverDot } = useCanvas(E)
@@ -726,6 +890,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           setPanel(null)
           target(null)
           select([])
+          setNote(null)
           selectTool('select')
         }
         return
@@ -773,6 +938,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       if (['delete', 'backspace'].includes(k) && ids.length) {
         e.preventDefault()
         act('delete')
+      } else if (['delete', 'backspace'].includes(k) && note) {
+        e.preventDefault()
+        deleteNote(note)
       }
       if (k.startsWith('arrow') && ids.length) {
         e.preventDefault()
@@ -801,6 +969,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         o: 'ellipse',
         t: 'text',
         a: 'arrow',
+        n: 'annotate',
       }[k]
       if (t) selectTool(t)
       if (k === 'f') setFocus(!focus)
@@ -912,6 +1081,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
                 <Scene items={display} mask={settings.mask} guides={settings} />
               )}
               <Connections E={E} display={display} />
+              <NoteLayer E={E} display={display} ghost={ghost} />
               <Selection E={E} display={display} />
               <g pointerEvents="none">
                 {ghost?.ink && <Item o={ghost.ink} />}
@@ -980,6 +1150,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           />
         )}
         {!focus && <Toolbar E={E} />}
+        {draft && <ActionBar E={E} key={draft.key} />}
         <Overlays E={E} />
         {panel && !focus && <Panel E={E} key={panel} />}
       </section>

@@ -44,6 +44,7 @@ import {
   Tablet,
   Unplug,
   PenLine,
+  MessageSquarePlus,
 } from 'lucide-react'
 import { center, box, purple, inFrame, penTools } from './model'
 import { Scene } from './art'
@@ -208,6 +209,7 @@ export function Toolbar({ E: e }) {
         />
         {tool('Text', 'text', Type)}
         <B name="Insert image" icon={Image} onClick={() => e.act('image')} />
+        {!e.guest && tool('Annotate', 'annotate', MessageSquarePlus)}
         <ToolbarSeparator />
         <B name="Colors" onClick={toggle(e, 'colors')}>
           <span className="swatch" style={{ background: e.color }} />
@@ -223,6 +225,10 @@ export function Overlays({ E: e }) {
     ? 'Choose a frame'
     : e.tool === 'hotspot'
       ? 'Draw a hotspot inside a frame'
+      : e.tool === 'annotate'
+        ? e.draft
+          ? ''
+          : 'Drag a region or tap a frame to annotate'
       : e.tool === 'text'
         ? 'Tap to add text'
         : e.multi
@@ -295,6 +301,9 @@ export function Overlays({ E: e }) {
           <B name="Style" icon={SlidersHorizontal} onClick={() => e.setPanel('style')} />
           <B name="Duplicate" icon={Copy} onClick={() => e.act('duplicate')} />
           <B name="Multi-select" icon={Scan} active={e.multi} onClick={() => e.setMulti(!e.multi)} />
+          {e.promotable && (
+            <B name="Make annotation" icon={MessageSquarePlus} onClick={e.promoteInk} />
+          )}
           {e.selected.some((o) => o.locked) ? (
             <B name="Unlock" icon={LockOpen} onClick={() => e.patch({ locked: false }, true)} />
           ) : (

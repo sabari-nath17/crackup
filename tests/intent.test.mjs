@@ -101,10 +101,9 @@ test('normalizes missing, legacy, partial and duplicate data', () => {
     annotations: [{ code: 'ANN-004', target: 'a' }, null, { code: 'REF-001' }],
     rules: { r: { code: 'RUL-002' } },
   })
-  assert.equal(n.schemaVersion, 1)
+  assert.equal(n.schemaVersion, 2)
   assert.equal(n.version, undefined)
   assert.equal(n.seq.SCR, 9)
-  assert.equal(n.seq.ANN, 4)
   assert.equal(n.seq.REF, 0)
   assert.equal(n.seq.RUL, 2)
   assert.deepEqual(Object.keys(n.screens), ['a', 'b', 'c'])
@@ -115,7 +114,10 @@ test('normalizes missing, legacy, partial and duplicate data', () => {
   assert.equal(n.screens.b.code, undefined)
   assert.equal(n.screens.c.code, undefined)
   assert.equal(n.annotations.length, 2)
-  assert.equal(n.annotations[1].code, undefined)
+  // v1 `target` migrates to `screen`. A wrong-kind code is reissued above the highest.
+  assert.equal(n.annotations[0].screen, 'a')
+  assert.equal(n.annotations[1].code, 'ANN-005')
+  assert.equal(n.seq.ANN, 5)
   assert.deepEqual(n.references, [])
   // Records that lost a code get a fresh one above the highest code in use.
   const fixed = ensureScreens(base([frame('a'), frame('b'), frame('c')], n))
@@ -237,12 +239,12 @@ test('io validation accepts good intent and rejects hostile intent', () => {
   // Routes and notes are plain text, so CSS-like words are allowed there only.
   const words = { ...good, screens: { a: { route: '/find?q=url(example)', notes: 'javascript: url(x)' } } }
   assert.equal(validateProject(base(items, words)).intent, words)
-  assert.ok(validateProject(base(items, { schemaVersion: 2, anything: { goes: [1, 2] } })))
+  assert.ok(validateProject(base(items, { schemaVersion: 3, anything: { goes: [1, 2] } })))
   const bad = [
     'intent',
     [],
     { schemaVersion: 1001 },
-    { schemaVersion: 2, big: new Array(500001).fill(0) },
+    { schemaVersion: 3, big: new Array(500001).fill(0) },
     { ...good, extra: new Array(20001).fill(0) },
     { ...good, 'bad key': 1 },
     { ...good, screens: { missing: { code: 'SCR-009' } } },
@@ -291,7 +293,7 @@ test('io validation accepts good intent and rejects hostile intent', () => {
     { ...good, screens: { a: { device: 'javascript:alert(1)' } } },
     { ...good, screens: { a: { viewport: 'url(https://x)' } } },
     { ...good, screens: { a: { route: { nested: 'x' } } } },
-    { schemaVersion: 2, theme: 'url(evil)' },
+    { schemaVersion: 3, theme: 'url(evil)' },
     { ...good, screens: { a: { deep: JSON.parse('['.repeat(25) + ']'.repeat(25)) } } },
     { ...good, screens: { a: { n: Infinity } } },
     { ...good, annotations: [{ code: 'ANN-001', style: 'url(evil)' }] },
@@ -304,7 +306,7 @@ test('io validation accepts good intent and rejects hostile intent', () => {
 
 test('emptyIntent reserves every collection and migrations chain from legacy data', () => {
   assert.deepEqual(emptyIntent(), {
-    schemaVersion: 1,
+    schemaVersion: 2,
     seq: { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0, CMP: 0 },
     screens: {},
     annotations: [],
@@ -315,15 +317,15 @@ test('emptyIntent reserves every collection and migrations chain from legacy dat
     groups: [],
     redactions: [],
   })
-  assert.equal(schemaVersion, 1)
+  assert.equal(schemaVersion, 2)
   assert.deepEqual(migrateIntent({ version: 1, screens: { a: { code: 'SCR-001' } } }), {
-    schemaVersion: 1,
+    schemaVersion: 2,
     screens: { a: { code: 'SCR-001' } },
   })
-  assert.equal(migrateIntent(null).schemaVersion, 1)
-  const latest = { schemaVersion: 1, screens: {} }
+  assert.equal(migrateIntent(null).schemaVersion, 2)
+  const latest = { schemaVersion: 2, screens: {} }
   assert.equal(migrateIntent(latest), latest)
-  assert.throws(() => migrateIntent({ schemaVersion: 2 }), /newer/)
+  assert.throws(() => migrateIntent({ schemaVersion: 3 }), /newer/)
   // normalize never throws, even for a newer schema.
   assert.equal(normalizeIntent({ schemaVersion: 9, seq: { SCR: 3 } }).seq.SCR, 3)
 })
@@ -528,7 +530,7 @@ test('boundaries canonicalize partial v1 and repair what storage may hold', () =
   assert.equal(coded.screens.a.notes, 'Partial')
   validateProject({ ...p, intent: coded })
   // Queries never throw on accepted partial input.
-  for (const intent of [{}, { schemaVersion: 1 }, { schemaVersion: 1, screens: {} }, { schemaVersion: 3 }])
+  for (const intent of [{}, { schemaVersion: 1 }, { schemaVersion: 1, screens: {} }, { schemaVersion: 4 }])
     for (const q of [targets, references, protects]) assert.deepEqual(q(base(items, intent), 'a'), [])
   // A low counter rises to the highest code in use before anything is issued.
   const low = canonicalProject(
@@ -564,7 +566,7 @@ test('boundaries canonicalize partial v1 and repair what storage may hold', () =
 test('newer schema intent passes through as opaque data and is never rewritten', () => {
   const items = [frame('a')]
   const future = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     screens: { a: { code: 'SCR-011', future: 'retain me' } },
     future: ['retain'],
   }

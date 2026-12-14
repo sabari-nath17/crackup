@@ -42,6 +42,18 @@ Open the sketch title and choose **Image thumbnails** to jump to a photo. Unlock
 
 Screen details are saved with the sketch and included in the `.crackup` file. Undo never frees a code: a frame made after an undo gets a new one. Sketches made before screen codes existed open normally, and their frames get codes in canvas order on the first edit. Screen details saved by a newer version of Crackup are kept as they are and shown read-only.
 
+## Mark up a screen
+
+1. Choose **Annotate** in the toolbar or press **N**. Drag over a frame to mark a region, or tap to drop a pin. A region over two frames goes to the one it covers most. Outside a frame nothing is created.
+2. Pick one of the 12 actions in the bar beside the region (Change is preselected), type a one-line instruction and press Enter. Clicking away keeps it with the defaults. Escape discards a new annotation. Use Shift+Tab and the arrow keys to choose an action from the keyboard.
+3. Select an annotation by its number or outline to open its inspector: action, multi-line text, strict or flexible, priority, status, affected properties and, for **Preserve**, the protected scopes (visual, layout, logic and data, accessibility). Drag it to move it or drag a corner to resize it. Delete removes it. Each change is one undo step.
+4. Preserve regions are green and hatched with a lock. Questions are orange and dashed. Annotations follow their frame when it moves or resizes. They show in Design and Prototype, never in Preview or exported images. Turn them off with **Sketch menu → Show annotations**.
+5. **Sketch menu → Annotations** lists every annotation by screen, with search and filters for action, status, strictness and orphans. Click one to jump to it.
+6. To turn a sketch into an annotation, lasso the ink over a frame and choose **Make annotation**. The ink stays in the artwork.
+7. To update a screenshot, select the image or its frame and choose **Replace screenshot**. Layer IDs, annotations and links are kept. If the new image's shape differs by more than 5%, the Screen section shows a warning until you dismiss it. Crop an image from the **Crop** fields in Style. Remove crop restores the whole image.
+
+Deleting a frame keeps its annotations as orphans. Undo brings them back, or reattach each one to another screen from the Annotations panel. Annotation codes such as `ANN-007` are never reused. Annotations are saved with the sketch and in `.crackup` files. A paired iPad does not show or edit annotations yet, but its edits keep them intact.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.

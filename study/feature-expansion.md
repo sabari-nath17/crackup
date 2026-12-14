@@ -63,6 +63,15 @@ A worker may not report a milestone done until all of these hold:
 4. A UI audit with screenshots at desktop, tablet and phone sizes covers clipping, overflow, keyboard access and focus order, Esc behaviour and consistency with the existing design language.
 5. README and this file are updated. One clean commit (or a short series) lands on `feature-expansion`. Nothing is pushed or deployed.
 
+## Milestone 2 notes for later milestones
+
+- `schemaVersion` is 2. Migration 1 → 2 turns v1 annotation records aimed by `target` or `targets` into `screen` annotations. v2 data is read-only to an M1 build, as designed.
+- Annotation shape: `{ id, code, screen, region, action, text, strict, priority, status, affects, protects, ink, orphaned?, created, updated }`. Unknown fields are dropped at the boundary. An empty `protects` on a Preserve means every scope, and the `protects` edge reports the resolved list.
+- `orphaned` is derived in `ensureScreens` on every commit and history step: it is set exactly while the annotation's frame is absent. Hidden frames do not orphan.
+- A screen's `alignment: { previous, next }` stores aspect ratios (width / height). It is compared with the shape the annotations were placed on, so a second replacement does not reset it. The compiler (M5) should report it as alignment drift.
+- Image crops are `item.crop = [x, y, w, h]` of the image box. Selection bounds and the eraser still use the full image box.
+- Duplicating a frame does not copy its annotations. The pad never receives intent, and the pad Studio hides the Annotate tool.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -72,7 +81,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | # | Status | Commit |
 | --- | --- | --- |
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
-| 2 | Planned | |
+| 2 | Done, awaiting review | see `git log` for Milestone 2 |
 | 3 | Planned | |
 | 4 | Planned | |
 | 5 | Planned | |

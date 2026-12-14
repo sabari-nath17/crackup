@@ -251,6 +251,14 @@ function checkData(value, depth = 0) {
 
 // Require both a raster MIME type and matching magic bytes. In particular, a
 // base64 SVG must not become importable by changing its declared media type.
+export function isRaster(src) {
+  try {
+    checkImage(src)
+    return true
+  } catch {
+    return false
+  }
+}
 function checkImage(src) {
   requireValid(typeof src === 'string')
   const match = /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.exec(src)
@@ -319,6 +327,18 @@ export function validateProject(project) {
     requireValid([item.x, item.y, item.w, item.h].every((n) => Number.isFinite(n) && Math.abs(n) <= 1e7))
     requireValid(item.w >= 0 && item.h >= 0)
     if (item.type === 'image') requireValid(typeof item.src === 'string')
+    // A non-destructive crop: [x, y, w, h] of the image box, in 0..1.
+    if (item.crop != null)
+      requireValid(
+        item.type === 'image' &&
+          Array.isArray(item.crop) &&
+          item.crop.length === 4 &&
+          item.crop.every((n) => Number.isFinite(n) && n >= 0 && n <= 1) &&
+          item.crop[2] > 0 &&
+          item.crop[3] > 0 &&
+          item.crop[0] + item.crop[2] <= 1 + 1e-9 &&
+          item.crop[1] + item.crop[3] <= 1 + 1e-9,
+      )
     for (const key of ['link', 'group']) {
       if (item[key] != null) requireValid(validId(item[key]))
     }
@@ -374,8 +394,18 @@ export function validateProject(project) {
 // shown only in form fields, so CSS-like words are allowed there and nowhere else.
 function checkIntent(intent, items) {
   requireValid(validIntent(intent, items))
-  const { screens, ...rest } = intent
+  const { screens, annotations, ...rest } = intent
   checkData(rest, 1)
+  // Annotation text is plain text shown in a textarea and React text nodes only.
+  if (Array.isArray(annotations))
+    for (const a of annotations) {
+      if (a && typeof a === 'object' && !Array.isArray(a)) {
+        const { text, ...fields } = a
+        requireValid(text == null || typeof text !== 'object')
+        checkData(fields, 3)
+      } else checkData(a, 3)
+    }
+  else checkData(annotations, 2)
   if (screens && typeof screens === 'object' && !Array.isArray(screens)) {
     for (const [key, screen] of Object.entries(screens)) {
       requireValid(!reservedKeys.has(key))

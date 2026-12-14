@@ -7,7 +7,7 @@
 // so ensureScreens can take a cheap fast path on every commit.
 import { uid, clamp, inFrame } from './model.js'
 
-export const schemaVersion = 1
+export const schemaVersion = 2
 export const kinds = ['SCR', 'ANN', 'REF', 'RUL', 'REV', 'CMP'] as const
 export const platforms = ['web', 'ios', 'android', 'desktop', 'other'] as const
 export const themes = ['light', 'dark'] as const
@@ -26,6 +26,45 @@ export const RELATIONS = [
   'supersedes',
   'verifies',
 ] as const
+// Annotation vocabulary. Defaults: action Change, status open, flexible, normal priority.
+export const actions = [
+  'Change',
+  'Add',
+  'Remove',
+  'Replace',
+  'Move',
+  'Resize',
+  'Restyle',
+  'Match',
+  'Preserve',
+  'Connect',
+  'Explain',
+  'Question',
+] as const
+export const priorities = ['low', 'normal', 'high'] as const
+export const statuses = ['open', 'in_review', 'approved', 'reopened'] as const
+export const scopes = ['visual', 'layout', 'logic', 'accessibility'] as const
+// Suggested property chips. Custom properties match propertyPattern.
+export const properties = [
+  'layout',
+  'spacing',
+  'size',
+  'position',
+  'color',
+  'typography',
+  'copy',
+  'icon',
+  'image',
+  'border',
+  'shadow',
+  'state',
+  'motion',
+  'behavior',
+  'data',
+] as const
+export const propertyPattern = /^[a-z][a-z0-9 _-]{0,39}$/i
+// A replacement screenshot whose aspect ratio differs by more than this raises a warning.
+export const alignmentThreshold = 0.05
 export const codePattern = /^(SCR|ANN|REF|RUL|REV|CMP)-(\d{3,6})$/
 // list: records per collection, also the screen record budget including tombstones.
 // total: array elements and object keys anywhere in intent, including extension
@@ -39,6 +78,8 @@ export const limits = {
   total: 500000,
   extra: 20000,
   future: 1000,
+  affects: 24,
+  ink: 2000,
 }
 
 export type Kind = (typeof kinds)[number]
@@ -46,6 +87,10 @@ export type Platform = (typeof platforms)[number]
 export type Theme = (typeof themes)[number]
 export type Breakpoint = (typeof breakpoints)[number]
 export type Relation = (typeof RELATIONS)[number]
+export type Action = (typeof actions)[number]
+export type Priority = (typeof priorities)[number]
+export type Status = (typeof statuses)[number]
+export type Scope = (typeof scopes)[number]
 export type EndpointKind = 'screen' | 'layer' | 'annotation' | 'reference' | 'rule' | 'revision' | 'component'
 export type Id = string | number
 
@@ -62,6 +107,31 @@ export interface Screen {
   device?: string
   notes?: string
   deleted?: boolean
+  // Set when a replacement screenshot changed the aspect ratio (width / height).
+  alignment?: Alignment
+}
+export interface Alignment {
+  previous: number
+  next: number
+}
+/** A semantic annotation on one screen. `region` is [x, y, w, h] in 0..1 of the
+ * frame; a pin has w = h = 0. `orphaned` is set while its frame does not exist. */
+export interface Annotation {
+  id: string
+  code: string
+  screen: string
+  region: NRect
+  action: Action
+  text: string
+  strict: boolean
+  priority: Priority
+  status: Status
+  affects: string[]
+  protects: Scope[]
+  ink: string[]
+  orphaned?: true
+  created: number
+  updated: number
 }
 export interface Entity {
   id?: string
@@ -72,7 +142,7 @@ export interface Intent {
   schemaVersion: typeof schemaVersion
   seq: Record<Kind, number>
   screens: Record<string, Screen>
-  annotations: Entity[]
+  annotations: Annotation[]
   references: Entity[]
   rules: Record<string, Entity>
   revisions: Entity[]
@@ -148,13 +218,14 @@ export type NPoint = [number, number]
 
 type Raw = Record<string, unknown>
 type End = { kind: EndpointKind; id: string; code?: string }
-const entityLists = { annotations: 'ANN', references: 'REF', revisions: 'REV', components: 'CMP' } as const
+const entityLists = { references: 'REF', revisions: 'REV', components: 'CMP' } as const
 const plainLists = ['groups', 'redactions'] as const
 const known = new Set([
   'schemaVersion',
   'seq',
   'screens',
   'rules',
+  'annotations',
   ...Object.keys(entityLists),
   ...plainLists,
 ])
@@ -218,6 +289,22 @@ export const isFutureIntent = (raw: unknown) =>
 const migrations: Record<number, (raw: Raw) => Raw> = {
   // Pre-release drafts used `version`. A missing intent becomes an empty one.
   0: ({ version, ...rest }) => ({ ...rest, schemaVersion: 1 }),
+  // v1 reserved annotations as loose records aimed by `target` or `targets`.
+  // v2 gives them a screen; cleanAnnotation fills every other field.
+  1: (raw) => ({
+    ...raw,
+    schemaVersion: 2,
+    ...(Array.isArray(raw.annotations)
+      ? {
+          annotations: raw.annotations.map((o) => {
+            if (!plain(o) || o.screen != null) return o
+            const t = o.target ?? (Array.isArray(o.targets) ? o.targets[0] : undefined)
+            const { target, targets, ...rest } = o
+            return t == null ? rest : { ...rest, screen: String(t) }
+          }),
+        }
+      : {}),
+  }),
 }
 
 /** Upgrade raw stored intent to the current schemaVersion without cleaning it.
@@ -250,7 +337,77 @@ function cleanScreen(s: Raw): Screen {
   if (has(breakpoints, s.breakpoint)) out.breakpoint = s.breakpoint
   if (validKey(s.variantOf)) out.variantOf = s.variantOf
   if (s.deleted === true) out.deleted = true
+  if (validAlignment(s.alignment)) out.alignment = { previous: s.alignment.previous, next: s.alignment.next }
   return out
+}
+
+const ratio = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1e4
+const validAlignment = (a: unknown): a is Alignment => plain(a) && ratio(a.previous) && ratio(a.next)
+
+/** Clamp any [x, y, w, h] to the unit square. Non-finite or missing values
+ * become 0. Negative sizes become 0 (a pin). Missing regions cover the screen. */
+export function clampRegion(r: unknown): NRect {
+  if (!Array.isArray(r) || r.length !== 4) return [0, 0, 1, 1]
+  const [x, y, w, h] = r.map((n) => (typeof n === 'number' && Number.isFinite(n) ? n : 0))
+  // Six decimals keep stored regions free of float noise and still sub-pixel.
+  const x0 = round6(clamp(x, 0, 1) as number),
+    y0 = round6(clamp(y, 0, 1) as number)
+  return [x0, y0, round6(clamp(w, 0, 1 - x0) as number), round6(clamp(h, 0, 1 - y0) as number)]
+}
+const round6 = (n: number) => Math.round(n * 1e6) / 1e6
+const uniq = <T>(list: T[]) => [...new Set(list)]
+const finiteTime = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0)
+
+/** Canonical annotation fields in a fixed key order. Unknown fields are
+ * dropped, enums fall back to defaults and lists are filtered and capped. */
+export function cleanAnnotation(o: Raw, frames?: Set<string>): Annotation {
+  const screen = validKey(o.screen) ? o.screen : ''
+  const out: Annotation = {
+    id: validKey(o.id) ? o.id : uid(),
+    code: typeof o.code === 'string' ? o.code : '',
+    screen,
+    region: clampRegion(o.region),
+    action: has(actions, o.action) ? o.action : 'Change',
+    text: text(o.text, limits.notes) ?? '',
+    strict: o.strict === true,
+    priority: has(priorities, o.priority) ? o.priority : 'normal',
+    status: has(statuses, o.status) ? o.status : 'open',
+    affects: Array.isArray(o.affects)
+      ? uniq(o.affects.filter((v): v is string => typeof v === 'string' && propertyPattern.test(v))).slice(
+          0,
+          limits.affects,
+        )
+      : [],
+    protects: Array.isArray(o.protects) ? scopes.filter((k) => (o.protects as unknown[]).includes(k)) : [],
+    ink: Array.isArray(o.ink) ? uniq(o.ink.filter(validKey)).slice(0, limits.ink) : [],
+    created: finiteTime(o.created),
+    updated: finiteTime(o.updated),
+  }
+  if (!screen || (frames ? !frames.has(screen) : o.orphaned === true)) out.orphaned = true
+  return out
+}
+
+/** Type check for one stored annotation. Gaps are allowed (canonicalization
+ * fills them), wrong types are not. */
+function annotationOk(o: Raw) {
+  const list = (v: unknown, max: number, ok: (x: unknown) => boolean) =>
+    v == null || (Array.isArray(v) && v.length <= max && v.every(ok))
+  return (
+    (o.id == null || validKey(o.id)) &&
+    (o.screen == null || o.screen === '' || validKey(o.screen)) &&
+    (o.region == null ||
+      (Array.isArray(o.region) && o.region.length === 4 && o.region.every((n) => typeof n === 'number'))) &&
+    (o.action == null || has(actions, o.action)) &&
+    (o.text == null || (typeof o.text === 'string' && o.text.length <= limits.notes)) &&
+    (o.strict == null || typeof o.strict === 'boolean') &&
+    (o.priority == null || has(priorities, o.priority)) &&
+    (o.status == null || has(statuses, o.status)) &&
+    list(o.affects, limits.affects, (v) => typeof v === 'string' && propertyPattern.test(v)) &&
+    list(o.protects, scopes.length, (v) => has(scopes, v)) &&
+    list(o.ink, limits.ink, validKey) &&
+    (o.orphaned == null || typeof o.orphaned === 'boolean') &&
+    [o.created, o.updated].every((n) => n == null || (typeof n === 'number' && n >= 0))
+  )
 }
 
 /** Keys that sit on a variantOf cycle. One iterative pass, linear in screens. */
@@ -338,6 +495,26 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     } while (at != null && at !== key)
     delete out.screens[key].variantOf
   }
+  if (Array.isArray(src.annotations)) {
+    const inkIds = items && new Set(items.map((o) => String(o?.id)))
+    const list = src.annotations
+      .filter(plain)
+      .slice(0, limits.list)
+      .map((o) => {
+        const a = cleanAnnotation(o, frames)
+        if (!keep(a as unknown as Raw, 'ANN')) a.code = ''
+        if (inkIds) a.ink = a.ink.filter((k) => inkIds.has(k))
+        return a
+      })
+    // Codes lost to damage or duplication are reissued above the highest in use.
+    // Past capacity an annotation cannot be coded, so it is dropped.
+    out.annotations = list.filter((a) => {
+      if (a.code) return true
+      if (out.seq.ANN >= limits.seq) return false
+      a.code = pad('ANN', ++out.seq.ANN)
+      return true
+    })
+  }
   for (const [k, kind] of Object.entries(entityLists) as [keyof typeof entityLists, Kind][]) {
     const list = src[k]
     if (Array.isArray(list))
@@ -406,6 +583,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
       if (s.theme != null && !has(themes, s.theme)) return false
       if (s.breakpoint != null && !has(breakpoints, s.breakpoint)) return false
       if (s.deleted != null && typeof s.deleted !== 'boolean') return false
+      if (s.alignment != null && !validAlignment(s.alignment)) return false
       if (frames && !frames.has(key) && s.deleted !== true) return false
       // A variant points at a screen record, or at a frame that gets one on load.
       const to = s.variantOf as string
@@ -413,6 +591,14 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
         return false
     }
     if (variantCycles(raw.screens).size) return false
+  }
+  if (raw.annotations != null) {
+    const list = raw.annotations
+    if (!Array.isArray(list) || list.length > limits.list) return false
+    for (const o of list) {
+      if (!plain(o) || !code(o.code, 'ANN') || !str(o.id, limits.id)) return false
+      if ((v as number) >= 2 && !annotationOk(o)) return false
+    }
   }
   const lists: [string, Kind | null][] = [
     ...(Object.entries(entityLists) as [string, Kind][]),
@@ -449,7 +635,7 @@ export const isCanonical = (i: unknown): i is Intent =>
   kinds.every((k) => Number.isSafeInteger((i.seq as Raw)[k])) &&
   plain(i.screens) &&
   plain(i.rules) &&
-  [...Object.keys(entityLists), ...plainLists].every((k) => Array.isArray(i[k]))
+  ['annotations', ...Object.keys(entityLists), ...plainLists].every((k) => Array.isArray(i[k]))
 
 /** Boundary repair for a validated project. Returns the same object when its
  * intent is absent, from a newer schema, or already canonical. */
@@ -467,18 +653,20 @@ function equal(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && equal(a[k], b[k]))
 }
 
-const capacity = () =>
+const capacity = (kind: Kind = 'SCR') =>
   Object.assign(
-    new Error('This sketch has issued every screen code it can hold. Add new frames to another sketch.'),
-    {
-      name: 'IntentCapacity',
-    },
+    new Error(
+      kind === 'SCR'
+        ? 'This sketch has issued every screen code it can hold. Add new frames to another sketch.'
+        : 'This sketch has issued every ' + kind + ' code it can hold.',
+    ),
+    { name: 'IntentCapacity' },
   )
 
 export function allocate(intent: Intent, kind: Kind): [string, Intent] {
   if (!has(kinds, kind)) throw new Error('Unknown intent kind ' + kind)
   const n = (intent.seq[kind] || 0) + 1
-  if (n > limits.seq) throw capacity()
+  if (n > limits.seq) throw capacity(kind)
   return [pad(kind, n), { ...intent, seq: { ...intent.seq, [kind]: n } }]
 }
 
@@ -541,7 +729,8 @@ export function ensureScreens(project: ProjectLike): Intent {
       edit()
       const held = new Set<string>()
       for (const s of Object.values(screens)) if (s.variantOf && !s.deleted) held.add(s.variantOf)
-      for (const list of [intent.annotations, intent.references])
+      for (const a of intent.annotations) if (a.screen) held.add(a.screen)
+      for (const list of [intent.annotations as unknown as Entity[], intent.references])
         for (const o of list) {
           if (o.target != null) held.add(String(o.target))
           if (Array.isArray(o.targets)) for (const t of o.targets) held.add(String(t))
@@ -560,8 +749,22 @@ export function ensureScreens(project: ProjectLike): Intent {
     for (const key of missing)
       screens[key] = { ...screens[key], id: screens[key]?.id || uid(), code: pad('SCR', ++seq) }
   }
-  if (!copied) return intent
-  return { ...intent, seq: { ...intent.seq, SCR: seq }, screens }
+  // An annotation is orphaned exactly while its frame is missing, so deleting a
+  // frame keeps its annotations and undoing the delete clears the flag.
+  let annotations = intent.annotations
+  for (let i = 0; i < annotations.length; i++) {
+    const a = annotations[i],
+      orphan = !live.has(a.screen)
+    if (!!a.orphaned === orphan) continue
+    if (annotations === intent.annotations) annotations = annotations.slice()
+    if (orphan) annotations[i] = { ...a, orphaned: true }
+    else {
+      const { orphaned, ...rest } = a
+      annotations[i] = rest
+    }
+  }
+  if (!copied && annotations === intent.annotations) return intent
+  return { ...intent, seq: { ...intent.seq, SCR: seq }, screens, annotations }
 }
 
 export function platformOf(f: Partial<Item>): Platform {
@@ -682,8 +885,9 @@ const readView = (p: ProjectLike): Intent =>
     : isFutureIntent(p.intent)
       ? normalizeIntent(p.intent)
       : normalizeIntent(p.intent, p.items)
-const aims = (o: Entity, id: Id) =>
-  same(o.target, id) || (Array.isArray(o.targets) && o.targets.some((t) => same(t, id)))
+const aims = (o: Entity | Annotation, id: Id) =>
+  same((o as Entity).screen ?? (o as Entity).target, id) ||
+  (Array.isArray((o as Entity).targets) && ((o as Entity).targets as unknown[]).some((t) => same(t, id)))
 
 export function contains(p: ProjectLike, frameId: Id): Item[] {
   const f = frameOf(p, frameId)
@@ -700,8 +904,10 @@ export function navigatesTo(p: ProjectLike, frameId: Id): Id[] {
       out.add(frames.get(String(o.link))!)
   return [...out]
 }
-export const targets = (p: ProjectLike, id: Id) => readView(p).annotations.filter((a) => aims(a, id))
+export const targets = (p: ProjectLike, id: Id) =>
+  readView(p).annotations.filter((a) => aims(a, id)) as Annotation[]
 export const references = (p: ProjectLike, id: Id) => readView(p).references.filter((r) => aims(r, id))
+export const effectiveScopes = (a: Annotation): Scope[] => (a.protects.length ? [...a.protects] : [...scopes])
 export const protects = (p: ProjectLike, id: Id) => targets(p, id).filter((a) => a.action === 'Preserve')
 
 const order = new Map<string, number>(RELATIONS.map((r, i) => [r, i]))
@@ -771,6 +977,21 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
       if (s.variantOf && live.has(key) && live.has(s.variantOf) && !cyclic.has(key))
         push('variant_of', screen(key), screen(s.variantOf))
   }
+  if (want('targets') || want('protects'))
+    for (const a of intent.annotations) {
+      if (!a || a.orphaned || !live.has(String(a.screen))) continue
+      const from: End = a.code
+        ? { kind: 'annotation', id: String(a.id), code: a.code }
+        : { kind: 'annotation', id: String(a.id) }
+      const region = clampRegion(a.region)
+      if (want('targets'))
+        push('targets', from, screen(a.screen), { action: a.action, region, strict: !!a.strict })
+      if (want('protects') && a.action === 'Preserve')
+        push('protects', from, screen(a.screen), {
+          scopes: effectiveScopes({ ...a, protects: Array.isArray(a.protects) ? a.protects : [] }),
+          region,
+        })
+    }
   const match = (v: string, kind: EndpointKind, id?: Id, k?: EndpointKind) =>
     (id == null || v === String(id)) && (k == null || kind === k)
   return out
@@ -783,4 +1004,120 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
         cmp(a.toKind, b.toKind) ||
         cmp(a.to, b.to),
     )
+}
+
+// Annotation editing. Every helper returns a new intent and never mutates.
+
+/** Frame for a region drawn from `start`. Frames overlapping the region win by
+ * overlap area, then by containing `start`, then by paint order (topmost). A pin
+ * (zero area) takes the topmost frame under `start`. Returns null outside frames. */
+export function pickScreen<F extends Rect>(frames: F[], start: Point, r: Rect): F | null {
+  let best: F | null = null,
+    score = -1,
+    under = false
+  const hit = (f: Rect) => start.x >= f.x && start.x <= f.x + f.w && start.y >= f.y && start.y <= f.y + f.h
+  for (const f of frames) {
+    const w = Math.min(r.x + r.w, f.x + f.w) - Math.max(r.x, f.x),
+      h = Math.min(r.y + r.h, f.y + f.h) - Math.max(r.y, f.y)
+    const area = w > 0 && h > 0 ? w * h : -1
+    const inside = hit(f)
+    if (area < 0 && !inside) continue
+    const s = Math.max(area, 0)
+    if (s > score || (s === score && (inside || !under))) {
+      best = f
+      score = s
+      under = inside
+    }
+  }
+  return best
+}
+
+/** Region of world rect `r` relative to frame `f`, clamped to the frame. */
+export const regionIn = (r: Rect, f: Rect): NRect => clampRegion(toNormalized(r, f))
+
+/** New annotation with defaults. Allocates the next ANN code. */
+export function addAnnotation(
+  intent: Intent,
+  fields: Partial<Annotation> & { screen: string },
+  now = Date.now(),
+): [Annotation, Intent] {
+  if (intent.annotations.length >= limits.list) throw capacity('ANN')
+  const [code, next] = allocate(intent, 'ANN')
+  const a = cleanAnnotation({ ...fields, id: fields.id || uid(), code, created: now, updated: now })
+  if (a.action === 'Preserve' && !a.protects.length) a.protects = [...scopes]
+  delete a.orphaned
+  if (!validKey(fields.screen)) a.orphaned = true
+  return [a, withinBudget({ ...next, annotations: [...intent.annotations, a] })]
+}
+
+// The importer refuses intent over limits.total entries, so edits must too.
+function withinBudget(intent: Intent) {
+  if (entries(intent) > limits.total)
+    throw Object.assign(
+      new Error('This sketch holds as much intent as it can. Remove some annotations first.'),
+      {
+        name: 'IntentCapacity',
+      },
+    )
+  return intent
+}
+
+/** Change one annotation. Codes, IDs and creation time are immutable. Setting
+ * Preserve with no scopes protects every scope. Unchanged input returns `intent`. */
+export function setAnnotation(intent: Intent, id: string, changes: Partial<Annotation>, now = Date.now()) {
+  const i = intent.annotations.findIndex((a) => a.id === id)
+  if (i < 0) return intent
+  const old = intent.annotations[i]
+  const { code, id: _, created, orphaned, ...rest } = changes
+  const merged: Raw = { ...old, ...rest }
+  if (rest.action === 'Preserve' && old.action !== 'Preserve' && !old.protects.length && !rest.protects)
+    merged.protects = [...scopes]
+  const a = cleanAnnotation(merged)
+  if (old.orphaned && rest.screen == null) a.orphaned = true
+  else delete a.orphaned
+  a.updated = old.updated
+  if (equal(a, old)) return intent
+  a.updated = now
+  const annotations = intent.annotations.slice()
+  annotations[i] = a
+  const next = { ...intent, annotations }
+  // Only growing lists can cross the entry budget.
+  return a.affects.length + a.protects.length + a.ink.length >
+    old.affects.length + old.protects.length + old.ink.length
+    ? withinBudget(next)
+    : next
+}
+
+export function removeAnnotation(intent: Intent, id: string): Intent {
+  const annotations = intent.annotations.filter((a) => a.id !== id)
+  return annotations.length === intent.annotations.length ? intent : { ...intent, annotations }
+}
+
+/** World rect of an annotation on its frame. */
+export const annotationRect = (a: Annotation, f: Rect): Rect => fromNormalized(clampRegion(a.region), f)
+
+/** Warning for a replacement screenshot, or null when the aspect ratios
+ * (width / height) differ by at most the threshold. */
+export function alignmentWarning(previous: number, next: number, threshold = alignmentThreshold) {
+  if (!ratio(previous) || !ratio(next)) return null
+  return Math.abs(next / previous - 1) > threshold + 1e-9
+    ? { previous: Math.round(previous * 1e4) / 1e4, next: Math.round(next * 1e4) / 1e4 }
+    : null
+}
+
+/** Record or clear a screen's alignment warning. */
+export function setAlignment(intent: Intent, frameId: Id, alignment: Alignment | null): Intent {
+  const key = String(frameId)
+  const s = intent.screens[key]
+  if (!s) return intent
+  const { alignment: old, ...rest } = s
+  if (!alignment) return old ? { ...intent, screens: { ...intent.screens, [key]: rest } } : intent
+  return { ...intent, screens: { ...intent.screens, [key]: { ...rest, alignment: { ...alignment } } } }
+}
+
+/** Crop of an image item, [x, y, w, h] of its box. Null when absent or empty. */
+export function cropOf(o: { crop?: unknown }): NRect | null {
+  if (!Array.isArray(o.crop)) return null
+  const r = clampRegion(o.crop)
+  return r[2] > 0 && r[3] > 0 ? r : null
 }
