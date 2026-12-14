@@ -191,7 +191,8 @@ test('a Mac eraser sweep and a concurrent pad stroke both survive, with one undo
     ['down', x, y],
     ['move', x + 25, y],
   ])
-  await expect(count(mac)).toHaveCount(0)
+  // Mid-gesture the preview hides the layer in place until the lift commits.
+  await expect(count(mac).filter({ visible: true })).toHaveCount(0)
   await pen(pad, [
     ['down', 300, 550],
     ['move', 340, 538],
@@ -710,7 +711,8 @@ test('a pad whole erase over ink the Mac just cut away keeps the remaining ink',
     ['down', 320, 235],
     ['move', 470, 235],
   ])
-  await expect(layer(pad)).toHaveCount(0)
+  // Hidden in place by the preview until the lift commits.
+  await expect(layer(pad).filter({ visible: true })).toHaveCount(0)
   // Meanwhile a wider partial cut on the Mac removes the ink under that path.
   await btn(mac, 'Eraser').click()
   await btn(mac, 'Eraser').click()

@@ -875,9 +875,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           >
             <g transform={matrix(cam)}>
               {planes ? (
-                <InkLayer ink={planes.ink} trail={ghost?.trail} />
+                <InkLayer ink={planes.ink} />
               ) : (
-                <Scene items={display} mask={settings.mask} guides={settings} trail={ghost?.trail} />
+                <Scene items={display} mask={settings.mask} guides={settings} />
               )}
               <Connections E={E} display={display} />
               <Selection E={E} display={display} />

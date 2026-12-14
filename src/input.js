@@ -5,6 +5,7 @@ import { strokePath, detectShape, nibProfile } from './ink.js'
 import { inkPoint, appendSamples, eachSample, startPreview } from './liveInk.js'
 import { broadContact } from './pen.js'
 import { startErase, erase, rebaseErase } from './eraser.js'
+import { paintErase, clearErase, warmOutlines } from './erasePreview.js'
 
 function vector(p, q, type) {
   return {
@@ -139,11 +140,17 @@ export function useCanvas(E) {
       state.lastPenStyle = style
     }
   }, [tool, style, state])
+  // Ready the canvas erase preview while the eraser is the chosen tool.
+  useEffect(
+    () => (tool === 'eraser' && settings.partial ? warmOutlines(items) : undefined),
+    [tool, settings.partial, items],
+  )
   useEffect(
     () => () => {
       clearTimeout(state.timer)
       state.drag?.preview?.clear()
       resetDrag(state.drag)
+      clearErase(state.drag)
       marking(false)
     },
     [state],
@@ -211,6 +218,7 @@ export function useCanvas(E) {
     if (state.drag?.streaming) E.stream('cancel', state.drag)
     state.drag?.preview?.clear()
     resetDrag(state.drag)
+    clearErase(state.drag)
     state.drag = null
     marking(false)
     setGhost(null)
@@ -443,7 +451,10 @@ export function useCanvas(E) {
     } else if (t === 'eraser') {
       drag.hitObject = o && o.type !== 'frame' && !o.locked
       startErase(drag, items, (E.eraserSize ?? (tool === 'eraser' ? style.size : 30)) / 2, settings)
-      erase(drag, p, setGhost)
+      // Made once per gesture, so a pointer sample allocates no callbacks.
+      drag.paint = () => paintErase(canvas.current, drag, setGhost)
+      drag.sweep = (sample) => erase(drag, sample, drag.paint)
+      erase(drag, p, drag.paint)
       setHover(p)
     } else if (t !== 'lasso') {
       if (['line', 'ellipse', 'rect', 'arrow'].includes(t)) drag.p = snap(p, settings, items, cam.z)
@@ -580,7 +591,7 @@ export function useCanvas(E) {
       return
     }
     if (t === 'eraser') {
-      eachSample(e, rect, world, (sample) => erase(d, sample, setGhost))
+      eachSample(e, rect, world, d.sweep)
       if (d.streaming) E.stream('move', d)
       setHover(d.points.at(-1))
       return
