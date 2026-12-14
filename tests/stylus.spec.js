@@ -6,7 +6,7 @@ test('pen arbitration and dispatch cost on a populated document', async ({ page 
   await page.locator('.board').waitFor()
   const result = await page.evaluate(async () => {
     const svg = document.querySelector('.board'),
-      layerCount = () => svg.querySelectorAll(':scope > g > g[data-id]:not([cursor])').length
+      layerCount = () => svg.querySelectorAll(':scope > g > g[data-id]:not([cursor]), :scope > g > g[data-ink-run] > g[data-id]:not([cursor])').length
     const tick = () => new Promise(requestAnimationFrame)
     const emit = (type, id, x, y, kind = 'pen') => {
       const t = performance.now()
@@ -48,7 +48,7 @@ test('pen arbitration and dispatch cost on a populated document', async ({ page 
     await tick()
     await tick()
     times.sort((a, b) => a - b)
-    const item = svg.querySelectorAll(':scope > g > g[data-id]:not([cursor])')
+    const item = svg.querySelectorAll(':scope > g > g[data-id]:not([cursor]), :scope > g > g[data-ink-run] > g[data-id]:not([cursor])')
     return {
       n,
       delta: layerCount() - n,
