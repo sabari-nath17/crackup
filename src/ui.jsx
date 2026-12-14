@@ -342,6 +342,7 @@ export function Selection({ E: e, display }) {
 }
 export function Connections({ E: e, display }) {
   const proto = e.mode === 'Prototype'
+  const codes = e.intent?.screens
   const z = e.cam.z,
     fs = display === e.items ? e.frames : display.filter((o) => o.type === 'frame' && !o.hidden)
   const links = new Map()
@@ -379,6 +380,11 @@ export function Connections({ E: e, display }) {
               <Icon size={19} y={1} strokeWidth="1.65" />
               <text x="28" y={16} fontSize="16" fontFamily="Inter Variable">
                 {String(i + 1).padStart(2, '0')}  {f.name?.slice(0, 26)}
+                {proto && codes?.[f.id]?.code && (
+                  <tspan className="screen-code" dx="8" fill="#8f8c9b" fontSize="13">
+                    {codes[f.id].code}
+                  </tspan>
+                )}
               </text>
             </g>
           )

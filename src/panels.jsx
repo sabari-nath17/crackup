@@ -56,6 +56,7 @@ import { PadPairing } from './padHost'
 import { PencilTest } from './PencilTest'
 import { elements } from './catalog'
 import { kits } from './kits'
+import { screenInfo, setScreen, variantChoices, platforms, themes, breakpoints, limits } from './intent.ts'
 import { devices } from './devices'
 export { devices }
 import { sets } from './sets'
@@ -118,7 +119,7 @@ function Row({ children, icon: Icon, onClick, active, disabled, index }) {
     </Button>
   )
 }
-function Field({ label, value, change, type = 'number', min = 0, max = 1e5 }) {
+function Field({ label, value, change, type = 'number', min = 0, max = 1e5, empty = false, limit }) {
   if (type === 'color')
     return (
       <label>
@@ -135,24 +136,29 @@ function Field({ label, value, change, type = 'number', min = 0, max = 1e5 }) {
         defaultValue={value}
         min={min}
         max={max}
+        maxLength={limit}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') e.target.blur()
+          // Escape discards the edit. A second Escape on the canvas closes the panel.
+          if (e.key === 'Escape') e.target.value = value
+          if (e.key === 'Enter' || e.key === 'Escape') e.target.blur()
         }}
         onBlur={(e) => {
           let v = type === 'number' ? clamp(+e.target.value, min, max) : e.target.value.trim()
-          if (v !== '' && v !== value) change(v)
+          if ((empty || v !== '') && v !== value) change(v)
         }}
       />
     </label>
   )
 }
-function Pick({ label, values, value, change }) {
+function Pick({ label, values, value, change, labels }) {
   return (
     <label>
       {label}
       <select value={value} onChange={(e) => change(e.target.value)}>
         {values.map((v) => (
-          <option key={v}>{v}</option>
+          <option key={v} value={v}>
+            {labels?.[v] ?? v}
+          </option>
         ))}
       </select>
     </label>
@@ -707,6 +713,76 @@ function LayerList({ E: e }) {
     </>
   )
 }
+const platformNames = { web: 'Web', ios: 'iOS', android: 'Android', desktop: 'Desktop', other: 'Other' }
+// Screen metadata lives in project.intent, keyed by frame ID. Each field commit is one undo entry.
+function Screen({ E: e, frame }) {
+  if (!e.intent) return null
+  const s = screenInfo(e.intent, frame)
+  const set = (k) => (v) => e.commit({ intent: setScreen(e.intent, frame.id, { [k]: v }) })
+  const choices = variantChoices(e.intent, e.frames, frame.id)
+  const label = (f) => screenInfo(e.intent, f).code + ' · ' + screenInfo(e.intent, f).name
+  const variant = choices.some((f) => String(f.id) === s.variantOf) ? s.variantOf : ''
+  return (
+    <section className="screen-meta" aria-label="Screen">
+      <h4>
+        Screen <code>{s.code}</code>
+      </h4>
+      <Field label="Screen name" type="text" empty limit={limits.text} value={s.name} change={set('name')} />
+      <Field label="Route" type="text" empty limit={limits.text} value={s.route} change={set('route')} />
+      <Pick
+        label="Platform"
+        values={platforms}
+        labels={platformNames}
+        value={s.platform}
+        change={set('platform')}
+      />
+      <Pick
+        label="Theme"
+        values={themes}
+        labels={{ light: 'Light', dark: 'Dark' }}
+        value={s.theme}
+        change={set('theme')}
+      />
+      <Pick
+        label="Breakpoint"
+        values={breakpoints}
+        labels={{ desktop: 'Desktop', tablet: 'Tablet', mobile: 'Mobile' }}
+        value={s.breakpoint}
+        change={set('breakpoint')}
+      />
+      <Pick
+        label="Variant of"
+        values={['', ...choices.map((f) => String(f.id))]}
+        labels={Object.fromEntries([['', 'None'], ...choices.map((f) => [String(f.id), label(f)])])}
+        value={variant}
+        change={set('variantOf')}
+      />
+      <p>
+        Viewport {s.viewport}
+        {s.device && <> · {s.device}</>}
+      </p>
+      <label className="notes">
+        Notes
+        <textarea
+          key={s.notes}
+          rows={3}
+          maxLength={limits.notes}
+          defaultValue={s.notes}
+          placeholder="Intent, states, open questions"
+          onKeyDown={(ev) => {
+            if (ev.key !== 'Escape') return
+            ev.target.value = s.notes
+            ev.target.blur()
+          }}
+          onBlur={(ev) => {
+            const v = ev.target.value.trim()
+            if (v !== s.notes) set('notes')(v)
+          }}
+        />
+      </label>
+    </section>
+  )
+}
 function Style({ E: e }) {
   const o = e.first
   if (!o) return <p>Select an object to edit its style.</p>
@@ -792,6 +868,7 @@ function Style({ E: e }) {
           ))}
         </div>
       )}
+      {frame && one && <Screen E={e} frame={o} />}
       {frame && (
         <>
           {o.unit && (

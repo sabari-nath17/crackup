@@ -22,6 +22,7 @@ import {
 import { Scene, Scenery, Item, lines, FontProvider, Layout, InkLayer, ordered } from './art'
 import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
 import { Panel } from './panels'
+import { ensureScreens } from './intent.ts'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
@@ -212,7 +213,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       [items, selectedIds],
     ),
     first = selected[0],
-    frames = useMemo(() => items.filter((o) => o.type === 'frame' && !o.hidden), [items])
+    frames = useMemo(() => items.filter((o) => o.type === 'frame' && !o.hidden), [items]),
+    // Older projects get codes on their next edit. Until then they are derived.
+    intent = useMemo(() => (guest ? null : ensureScreens(project)), [project.intent, items])
   const camera = useCamera(canvas, cam, setCam, settings.step, locked, !!editor)
   camera.live.preview = guest?.send
   const world = (p) => {
@@ -271,7 +274,13 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     history.past.push(project)
     if (history.past.length > 100) history.past.shift()
     history.future = []
-    save({ ...project, ...changes, updated: Date.now() })
+    const next = { ...project, ...changes, updated: Date.now() }
+    // New, pasted or duplicated frames get screen codes in the same undo entry.
+    // Opening a sketch never writes, so an untouched sample stays in sync. Codes
+    // shown before the first edit come from the previous state, so they hold.
+    if (changes.items || changes.intent)
+      next.intent = ensureScreens({ ...next, intent: changes.intent || intent || project.intent })
+    save(next)
   }
   function travel(from, to) {
     if (guest) {
@@ -639,6 +648,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     related,
     project,
     frames,
+    intent,
     settings,
     prefs,
     patch,

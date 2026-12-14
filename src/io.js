@@ -1,3 +1,4 @@
+import { validIntent } from './intent.ts'
 const backupKey = 'crackup.projects.v1'
 const recoveryKey = 'crackup.pending.v1'
 let recovered
@@ -203,6 +204,8 @@ const reservedKeys = new Set([
   'xlinkHref',
 ])
 const fileLimit = 100 * 1024 * 1024
+// Shown only as React text or form values, never as attributes or CSS.
+const plainText = new Set(['text', 'name', 'src', 'notes'])
 
 function requireValid(condition) {
   if (!condition) throw new Error('Invalid or unsupported Crackup project.')
@@ -229,7 +232,7 @@ function checkData(value, depth = 0) {
         requireValid(value.type === 'image')
         checkImage(child)
       }
-      if (typeof child === 'string' && key !== 'text' && key !== 'name' && key !== 'src') {
+      if (typeof child === 'string' && !plainText.has(key)) {
         requireValid(!/url\s*\(|javascript\s*:/i.test(child))
       }
       checkData(child, depth + 1)
@@ -298,6 +301,8 @@ export function validateProject(project) {
   for (const count of [project.guides?.rows, project.guides?.columns]) {
     if (count != null) requireValid(Number.isInteger(count) && count >= 0 && count <= 1000)
   }
+  // Projects from before intent omit it. Newer schema versions are refused.
+  if (project.intent != null) requireValid(validIntent(project.intent))
   checkData(project)
   const ids = new Set()
   for (const item of project.items) {

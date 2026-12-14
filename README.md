@@ -32,6 +32,16 @@ Select several files with **Insert image**, drop them onto the canvas or paste m
 
 Open the sketch title and choose **Image thumbnails** to jump to a photo. Unlock the canvas to let the view move. Individual photos still insert immediately. The same workflow is available on a paired iPad in **Studio**.
 
+## Describe a screen
+
+1. Select a frame and open **Style**. The **Screen** section shows the frame's permanent code, such as `SCR-002`. Codes are assigned when a frame is created, pasted or duplicated and are never reused, even after you delete the frame.
+2. Enter a screen name and route, then pick the platform, theme and breakpoint. Leave the name empty to use the frame name. The viewport and device come from the frame.
+3. To mark a responsive version, choose the main screen in **Variant of**. A screen cannot be a variant of itself or of its own variants.
+4. Add notes about intent, states or open questions. Each field you change is one undo step. Press Escape to discard the edit in a field.
+5. Switch to **Prototype** to see each screen's code next to its frame label.
+
+Screen details are saved with the sketch and included in the `.crackup` file. Sketches made before screen codes existed open normally. Their frames get codes in canvas order.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.
@@ -87,6 +97,7 @@ Use HTTPS for iPad testing. A plain LAN address may lack Web Crypto, service wor
 
 ```sh
 npm test
+npm run typecheck
 npx playwright install webkit
 npm run test:browser
 # With a production preview running on port 4173
