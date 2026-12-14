@@ -354,6 +354,7 @@ const known = new Set([
   'references',
   'links',
   'acks',
+  'redactions', // M6
   ...Object.keys(entityLists),
   ...plainLists,
 ])
@@ -1085,6 +1086,16 @@ function annotationOk(o: Raw) {
   )
 }
 
+/** Next redaction code number: past every code held, so a code is never reused. */
+export function nextRedactionNumber(list: { code?: string }[]): number {
+  let n = 0
+  for (const r of list) {
+    const m = /^RED-(\d{3,6})$/.exec(r.code || '')
+    if (m && +m[1] > n) n = +m[1]
+  }
+  return n + 1
+}
+
 /** Type check for one stored redaction (M6). */
 function redactionOk(o: Raw) {
   return (
@@ -1224,10 +1235,11 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
         if (n > redSeq) redSeq = n
       }
     }
+    const seen = new Set<string>()
     out.redactions = raw.map((o, n) => {
-      const code = (typeof o.code === 'string' && /^RED-\d{3,6}$/.test(o.code))
-        ? o.code
-        : 'RED-' + String(++redSeq).padStart(3, '0')
+      let code = typeof o.code === 'string' && /^RED-\d{3,6}$/.test(o.code) ? o.code : ''
+      if (!code || seen.has(code)) code = 'RED-' + String(++redSeq).padStart(3, '0')
+      seen.add(code)
       return cleanRedaction({ ...o, id: ids[n] }, frames, code)
     })
   }
@@ -1446,6 +1458,13 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   }
   if (raw.acks != null && (!Array.isArray(raw.acks) || raw.acks.length > ackLimit || !raw.acks.every((k) => typeof k === 'string' && k.length <= 300)))
     return false
+  // M6: redactions are records keyed by ID. Before v4 they were reserved loose records.
+  if (raw.redactions != null) {
+    if (!Array.isArray(raw.redactions) || raw.redactions.length > limits.list) return false
+    for (const o of raw.redactions) {
+      if (!plain(o) || !str(o.id, limits.id) || ((v as number) >= 4 && !redactionOk(o))) return false
+    }
+  }
   if (raw.groups != null) {
     if (!Array.isArray(raw.groups) || raw.groups.length > limits.list) return false
     for (const g of raw.groups) {
@@ -1502,7 +1521,7 @@ export const isCanonical = (i: unknown): i is Intent =>
   kinds.every((k) => Number.isSafeInteger((i.seq as Raw)[k])) &&
   plain(i.screens) &&
   plain(i.rules) &&
-  ['annotations', 'references', 'links', 'groups', ...Object.keys(entityLists), ...plainLists].every((k) =>
+  ['annotations', 'references', 'links', 'groups', 'redactions', ...Object.keys(entityLists), ...plainLists].every((k) =>
     Array.isArray(i[k]),
   )
 
@@ -2273,6 +2292,20 @@ export function cloneAnnotations(
     )
     notes.set(a.id, copy.id)
   }
+  // M6: a duplicated screen carries its masks, so the copy never exports unredacted.
+  const masks = intent.redactions.filter((r) => screens.has(r.screen))
+  if (masks.length) {
+    let seq = nextRedactionNumber(next.redactions)
+    const copies = masks.map((r) => ({
+      ...r,
+      id: uid(),
+      code: 'RED-' + String(seq++).padStart(3, '0'),
+      screen: screens.get(r.screen) as string,
+      created: now,
+      updated: now,
+    }))
+    next = { ...next, redactions: [...next.redactions, ...copies] }
+  }
   // Links into the copied screen and its annotations follow the copy.
   const links: Link[] = []
   for (const l of intent.links) {
@@ -2981,6 +3014,17 @@ function reservedUpgrade(m: Raw): boolean {
           if (v != null && typeof v !== 'string') return false
           continue
         }
+        if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
+      }
+    }
+  }
+  if (m.redactions != null) {
+    if (!Array.isArray(m.redactions)) return false
+    for (const r of m.redactions) {
+      if (!plain(r)) return false
+      const c = cleanRedaction(r) as unknown as Raw
+      for (const [f, v] of Object.entries(r)) {
+        if (f === 'code') continue // reissued when missing or malformed
         if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
       }
     }

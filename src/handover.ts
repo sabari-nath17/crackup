@@ -1,293 +1,276 @@
-// Handover package builder (Milestone 6): pure ZIP packaging of compiled specs,
-// screens with redactions baked, references, tokens and components. Gates on
-// result.ready. No React or DOM, so Node and MCP can share it.
-// Uses fflate for ZIP generation.
-import { strToU8, zipSync, strFromU8 } from 'fflate'
+// Handover package (Milestone 6): the spec's §15.2 layout as one ZIP, plus a PDF
+// brief. Gated on `result.ready` (no errors, every warning acknowledged, the
+// acknowledgements being persisted in intent.acks). Every raster that leaves is
+// rendered with the screen's masks baked in; the only exception is an explicit,
+// per-export `unredacted` confirmation, which affects "-original" files only.
+// File names come from codes (SCR-001, REF-002) and never from free text.
+import { strToU8, zipSync, type Zippable } from 'fflate'
 import type { CompileResult } from './compiler.ts'
-import type { Intent, Item, ProjectLike } from './intent.ts'
-import { projectRules, ruleConflicts, canonicalIntent } from './intent.ts'
-import { bakeRedactions, redactionsForScreen } from './redact.ts'
+import { canonicalIntent, isOpaqueIntent, projectRules, type Item, type ProjectLike } from './intent.ts'
 import { exportTokens } from './memory.ts'
-import { isRaster } from './safeData.js'
+import { redactionsForScreen, type Redaction } from './redact.ts'
+import { renderLayer, renderScreen, type Rendered } from './screenRender.ts'
 
 export interface PackageOptions {
-  /** Include original (clean) screen PNGs. */
   includeOriginal?: boolean
-  /** Include annotated screen PNGs. */
   includeAnnotated?: boolean
-  /** Include reference PNGs. */
   includeReferences?: boolean
-  /** Include design tokens JSON. */
   includeTokens?: boolean
-  /** Include components (empty directory for now, M9 will fill it). */
   includeComponents?: boolean
-  /** Explicit confirmation for clean exports when redactions exist. */
-  confirmUnredacted?: boolean
+  /** Per-file exclusions by package path, from the panel's file list. */
+  exclude?: string[]
+  /** Explicit confirmation for CLEAN originals (no masks) as an internal copy. Default off. */
+  unredacted?: boolean
+  /** Longest side of exported screen images. */
+  maxSide?: number
 }
 
-export interface PackageFile {
+/** Rasterizers. Injectable so Node tests run without a canvas. */
+export interface Rasterizer {
+  screen(items: Item[], frame: Item, o: { masks: Redaction[]; annotations?: any[]; maxSide?: number }): Promise<Rendered | null>
+  layer(item: Item): Promise<Uint8Array | null>
+}
+export const canvasRasterizer: Rasterizer = { screen: renderScreen, layer: renderLayer }
+
+export interface PlanFile {
   path: string
+  /** Included by the options. Excluded files stay listed so the panel can re-enable them. */
   included: boolean
+  kind: 'doc' | 'data' | 'screen' | 'annotated' | 'reference' | 'folder'
+  /** The SCR or REF code this file is about. */
+  code?: string
 }
-
+export interface PlanScreen {
+  code: string
+  frame: string
+  masks: number
+}
 export interface PackagePlan {
-  files: PackageFile[]
-  redactionStatus: {
-    screensWithRedactions: { screenId: string; code: string; count: number }[]
-    needsConfirmation: boolean
-  }
+  files: PlanFile[]
+  screens: PlanScreen[]
+  /** Screens with masks, for the redaction check. */
+  redacted: PlanScreen[]
+  unredacted: boolean
 }
 
-/** Sanitize a code like "SCR-001" into a safe filename component. Never use free text. */
-function sanitizeCode(code: string): string {
-  return code.replace(/[^A-Za-z0-9-]/g, '_')
+const screenCode = /^SCR-\d{3,6}$/
+const refCode = /^REF-\d{3,6}$/
+/** A code is safe to put in a path only when it is exactly a stable code. */
+export const safeCode = (code: unknown, kind: 'SCR' | 'REF'): string =>
+  typeof code === 'string' && (kind === 'SCR' ? screenCode : refCode).test(code) ? code : ''
+
+const withDefaults = (o: PackageOptions = {}) => ({
+  includeOriginal: true,
+  includeAnnotated: true,
+  includeReferences: true,
+  includeTokens: true,
+  includeComponents: true,
+  exclude: [] as string[],
+  unredacted: false,
+  ...o,
+})
+
+function frameOf(project: ProjectLike, code: string): Item | null {
+  const intent = canonicalIntent(project)
+  const key = Object.keys(intent.screens).find((k) => intent.screens[k].code === code)
+  return (key && project.items.find((o) => o.type === 'frame' && String(o.id) === key)) || null
 }
 
-/** Build the package plan showing what files will be included. */
-export function buildPackagePlan(
-  project: ProjectLike,
-  result: CompileResult,
-  options: PackageOptions = {}
-): PackagePlan {
-  const opts = {
-    includeOriginal: true,
-    includeAnnotated: true,
-    includeReferences: true,
-    includeTokens: true,
-    includeComponents: false,
-    ...options,
+/** What the package will hold. Pure. */
+export function planPackage(project: ProjectLike, result: CompileResult, options: PackageOptions = {}): PackagePlan {
+  const o = withDefaults(options)
+  const intent = canonicalIntent(project)
+  const files: PlanFile[] = []
+  const add = (path: string, kind: PlanFile['kind'], on = true, code?: string) =>
+    files.push({ path, kind, included: on && !o.exclude.includes(path), ...(code ? { code } : {}) })
+  add('README.md', 'doc')
+  add('instructions.md', 'doc')
+  add('intent.json', 'data')
+  add('acceptance-criteria.md', 'doc')
+  add('design-tokens.json', 'data', o.includeTokens)
+  const screens: PlanScreen[] = []
+  for (const t of result.intent.targets || []) {
+    const code = safeCode(t.screenId, 'SCR')
+    const frame = code && frameOf(project, code)
+    if (!frame) continue
+    screens.push({ code, frame: String(frame.id), masks: redactionsForScreen(intent, String(frame.id)).length })
+    add(`screens/${code}-original.png`, 'screen', o.includeOriginal, code)
+    add(`screens/${code}-annotated.png`, 'annotated', o.includeAnnotated, code)
   }
-
-  const files: PackageFile[] = []
-
-  // Core files (always included)
-  files.push({ path: 'README.md', included: true })
-  files.push({ path: 'instructions.md', included: true })
-  files.push({ path: 'intent.json', included: true })
-  files.push({ path: 'acceptance-criteria.md', included: true })
-
-  // Design tokens
-  if (opts.includeTokens) {
-    files.push({ path: 'design-tokens.json', included: true })
+  for (const r of result.intent.references || []) {
+    const code = safeCode(r.code, 'REF')
+    if (code) add(`references/${code}.png`, 'reference', o.includeReferences, code)
   }
-
-  // Screen files
-  const screens = result.intent.targets || []
-  for (const screen of screens) {
-    const code = sanitizeCode(screen.screenId)
-    if (opts.includeOriginal) {
-      files.push({ path: `screens/${code}-original.png`, included: true })
-    }
-    if (opts.includeAnnotated) {
-      files.push({ path: `screens/${code}-annotated.png`, included: true })
-    }
-  }
-
-  // Reference files
-  const references = result.intent.references || []
-  for (const ref of references) {
-    if (opts.includeReferences) {
-      const code = sanitizeCode(ref.code)
-      files.push({ path: `references/${code}.png`, included: true })
-    }
-  }
-
-  // Components directory (placeholder for M9)
-  if (opts.includeComponents) {
-    files.push({ path: 'components/.gitkeep', included: true })
-  }
-
-  // Check redaction status
-  const projectIntent = canonicalIntent(project)
-  const screensWithRedactions = screens
-    .map((s) => {
-      const redactions = redactionsForScreen(projectIntent, s.screenId)
-      return { screenId: s.screenId, code: s.screenId, count: redactions.length }
-    })
-    .filter((s) => s.count > 0)
-
-  const needsConfirmation = screensWithRedactions.length > 0 && opts.includeOriginal && !opts.confirmUnredacted
-
-  return {
-    files,
-    redactionStatus: {
-      screensWithRedactions,
-      needsConfirmation,
-    },
-  }
+  add('components/', 'folder', o.includeComponents)
+  return { files, screens, redacted: screens.filter((s) => s.masks > 0), unredacted: o.unredacted }
 }
 
-/** Build the complete handover package as a ZIP file. Pure apart from rasterization.
- * Gates on result.ready. */
+/** Build the ZIP. Pure apart from rasterization (`raster`). Throws when the
+ * compile result is not ready, so no caller can export around the gate. */
 export async function buildPackage(
   project: ProjectLike,
   result: CompileResult,
-  options: PackageOptions = {}
+  options: PackageOptions = {},
+  raster: Rasterizer = canvasRasterizer,
 ): Promise<Uint8Array> {
-  if (!result.ready) {
-    throw new Error('Cannot build package: compilation has unacknowledged errors or warnings.')
-  }
-
-  const opts = {
-    includeOriginal: true,
-    includeAnnotated: true,
-    includeReferences: true,
-    includeTokens: true,
-    includeComponents: false,
-    ...options,
-  }
-
+  if (!result?.ready) throw new Error('Not ready to hand over: fix the errors and acknowledge the warnings first.')
+  if (isOpaqueIntent(project.intent, project.items)) throw new Error('This sketch is read-only here, so it cannot be handed over.')
+  const o = withDefaults(options)
   const intent = canonicalIntent(project)
-  const items = project.items || []
-
-  // Check redaction confirmation requirement
-  const plan = buildPackagePlan(project, result, options)
-  if (plan.redactionStatus.needsConfirmation) {
-    throw new Error(
-      'Screens have redactions. Confirm exporting clean originals or disable includeOriginal.'
-    )
+  const plan = planPackage(project, result, options)
+  const on = new Set(plan.files.filter((f) => f.included).map((f) => f.path))
+  const mtime = new Date('2000-01-01T00:00:00Z')
+  const files: Zippable = {}
+  const put = (path: string, data: Uint8Array) => {
+    if (on.has(path)) files[path] = [data, { mtime, level: path.endsWith('.png') ? 0 : 6 }]
   }
-
-  // Build file map for ZIP
-  const files: Record<string, Uint8Array> = {}
-
-  // Add README
-  files['README.md'] = strToU8(buildReadme(project, result))
-
-  // Add compiled files
-  files['instructions.md'] = strToU8(result.files['instructions.md'])
-  files['intent.json'] = strToU8(result.files['intent.json'])
-  files['acceptance-criteria.md'] = strToU8(result.files['acceptance-criteria.md'])
-
-  // Add design tokens if requested
-  if (opts.includeTokens) {
-    const rulesOut = projectRules(intent, { proposed: false })
-    const tokens = exportTokens(rulesOut.rules, rulesOut.conflicts)
-    files['design-tokens.json'] = strToU8(JSON.stringify(tokens, null, 2))
+  put('README.md', strToU8(readme(project, result, plan)))
+  put('instructions.md', strToU8(result.files['instructions.md']))
+  put('intent.json', strToU8(result.files['intent.json']))
+  put('acceptance-criteria.md', strToU8(result.files['acceptance-criteria.md']))
+  if (o.includeTokens) {
+    const rules = projectRules(intent, { proposed: false })
+    put('design-tokens.json', strToU8(JSON.stringify(exportTokens(rules.rules, rules.conflicts), null, 2) + '\n'))
   }
-
-  // Add screen images
-  const screens = result.intent.targets || []
-  for (const screen of screens) {
-    const frameId = screen.screenId
-    const frame = items.find((item) => String(item.id) === frameId && item.type === 'frame')
-    if (!frame) continue
-
-    const image = items.find((item) => item.parent === frame.id && isRaster(item))
-    if (!image || !image.data) continue
-
-    const code = sanitizeCode(screen.screenId)
-    const redactions = redactionsForScreen(intent, frameId)
-
-    // Original (clean or redacted)
-    if (opts.includeOriginal) {
-      const originalData = redactions.length > 0
-        ? await bakeRedactions(image.data as string, redactions, frame.w, frame.h)
-        : (image.data as string)
-      files[`screens/${code}-original.png`] = dataURLToUint8Array(originalData)
+  // Annotations the compiled spec speaks about, by code.
+  const inSpec = new Set<string>([
+    ...(result.intent.changes || []).map((c) => c.code),
+    ...(result.intent.preserve || []).map((p) => (p as { code?: string }).code || ''),
+  ])
+  for (const s of plan.screens) {
+    const frame = project.items.find((i) => String(i.id) === s.frame)!
+    const masks = redactionsForScreen(intent, s.frame)
+    const wantOriginal = on.has(`screens/${s.code}-original.png`)
+    const wantAnnotated = on.has(`screens/${s.code}-annotated.png`)
+    if (wantOriginal) {
+      // Masks are baked unless this export was explicitly confirmed as a clean internal copy.
+      const r = await raster.screen(project.items, frame, { masks: o.unredacted ? [] : masks, maxSide: o.maxSide })
+      if (r) put(`screens/${s.code}-original.png`, r.png)
     }
-
-    // Annotated (with annotation overlays and redactions)
-    if (opts.includeAnnotated) {
-      // For now, same as original since we don't render annotation overlays yet
-      // M6 contract says "annotation overlay rendered for the annotated version only"
-      // This would need canvas overlay rendering logic from the main app
-      const annotatedData = redactions.length > 0
-        ? await bakeRedactions(image.data as string, redactions, frame.w, frame.h)
-        : (image.data as string)
-      files[`screens/${code}-annotated.png`] = dataURLToUint8Array(annotatedData)
+    if (wantAnnotated) {
+      const notes = intent.annotations.filter((a) => a.screen === s.frame && inSpec.has(a.code))
+      // The annotated image never opts out of masks.
+      const r = await raster.screen(project.items, frame, { masks, annotations: notes, maxSide: o.maxSide })
+      if (r) put(`screens/${s.code}-annotated.png`, r.png)
     }
   }
-
-  // Add reference images
-  if (opts.includeReferences) {
-    const references = result.intent.references || []
-    for (const ref of references) {
-      const refItem = intent.references?.find((r: any) => r.code === ref.code)
-      if (!refItem) continue
-
-      const layer = items.find((item) => String(item.id) === refItem.item)
-      if (!layer) continue
-
-      const image = isRaster(layer) ? layer : items.find((item) => item.parent === layer.id && isRaster(item))
-      if (!image || !image.data) continue
-
-      const code = sanitizeCode(ref.code)
-      files[`references/${code}.png`] = dataURLToUint8Array(image.data as string)
+  for (const f of plan.files) {
+    if (f.kind !== 'reference' || !f.included) continue
+    const ref = intent.references.find((r) => r.code === f.code)
+    const layer = ref && project.items.find((i) => String(i.id) === ref.item)
+    if (!layer) continue
+    if (layer.type === 'frame') {
+      const r = await raster.screen(project.items, layer, { masks: redactionsForScreen(intent, String(layer.id)), maxSide: o.maxSide })
+      if (r) put(f.path, r.png)
+    } else {
+      const png = await raster.layer(layer)
+      if (png) put(f.path, png)
     }
   }
+  // An empty folder, ready for the component library (Milestone 9).
+  if (on.has('components/')) files['components/'] = [new Uint8Array(0), { mtime }]
+  return zipSync(files)
+}
 
-  // Add components placeholder
-  if (opts.includeComponents) {
-    files['components/.gitkeep'] = strToU8('')
+/** The PDF brief: the instructions, then each screen's annotated image, masks baked. */
+export async function buildBrief(
+  project: ProjectLike,
+  result: CompileResult,
+  options: PackageOptions = {},
+  raster: Rasterizer = canvasRasterizer,
+): Promise<Blob> {
+  if (!result?.ready) throw new Error('Not ready to hand over: fix the errors and acknowledge the warnings first.')
+  const intent = canonicalIntent(project)
+  const plan = planPackage(project, result, options)
+  const { jsPDF } = await import('jspdf')
+  const pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true })
+  const W = pdf.internal.pageSize.getWidth(),
+    H = pdf.internal.pageSize.getHeight(),
+    M = 40
+  // The built-in PDF fonts hold Latin-1 only, so anything else becomes "?".
+  const latin = (s: string) => s.replace(/[^\x09\x0a\x20-\x7e\xa0-\xff]/g, '?')
+  let y = M
+  const line = (text: string, size = 10, bold = false) => {
+    pdf.setFont('helvetica', bold ? 'bold' : 'normal')
+    pdf.setFontSize(size)
+    for (const l of pdf.splitTextToSize(latin(text), W - 2 * M) as string[]) {
+      if (y > H - M) {
+        pdf.addPage()
+        y = M
+      }
+      pdf.text(l, M, y)
+      y += size * 1.4
+    }
   }
-
-  // Create ZIP
-  return zipSync(files, { level: 6 })
-}
-
-/** Convert data URL to Uint8Array. */
-function dataURLToUint8Array(dataURL: string): Uint8Array {
-  const base64 = dataURL.split(',')[1]
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
+  line('Handover brief', 18, true)
+  line(`Mode: ${result.mode}`, 10)
+  y += 8
+  for (const l of result.files['instructions.md'].split('\n').slice(0, 800)) line(l.replace(/^#+\s*/, ''), /^#/.test(l) ? 12 : 10, /^#/.test(l))
+  const inSpec = new Set<string>([
+    ...(result.intent.changes || []).map((c) => c.code),
+    ...(result.intent.preserve || []).map((p) => (p as { code?: string }).code || ''),
+  ])
+  for (const s of plan.screens) {
+    const frame = project.items.find((i) => String(i.id) === s.frame)!
+    const notes = intent.annotations.filter((a) => a.screen === s.frame && inSpec.has(a.code))
+    const r = await raster.screen(project.items, frame, {
+      masks: redactionsForScreen(intent, s.frame),
+      annotations: notes,
+      maxSide: 1600,
+    })
+    if (!r) continue
+    pdf.addPage()
+    y = M
+    line(s.code + ' annotated', 14, true)
+    const k = Math.min((W - 2 * M) / r.width, (H - y - M) / r.height)
+    pdf.addImage(r.png, 'PNG', M, y, r.width * k, r.height * k, s.code, 'FAST')
   }
-  return bytes
+  return pdf.output('blob')
 }
 
-/** Build README content for the package. Escapes free text per sink contract. */
-function buildReadme(project: ProjectLike, result: CompileResult): string {
-  const projectName = mdLine((project as any).name || 'Untitled')
-  const mode = result.mode
-
-  return `# ${projectName}
-
-Visual direction handover package, compiled in ${mode} mode.
-
-## Contents
-
-- \`instructions.md\` — Implementation instructions grouped by screen and annotation
-- \`intent.json\` — Machine-readable design intent graph
-- \`acceptance-criteria.md\` — Verification checklist
-- \`design-tokens.json\` — W3C design tokens
-- \`screens/\` — Screen images (original and annotated with redactions applied)
-- \`references/\` — Visual reference images
-- \`components/\` — Component specifications (placeholder for Milestone 9)
-
-## Notes
-
-- All screen exports have redactions baked in (no opt-out).
-- Codes like SCR-001, ANN-004, REF-002 appear identically in all files and on the canvas.
-- For responsive specifications, see the \`responsive\` section in intent.json.
-
-## Usage
-
-Share this package with AI coding agents via:
-- Direct file upload to Claude Code, Cursor, or similar tools
-- MCP server connectivity (see Milestone 8)
-- Copy instructions.md and acceptance-criteria.md into a chat prompt
-
-Generated by Crackup visual direction workspace.
-`
+/** README for the package. Free text is escaped; codes and counts are plain. */
+function readme(project: ProjectLike, result: CompileResult, plan: PackagePlan): string {
+  const name = md((project as { name?: unknown }).name || 'Untitled')
+  const list = plan.files.filter((f) => f.included).map((f) => '- `' + f.path + '`')
+  const masks = plan.redacted.map((s) => `- ${s.code}: ${s.masks} redaction${s.masks > 1 ? 's' : ''}`)
+  return [
+    `# ${name}`,
+    '',
+    `Visual direction handover, compiled in ${result.mode} mode.`,
+    '',
+    '## Contents',
+    '',
+    ...list,
+    '',
+    '## Redaction',
+    '',
+    plan.unredacted
+      ? '**Internal copy.** The `-original.png` files in this package are NOT redacted. Do not share it outside the team. The `-annotated.png` files are redacted.'
+      : 'Every screen image in this package has its redactions baked in.',
+    ...(masks.length ? ['', ...masks] : []),
+    '',
+    '## Codes',
+    '',
+    'Codes such as SCR-001, ANN-004 and REF-002 mean the same in every file and on the canvas.',
+    '',
+  ].join('\n')
 }
 
-/** Escape text for Markdown output per M4 sink contract. */
-function mdLine(text: string): string {
-  return String(text || '')
-    .replace(/[\\`*_{}[\]()#+\-!<>|]/g, '\\$&')
-    .replace(/\n/g, ' ')
-    .slice(0, 500)
+/** Escape free text for a Markdown line (the M4 sink contract). */
+function md(text: unknown): string {
+  return String(text ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\\`*_{}[\]()#+\-!<>|&]/g, '\\$&')
+    .slice(0, 200)
 }
 
-/** Download a ZIP file in the browser. */
-export function downloadZIP(filename: string, data: Uint8Array): void {
-  const blob = new Blob([data as any], { type: 'application/zip' })
+/** Download bytes or a blob in the browser. */
+export function download(name: string, data: Uint8Array | Blob, type = 'application/zip'): void {
+  const blob = data instanceof Blob ? data : new Blob([data as BlobPart], { type })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename
+  a.download = name
   a.click()
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

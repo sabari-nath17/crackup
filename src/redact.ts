@@ -1,197 +1,192 @@
-// Redaction system (Milestone 6): blur or solid masks drawn over screens,
-// stored as normalized regions, and baked into every exported PNG.
-// Pure helpers only. No React or DOM, so the compiler and MCP can share it.
-import { type Item, type Intent, type Redaction } from './intent.ts'
-import { clamp } from './model.js'
-import { isRaster } from './safeData.js'
+// Redaction (Milestone 6): blur or solid masks drawn over a screen, stored in
+// intent.redactions as regions normalized to the frame, exactly like annotation
+// regions. Because they are frame-relative they follow the frame through move,
+// resize, rotate and duplicate; crop and replace of the screenshot inside the
+// frame leave the mask on the same part of the frame (a conservative choice).
+//
+// This file is pure: no React, no DOM at import time. `redactRGBA` is the one
+// place pixels are changed, and every exporter (the handover ZIP, the PDF brief,
+// the Export panel's PNG/ZIP/PDF through the export SVG, later MCP get_screen)
+// reaches it or its SVG twin (`maskPlan`), so a mask is never skipped by a path.
+import { type Intent, type Redaction, limits, nextRedactionNumber } from './intent.ts'
+import { clamp, uid } from './model.js'
 
 export type RedactionStyle = 'blur' | 'solid'
 export type { Redaction }
+export type Region = [number, number, number, number]
+
+export const maskStyles: RedactionStyle[] = ['blur', 'solid']
+/** Smallest region worth keeping, as a fraction of the frame (a stray click). */
+export const minMask = 0.004
 
 /** Normalize and clamp a redaction region to 0..1. */
-export function normalizeRedactionRegion(region: [number, number, number, number]): [number, number, number, number] {
-  const [x, y, w, h] = region
-  // Clamp position to [0, 1]
-  const nx = clamp(0, x, 1)
-  const ny = clamp(0, y, 1)
-  // Clamp size so position + size doesn't exceed 1
-  const maxW = 1 - nx
-  const maxH = 1 - ny
-  const nw = clamp(0, w, maxW)
-  const nh = clamp(0, h, maxH)
+export function normalizeRedactionRegion(region: Region): Region {
+  const [x, y, w, h] = (Array.isArray(region) ? region : [0, 0, 0, 0]).map((n) =>
+    typeof n === 'number' && Number.isFinite(n) ? n : 0,
+  )
+  const nx = clamp(x, 0, 1) as number
+  const ny = clamp(y, 0, 1) as number
+  const nw = clamp(w, 0, 1 - nx) as number
+  const nh = clamp(h, 0, 1 - ny) as number
   return [+nx.toFixed(6), +ny.toFixed(6), +nw.toFixed(6), +nh.toFixed(6)]
 }
 
-/** Add a new redaction. Throws IntentCapacity on budget exhaustion. */
+const capacity = () =>
+  Object.assign(new Error('This sketch holds as many redactions as it can. Remove some first.'), {
+    name: 'IntentCapacity',
+  })
+
+/** Add a redaction. A region too small to hide anything returns `intent` unchanged. */
 export function addRedaction(
   intent: Intent,
   screen: string,
-  region: [number, number, number, number],
+  region: Region,
   style: RedactionStyle,
-  now = Date.now()
+  now = Date.now(),
 ): Intent {
   const redactions = intent.redactions || []
-  const seq = intent.seq || { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0, CMP: 0 }
-
-  // Check budget
-  const cost = redactions.length + 1
-  if (cost > 10000) {
-    const e = new Error('Redaction limit reached.')
-    ;(e as any).code = 'IntentCapacity'
-    throw e
-  }
-
-  const id = 'redaction-' + (redactions.length + 1)
-  const code = 'RED-' + String(redactions.length + 1).padStart(3, '0')
-
+  const r = normalizeRedactionRegion(region)
+  if (r[2] < minMask || r[3] < minMask) return intent
+  if (redactions.length >= limits.list) throw capacity()
   const redaction: Redaction = {
-    id,
-    code,
+    id: uid(),
+    code: 'RED-' + String(nextRedactionNumber(redactions)).padStart(3, '0'),
     screen,
-    region: normalizeRedactionRegion(region),
-    style,
+    region: r,
+    style: style === 'solid' ? 'solid' : 'blur',
     created: now,
     updated: now,
   }
-
-  return {
-    ...intent,
-    redactions: [...redactions, redaction],
-  }
+  return { ...intent, redactions: [...redactions, redaction] }
 }
 
-/** Update a redaction. */
+/** Change a redaction's region or style. Unchanged input returns `intent`. */
 export function setRedaction(
   intent: Intent,
   id: string,
   patch: Partial<Pick<Redaction, 'region' | 'style'>>,
-  now = Date.now()
+  now = Date.now(),
 ): Intent {
   const redactions = intent.redactions || []
   const idx = redactions.findIndex((r) => r.id === id)
   if (idx < 0) return intent
-
   const r = redactions[idx]
-  const updated = {
-    ...r,
-    ...(patch.region ? { region: normalizeRedactionRegion(patch.region) } : {}),
-    ...(patch.style ? { style: patch.style } : {}),
-    updated: now,
-  }
-
-  return {
-    ...intent,
-    redactions: [...redactions.slice(0, idx), updated, ...redactions.slice(idx + 1)],
-  }
+  const region = patch.region ? normalizeRedactionRegion(patch.region) : r.region
+  const style = patch.style === 'blur' || patch.style === 'solid' ? patch.style : r.style
+  if (region.every((n, i) => n === r.region[i]) && style === r.style) return intent
+  if (region[2] < minMask || region[3] < minMask) return intent
+  const next = redactions.slice()
+  next[idx] = { ...r, region, style, updated: now }
+  return { ...intent, redactions: next }
 }
 
-/** Remove a redaction. */
 export function removeRedaction(intent: Intent, id: string): Intent {
-  const redactions = intent.redactions || []
-  return {
-    ...intent,
-    redactions: redactions.filter((r) => r.id !== id),
-  }
+  const redactions = (intent.redactions || []).filter((r) => r.id !== id)
+  return redactions.length === (intent.redactions || []).length ? intent : { ...intent, redactions }
 }
 
-/** Get redactions for a specific screen. */
+/** Redactions of one screen (frame ID), in stored order. */
 export function redactionsForScreen(intent: Intent | undefined, screen: string): Redaction[] {
-  if (!intent?.redactions) return []
-  return intent.redactions.filter((r) => r.screen === screen)
+  return (intent?.redactions || []).filter((r) => r.screen === screen)
 }
 
-/** Bake redactions into a screen image. Pure apart from Canvas rasterization.
- * Returns a data URL of the redacted image. */
-export async function bakeRedactions(
-  imageData: string,
-  redactions: Redaction[],
+/** Pixel box of a region on a width × height image, rounded OUTWARD so a mask
+ * always covers every pixel the region touches, whatever the scale. */
+export function maskBox(region: Region, width: number, height: number) {
+  const [x, y, w, h] = normalizeRedactionRegion(region)
+  const eps = 1e-6
+  const x0 = clamp(Math.floor(x * width + eps), 0, width) as number
+  const y0 = clamp(Math.floor(y * height + eps), 0, height) as number
+  const x1 = clamp(Math.ceil((x + w) * width - eps), 0, width) as number
+  const y1 = clamp(Math.ceil((y + h) * height - eps), 0, height) as number
+  return { x0, y0, x1: Math.max(x0, x1), y1: Math.max(y0, y1) }
+}
+
+/** Block size of a blur mask: coarse enough that text at the image's own scale
+ * cannot be read, never finer than 12 px or a fifth of the mask's short side. */
+export function blurBlock(boxW: number, boxH: number, width: number, height: number) {
+  return Math.max(12, Math.round(Math.max(width, height) / 80), Math.round(Math.min(boxW, boxH) / 5))
+}
+
+/** Apply masks to RGBA pixels in place. `solid` paints opaque black. `blur`
+ * replaces each block of the mask with its average colour (transparent pixels
+ * count as white), using only pixels inside the mask, and ends fully opaque. */
+export function redactRGBA(
+  data: Uint8ClampedArray | Uint8Array,
   width: number,
-  height: number
-): Promise<string> {
-  if (!redactions.length) return imageData
-
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => {
-      const canvas = document.createElement('canvas')
-      canvas.width = width
-      canvas.height = height
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return reject(new Error('Canvas context unavailable'))
-
-      // Draw original image
-      ctx.drawImage(img, 0, 0, width, height)
-
-      // Apply each redaction
-      for (const r of redactions) {
-        const [nx, ny, nw, nh] = r.region
-        const x = nx * width
-        const y = ny * height
-        const w = nw * width
-        const h = nh * height
-
-        if (r.style === 'blur') {
-          // For blur, we extract the region, blur it, and put it back
-          const regionData = ctx.getImageData(x, y, w, h)
-          const blurred = applyBoxBlur(regionData, 20) // 20px blur radius
-          ctx.putImageData(blurred, x, y)
-        } else {
-          // Solid mask - fill with black
-          ctx.fillStyle = '#000000'
-          ctx.fillRect(x, y, w, h)
+  height: number,
+  masks: { region: Region; style: RedactionStyle }[],
+): number {
+  let applied = 0
+  for (const m of masks) {
+    const { x0, y0, x1, y1 } = maskBox(m.region, width, height)
+    const bw = x1 - x0,
+      bh = y1 - y0
+    if (bw <= 0 || bh <= 0) continue
+    applied++
+    if (m.style === 'solid') {
+      for (let y = y0; y < y1; y++) {
+        let i = (y * width + x0) * 4
+        for (let x = x0; x < x1; x++, i += 4) {
+          data[i] = data[i + 1] = data[i + 2] = 0
+          data[i + 3] = 255
         }
       }
-
-      resolve(canvas.toDataURL('image/png'))
+      continue
     }
-    img.onerror = () => reject(new Error('Failed to load image for redaction'))
-    img.src = imageData
-  })
-}
-
-/** Simple box blur implementation for redaction. */
-function applyBoxBlur(imageData: ImageData, radius: number): ImageData {
-  const { data, width, height } = imageData
-  const output = new ImageData(width, height)
-  const r = Math.floor(radius)
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      let tr = 0, tg = 0, tb = 0, ta = 0, count = 0
-
-      for (let dy = -r; dy <= r; dy++) {
-        for (let dx = -r; dx <= r; dx++) {
-          const sx = x + dx
-          const sy = y + dy
-          if (sx >= 0 && sx < width && sy >= 0 && sy < height) {
-            const i = (sy * width + sx) * 4
-            tr += data[i]
-            tg += data[i + 1]
-            tb += data[i + 2]
-            ta += data[i + 3]
-            count++
+    const b = blurBlock(bw, bh, width, height)
+    for (let by = y0; by < y1; by += b) {
+      for (let bx = x0; bx < x1; bx += b) {
+        const ex = Math.min(bx + b, x1),
+          ey = Math.min(by + b, y1)
+        let r = 0,
+          g = 0,
+          bl = 0
+        for (let y = by; y < ey; y++) {
+          let i = (y * width + bx) * 4
+          for (let x = bx; x < ex; x++, i += 4) {
+            const a = data[i + 3]
+            r += (data[i] * a + 255 * (255 - a)) / 255
+            g += (data[i + 1] * a + 255 * (255 - a)) / 255
+            bl += (data[i + 2] * a + 255 * (255 - a)) / 255
+          }
+        }
+        const n = (ex - bx) * (ey - by)
+        const R = Math.round(r / n),
+          G = Math.round(g / n),
+          B = Math.round(bl / n)
+        for (let y = by; y < ey; y++) {
+          let i = (y * width + bx) * 4
+          for (let x = bx; x < ex; x++, i += 4) {
+            data[i] = R
+            data[i + 1] = G
+            data[i + 2] = B
+            data[i + 3] = 255
           }
         }
       }
-
-      const i = (y * width + x) * 4
-      output.data[i] = tr / count
-      output.data[i + 1] = tg / count
-      output.data[i + 2] = tb / count
-      output.data[i + 3] = ta / count
     }
   }
-
-  return output
+  return applied
 }
 
-/** Redactions follow their screen through move, resize, rotate, crop and replace
- * like annotations do. This helper returns the redactions that should be shown
- * for a frame, accounting for orphaned state. */
-export function activeRedactions(intent: Intent | undefined, items: Item[], screenId: string): Redaction[] {
-  if (!intent?.redactions) return []
-  const frame = items.find((item) => String(item.id) === screenId && item.type === 'frame')
-  if (!frame) return []
-
-  return intent.redactions.filter((r) => r.screen === screenId)
+/** Bake masks into one raster data URL, at the image's own resolution. Returns
+ * a PNG data URL. Browser only (canvas); the pixel work is `redactRGBA`. */
+export async function bakeRedactions(src: string, masks: { region: Region; style: RedactionStyle }[]): Promise<string> {
+  if (!masks.length) return src
+  const bitmap = await createImageBitmap(await (await fetch(src)).blob())
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) throw new Error('Cannot allocate a canvas for redaction.')
+    ctx.drawImage(bitmap, 0, 0)
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    redactRGBA(pixels.data, canvas.width, canvas.height, masks)
+    ctx.putImageData(pixels, 0, 0)
+    return canvas.toDataURL('image/png')
+  } finally {
+    bitmap.close?.()
+  }
 }

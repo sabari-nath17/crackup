@@ -185,7 +185,7 @@ export function CompilePanel({ E: e }) {
       </div>
 
       {/* Handover controls (M6) */}
-      {result && <HandoverControls E={e} result={result} />}
+      {result && <HandoverControls E={e} result={result} options={options} />}
     </section>
   )
 }

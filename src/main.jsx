@@ -50,6 +50,8 @@ import {
   limits,
 } from './intent.ts'
 import { NoteLayer, ActionBar } from './annotations'
+import { MaskLayer, MaskExport } from './redactions' // M6
+import { addRedaction, setRedaction, removeRedaction } from './redact.ts' // M6
 import { RefLayer, LinkBar, ScreenHalos } from './refs'
 import { linkIndex, focusSet } from './references.ts'
 import '@fontsource-variable/caveat'
@@ -226,6 +228,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       editorLive.current.alive = false
     }
   }, [])
+  const [mask, setMask] = useState(null) // M6: the selected redaction
   const [note, setNote] = useState(null),
     [draft, setDraft] = useState(null),
     [linkDraft, setLinkDraft] = useState(null)
@@ -308,6 +311,10 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   useEffect(() => {
     if (!note && panel === 'annotation') setPanel(null)
   }, [note])
+  // M6: a selected redaction is dropped when artwork is selected or the mask is gone.
+  useEffect(() => {
+    if (mask && (ids.length || !intent?.redactions.some((r) => r.id === mask))) setMask(null)
+  }, [ids, intent])
   const camera = useCamera(canvas, cam, setCam, settings.step, locked, !!editor)
   camera.live.preview = guest?.send
   const world = (p) => {
@@ -442,10 +449,11 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     }
     select([])
     setNote(null)
+    setMask(null)
     setDraft(null)
     setLinkDraft(null)
     target(null)
-    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile'].includes(panel)) setPanel(null)
+    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile', 'masks'].includes(panel)) setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)
@@ -526,6 +534,41 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     const next = removeAnnotation(intent, id)
     if (next !== intent) commit({ intent: next })
     setNote(null)
+  }
+  // M6: redactions. One undo entry each, through the same guarded commit.
+  function selectMask(id) {
+    setMask(id)
+    if (!id) return
+    select([])
+    setNote(null)
+    setPanel('masks')
+  }
+  function addMask(frameId, region) {
+    if (!intent) return notify(readOnly || readOnlyMessages.newer)
+    try {
+      const next = addRedaction(intent, frameId, region, settings.maskStyle === 'solid' ? 'solid' : 'blur')
+      if (next === intent) return
+      const made = next.redactions[next.redactions.length - 1]
+      if (commit({ intent: next })) setMask(made.id)
+    } catch (error) {
+      notify(error.message)
+    }
+  }
+  function editMask(id, changes) {
+    if (!intent) return
+    const next = setRedaction(intent, id, changes)
+    if (next !== intent) commit({ intent: next })
+  }
+  function deleteMask(id) {
+    if (!intent) return
+    const next = removeRedaction(intent, id)
+    if (next !== intent) commit({ intent: next })
+    setMask(null)
+  }
+  function jumpMask(m) {
+    const f = frames.find((f) => String(f.id) === m.screen)
+    if (f && !locked) fit([f])
+    selectMask(m.id)
   }
   function jumpNote(a) {
     const f = frames.find((f) => String(f.id) === a.screen)
@@ -1196,6 +1239,14 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     editNote,
     deleteNote,
     jumpNote,
+    mask, // M6
+    selectMask,
+    addMask,
+    editMask,
+    deleteMask,
+    jumpMask,
+    showMasks: settings.masks !== false,
+    maskStyle: settings.maskStyle === 'solid' ? 'solid' : 'blur',
     draft,
     setDraft,
     openDraft,
@@ -1331,6 +1382,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       } else if (['delete', 'backspace'].includes(k) && note) {
         e.preventDefault()
         deleteNote(note)
+      } else if (['delete', 'backspace'].includes(k) && mask) {
+        e.preventDefault()
+        deleteMask(mask)
       }
       if (k.startsWith('arrow') && ids.length) {
         e.preventDefault()
@@ -1360,7 +1414,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         t: 'text',
         a: 'arrow',
         n: 'annotate',
+        x: 'redact', // M6
       }[k]
+      if (t === 'redact' && (guest || !intent)) t = null // M6
       if (t) selectTool(t)
       if (k === 'f') focusOn()
       if (k === '0' && !locked) fit()
@@ -1478,6 +1534,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
                 <Scene items={display} mask={settings.mask} guides={settings} trail={ghost?.trail} />
               )}
               {/* Frame labels, hotspots and links stay above annotation badges. */}
+              <MaskLayer E={E} display={display} ghost={ghost} />
               <NoteLayer E={E} display={display} ghost={ghost} />
               <RefLayer E={E} display={display} />
               <ScreenHalos E={E} display={display} />
@@ -1584,6 +1641,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         <svg ref={exportNode} className="exportArt" xmlns="http://www.w3.org/2000/svg">
           <Scenery />
           <Scene items={items} mask={settings.mask} scope="exp" />
+          <MaskExport items={items} intent={intent} mask={settings.mask} />
         </svg>
       )}
     </main>

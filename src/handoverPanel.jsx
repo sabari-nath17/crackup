@@ -1,176 +1,165 @@
-// Handover panel (Milestone 6): extends Compile with packaging, redaction preview,
-// file inclusion controls, and ZIP download. Gates on result.ready.
-import React, { useState, useMemo } from 'react'
+// Handover controls (Milestone 6), part of the Compile panel: the package file
+// list with include/exclude, the redaction check with a baked preview, Copy
+// Markdown, Download ZIP and the PDF brief. Everything here is gated on
+// result.ready, which already counts the acknowledgements stored in intent.acks.
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
-import { Download, FileText, AlertCircle, CheckCircle2, Eye } from 'lucide-react'
-import { buildPackage, buildPackagePlan, downloadZIP } from './handover.ts'
-import { canonicalIntent } from './intent.ts'
+import { Download, FileText, CircleAlert, ShieldCheck } from 'lucide-react'
+import { compile } from './compiler.ts'
+import { buildBrief, buildPackage, canvasRasterizer, download, planPackage } from './handover.ts'
+import { redactionsForScreen } from './redact.ts'
 
-export function HandoverControls({ E: e, result }) {
-  const [building, setBuilding] = useState(false)
+export function HandoverControls({ E: e, result, options }) {
+  const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
-  const [includeOriginal, setIncludeOriginal] = useState(true)
-  const [includeAnnotated, setIncludeAnnotated] = useState(true)
-  const [includeReferences, setIncludeReferences] = useState(true)
-  const [includeTokens, setIncludeTokens] = useState(true)
-  const [confirmUnredacted, setConfirmUnredacted] = useState(false)
-  const [showRedactionPreview, setShowRedactionPreview] = useState(false)
+  const [excluded, setExcluded] = useState([])
+  const [clean, setClean] = useState(false)
+  const [preview, setPreview] = useState(null)
+  const [thumbs, setThumbs] = useState({})
+  const urls = useRef([])
+  const opts = useMemo(() => ({ exclude: excluded, unredacted: clean }), [excluded, clean])
+  const plan = useMemo(() => planPackage(e.project, result, opts), [e.project, result, opts])
+  const intent = e.intent
+  const hasMasks = plan.redacted.length > 0
 
-  const options = useMemo(
-    () => ({
-      includeOriginal,
-      includeAnnotated,
-      includeReferences,
-      includeTokens,
-      confirmUnredacted,
-    }),
-    [includeOriginal, includeAnnotated, includeReferences, includeTokens, confirmUnredacted]
-  )
-
-  const plan = useMemo(() => {
-    try {
-      return buildPackagePlan(e.project, result, options)
-    } catch (err) {
-      return null
+  // Baked previews are rendered on demand, by the same code the package uses.
+  useEffect(() => {
+    let live = true
+    const made = []
+    setThumbs({})
+    if (preview) {
+      const s = plan.redacted.find((x) => x.code === preview)
+      const frame = s && e.items.find((i) => String(i.id) === s.frame)
+      if (frame)
+        canvasRasterizer
+          .screen(e.items, frame, { masks: redactionsForScreen(intent, s.frame), maxSide: 900 })
+          .then((r) => {
+            if (!live || !r) return
+            const url = URL.createObjectURL(new Blob([r.png], { type: 'image/png' }))
+            made.push(url)
+            setThumbs({ [preview]: url })
+          })
+          .catch((err) => live && setError(err.message))
     }
-  }, [e.project, result, options])
+    return () => {
+      live = false
+      made.forEach((u) => URL.revokeObjectURL(u))
+    }
+  }, [preview, e.items, intent])
 
-  const handleDownloadZIP = async () => {
-    setBuilding(true)
+  const toggle = (path, on) => setExcluded((list) => (on ? list.filter((p) => p !== path) : [...list, path]))
+  // Recompile at the click, so a result that went stale can never be exported.
+  const fresh = () => {
+    const r = compile(e.project, options)
+    if (!r.ready) throw new Error('The sketch changed and is no longer ready. Review the issues above.')
+    return r
+  }
+  const run = async (name, work) => {
+    setBusy(name)
     setError('')
     try {
-      const data = await buildPackage(e.project, result, options)
-      const projectName = (e.project.name || 'handover').replace(/[^a-z0-9-]/gi, '_')
-      const filename = `${projectName}-${result.mode}.zip`
-      downloadZIP(filename, data)
-      e.notify('Downloaded ' + filename)
+      await work()
     } catch (err) {
-      setError(err.message || 'Failed to build package.')
+      setError(err.message || 'Could not build the handover.')
     } finally {
-      setBuilding(false)
+      setBusy('')
     }
   }
-
-  const handleCopyMarkdown = async () => {
+  const zip = () =>
+    run('zip', async () => {
+      const r = fresh()
+      const data = await buildPackage(e.project, r, opts)
+      const name = `crackup-handover-${r.mode}${clean ? '-internal' : ''}.zip`
+      download(name, data)
+      setClean(false) // A clean copy is confirmed per export, never remembered.
+      e.notify('Downloaded ' + name)
+    })
+  const pdf = () =>
+    run('pdf', async () => {
+      const r = fresh()
+      download(`crackup-brief-${r.mode}.pdf`, await buildBrief(e.project, r, opts), 'application/pdf')
+      e.notify('Downloaded the PDF brief.')
+    })
+  const copy = async () => {
     try {
-      const markdown = result.files['instructions.md'] + '\n\n---\n\n' + result.files['acceptance-criteria.md']
-      await navigator.clipboard.writeText(markdown)
-      e.notify('Copied instructions and acceptance criteria.')
+      await navigator.clipboard.writeText(result.files['instructions.md'] + '\n\n---\n\n' + result.files['acceptance-criteria.md'])
+      e.notify('Copied the instructions and acceptance criteria.')
     } catch {
-      e.notify('Copy is not available here.')
+      e.notify('Copy is not available here. Select the preview text instead.')
     }
   }
-
-  const handleDownloadPDF = () => {
-    e.notify('PDF export arrives in a future update.')
-  }
-
-  if (!result) return null
-
-  const redactionStatus = plan?.redactionStatus
-  const hasRedactions = redactionStatus && redactionStatus.screensWithRedactions.length > 0
+  const ok = result.ready && !busy
 
   return (
     <section className="handover-controls" aria-label="Handover">
-      <h3>Package Export</h3>
-
-      {/* File inclusion options */}
+      <h3>Handover package</h3>
       <fieldset className="handover-files">
-        <legend>Include in package</legend>
-        <label>
-          <input type="checkbox" checked={includeOriginal} onChange={(e) => setIncludeOriginal(e.target.checked)} />
-          Original screen images
-        </label>
-        <label>
-          <input type="checkbox" checked={includeAnnotated} onChange={(e) => setIncludeAnnotated(e.target.checked)} />
-          Annotated screen images
-        </label>
-        <label>
-          <input type="checkbox" checked={includeReferences} onChange={(e) => setIncludeReferences(e.target.checked)} />
-          Reference images
-        </label>
-        <label>
-          <input type="checkbox" checked={includeTokens} onChange={(e) => setIncludeTokens(e.target.checked)} />
-          Design tokens JSON
-        </label>
+        <legend>Files</legend>
+        {plan.files.map((f) => (
+          <label key={f.path} data-path={f.path}>
+            <input type="checkbox" checked={f.included} onChange={(ev) => toggle(f.path, ev.target.checked)} />
+            <code>{f.path}</code>
+          </label>
+        ))}
       </fieldset>
 
-      {/* Redaction status and preview */}
-      {hasRedactions && (
-        <div className="handover-redaction-status">
-          <div className="status-row">
-            <AlertCircle size={16} aria-hidden="true" />
-            <span>
-              {redactionStatus.screensWithRedactions.length} screen{redactionStatus.screensWithRedactions.length > 1 ? 's' : ''} with redactions
-            </span>
-            <Button className="link" onClick={() => setShowRedactionPreview(!showRedactionPreview)}>
-              <Eye size={14} aria-hidden="true" />
-              {showRedactionPreview ? 'Hide' : 'Preview'}
-            </Button>
-          </div>
-
-          {showRedactionPreview && (
-            <ul className="redaction-list">
-              {redactionStatus.screensWithRedactions.map((s) => (
-                <li key={s.screenId}>
-                  {s.code}: {s.count} redaction{s.count > 1 ? 's' : ''}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {includeOriginal && !confirmUnredacted && (
-            <label className="confirm-unredacted">
-              <input type="checkbox" checked={confirmUnredacted} onChange={(e) => setConfirmUnredacted(e.target.checked)} />
-              <span>
-                <strong>Confirm:</strong> Export clean originals (redactions will be baked into exports)
-              </span>
-            </label>
-          )}
-        </div>
-      )}
-
-      {/* File count */}
-      {plan && (
-        <p className="handover-file-count">
-          {plan.files.filter((f) => f.included).length} files will be included in the package.
+      <div className="handover-redaction" aria-label="Redaction check">
+        <p className="status-row">
+          <ShieldCheck size={16} aria-hidden="true" />
+          {hasMasks
+            ? plan.redacted.length + ' screen' + (plan.redacted.length > 1 ? 's' : '') + ' with redactions, baked into every image.'
+            : 'No redactions. Every screen is exported as it is.'}
         </p>
-      )}
+        {hasMasks && (
+          <ul className="redaction-list">
+            {plan.redacted.map((s) => (
+              <li key={s.code} data-redacted={s.code}>
+                <span>
+                  {s.code}: {s.masks} mask{s.masks > 1 ? 's' : ''}
+                </span>
+                <Button className="link" onClick={() => setPreview(preview === s.code ? null : s.code)} aria-expanded={preview === s.code}>
+                  {preview === s.code ? 'Hide preview' : 'Preview'}
+                </Button>
+                {preview === s.code && thumbs[s.code] && <img className="redaction-preview" alt={s.code + ' with redactions applied'} src={thumbs[s.code]} />}
+              </li>
+            ))}
+          </ul>
+        )}
+        {hasMasks && (
+          <label className="confirm-unredacted">
+            <input type="checkbox" checked={clean} onChange={(ev) => setClean(ev.target.checked)} />
+            <span>
+              <strong>Internal copy:</strong> export the <code>-original.png</code> files without redactions. Annotated images stay
+              redacted. Do not share this package.
+            </span>
+          </label>
+        )}
+      </div>
 
-      {/* Error display */}
       {error && (
         <p className="handover-error" role="alert">
-          <AlertCircle size={16} aria-hidden="true" />
+          <CircleAlert size={16} aria-hidden="true" />
           {error}
         </p>
       )}
-
-      {/* Export actions */}
       <div className="handover-actions">
-        <Button
-          className="primary"
-          onClick={handleDownloadZIP}
-          disabled={!result.ready || building || (redactionStatus?.needsConfirmation && !confirmUnredacted)}
-        >
+        <Button className="primary" onClick={zip} disabled={!ok}>
           <Download size={16} aria-hidden="true" />
-          {building ? 'Building…' : 'Download ZIP'}
+          {busy === 'zip' ? 'Building…' : 'Download ZIP'}
         </Button>
-
-        <Button onClick={handleCopyMarkdown} disabled={!result.ready}>
+        <Button onClick={copy} disabled={!result.ready}>
           <FileText size={16} aria-hidden="true" />
           Copy Markdown
         </Button>
-
-        <Button onClick={handleDownloadPDF} disabled={!result.ready}>
+        <Button onClick={pdf} disabled={!ok}>
           <FileText size={16} aria-hidden="true" />
-          PDF Brief
+          {busy === 'pdf' ? 'Building…' : 'PDF brief'}
         </Button>
       </div>
-
       {!result.ready && (
         <p className="handover-note">
-          <AlertCircle size={14} aria-hidden="true" />
-          Resolve compilation errors and acknowledge warnings before exporting.
+          <CircleAlert size={14} aria-hidden="true" />
+          Fix the errors and acknowledge the warnings before handing over.
         </p>
       )}
     </section>

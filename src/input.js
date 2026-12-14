@@ -419,6 +419,35 @@ export function useCanvas(E) {
         return
       }
     }
+    // M6: a redaction's outline, badge or handle moves or resizes it, as for annotations.
+    const maskEl = e.target.closest?.('[data-mask]')
+    if (maskEl && mode === 'Design' && (t === 'select' || t === 'redact') && E.intent) {
+      const m = E.intent.redactions.find((r) => r.id === maskEl.dataset.mask)
+      const frame = m && E.frames.find((f) => String(f.id) === m.screen)
+      if (frame) {
+        e.preventDefault?.()
+        state.last = null
+        E.selectMask(m.id)
+        state.drag = {
+          p,
+          v,
+          cam,
+          rect,
+          tool: 'mask',
+          activeTool: tool,
+          pen,
+          touch,
+          id: e.pointerId,
+          points: [p],
+          ids,
+          start: items,
+          note: m,
+          frame,
+          handle: e.target.dataset?.maskHandle,
+        }
+        return
+      }
+    }
     if (touch && !settings.finger && penTools.includes(t)) t = 'pan'
     const handle = e.target.dataset.handle
     if (handle && t === 'select') t = 'resize'
@@ -462,6 +491,7 @@ export function useCanvas(E) {
       if (!o) {
         select([])
         if (E.note) E.selectNote(null)
+        if (E.mask) E.selectMask(null) // M6
         if (panel === 'style') setPanel(null)
         drag.tool = touch && !locked && !E.multi ? 'pan' : 'box'
         return
@@ -684,7 +714,7 @@ export function useCanvas(E) {
       setGhost({ link: { from: d.p, to: p } })
       return
     }
-    if (t === 'note') {
+    if (t === 'note' || t === 'mask') {
       if (!d.moved) return
       // The drag in the frame's own axes, so rotated frames move as drawn.
       const f = d.frame,
@@ -708,10 +738,10 @@ export function useCanvas(E) {
         h = y1 - y
       }
       d.region = [x, y, w, h]
-      setGhost({ note: { id: d.note.id, region: d.region } })
+      setGhost(t === 'mask' ? { mask: { id: d.note.id, region: d.region } } : { note: { id: d.note.id, region: d.region } })
       return
     }
-    if (t === 'box' || t === 'hotspot' || t === 'annotate') {
+    if (t === 'box' || t === 'hotspot' || t === 'annotate' || t === 'redact') {
       d.box = vector(d.p, p, 'rect')
       setGhost({ box: d.box })
       return
@@ -797,6 +827,25 @@ export function useCanvas(E) {
     }
     if (t === 'note') {
       if (d.region) E.editNote(d.note.id, { region: d.region })
+      return
+    }
+    if (t === 'mask') {
+      if (d.region) E.editMask(d.note.id, { region: d.region })
+      return
+    }
+    if (t === 'redact') {
+      // A mask needs an area: a tap selects nothing and adds nothing.
+      const z = d.cam.z
+      if (!d.box || (d.box.w * z <= 6 && d.box.h * z <= 6)) {
+        if (E.mask) E.selectMask(null)
+        return
+      }
+      const frame = pickScreen(E.frames, d.p, d.box)
+      if (!frame) {
+        E.notify('Start on a frame to redact it')
+        return
+      }
+      E.addMask(String(frame.id), regionIn(d.box, frame))
       return
     }
     if (t === 'annotate') {
