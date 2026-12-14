@@ -5,7 +5,11 @@ import { resize } from './model.js'
 function targets(root, moving) {
   const ids = new Set(moving.map((o) => String(o.id)))
   const nodes = []
-  for (const node of root.children) {
+  // The topmost ink run sits in one wrapper (it takes the eraser's trail mask).
+  const children = Array.from(root.children).flatMap((n) =>
+    n.hasAttribute('data-ink-run') ? Array.from(n.children) : [n],
+  )
+  for (const node of children) {
     if (node.hasAttribute('data-batch')) {
       const children = Array.from(node.children)
       const chosen = children.filter((c) => ids.has(c.dataset.id))
