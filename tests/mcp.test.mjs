@@ -7,7 +7,8 @@ import { mkdtemp, readFile, writeFile, rm, readdir, stat } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { zipSync } from 'fflate'
-import { emptyIntent, applyIntent, canonicalIntent } from '../src/intent.ts'
+import { emptyIntent, applyIntent, canonicalIntent, addComponent } from '../src/intent.ts'
+import { registry } from '../src/components/registry.ts'
 import { applyReports, parseReportsFile, reportsFormat } from '../src/agentReports.ts'
 import { compile } from '../src/compiler.ts'
 
@@ -244,11 +245,19 @@ test('reads are served from compile(): annotations, pending, protected regions, 
   assert.ok(refs[0].links[0].sentence.includes('REF-001'))
 })
 
-test('get_component_spec degrades clearly until M9', async (t) => {
-  const { c, token } = await session(t)
-  const r = (await c.call('get_component_spec', { token, componentCode: 'CMP-001' })).data
-  assert.equal(r.available, false)
-  assert.match(r.message, /Milestone 9/)
+test('get_component_spec serves the compiled M9 component specification by code', async (t) => {
+  const p = projectFixture()
+  const tabs = registry.find((r) => r.id === 'nav-tabs-01')
+  const [cmp, intent] = addComponent(p.intent, { source: tabs.id, category: 'navigation', name: 'Tabs', props: tabs.defaultProps }, 1)
+  const { c, token } = await session(t, { ...p, intent })
+  const all = (await c.call('get_component_spec', { token })).data
+  assert.deepEqual(all.components.map((x) => x.code), [cmp.code])
+  const one = (await c.call('get_component_spec', { token, componentCode: cmp.code })).data
+  assert.deepEqual(one.components, compile({ ...p, intent }, { mode: 'component', components: [cmp.id] }).intent.components)
+  assert.ok(!JSON.stringify(one).includes(cmp.id), 'codes only, never internal IDs')
+  const missing = await c.call('get_component_spec', { token, componentCode: 'CMP-099' })
+  assert.equal(missing.isError, true)
+  assert.match(missing.data.error, /not found/)
 })
 
 test('get_screen returns the image, and reference images obey crop and redaction', async (t) => {

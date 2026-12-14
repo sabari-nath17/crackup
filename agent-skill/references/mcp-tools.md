@@ -12,7 +12,7 @@ Reads are served from the compiler, so `annotations`, `references`, rules and `p
 | `get_screen` | `screenCode` | Metadata plus the image. Refused (`Redaction is required`) while a redaction mask may cover the screen; no pixels are then returned |
 | `get_annotations` | `screenCode?`, `status?`, `action?` | `annotations` (compiled changes) and `preserve` regions |
 | `get_references` | `referenceCode?` | References with `adopt` links and sentences. The image only with `referenceCode`, and never when cropped or when redactions exist |
-| `get_component_spec` | `componentCode?` | `{ available: false }`: not available until Milestone 9 |
+| `get_component_spec` | `componentCode?` | `{ components }`: the compiled component specifications (props changed from upstream, states, motion, instances), one component by code or all |
 | `get_design_rules` | `category?` | Approved `rules` and `avoid` |
 | `get_protected_regions` | `screenCode?` | `protected`: the Preserve regions |
 | `get_pending_changes` | `screenCode?` | `pending`: open and reopened annotations, with the `preserve` regions that travel with them |

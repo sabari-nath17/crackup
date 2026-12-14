@@ -94,7 +94,7 @@ export const tools = [
   tool('get_references', 'References with the traits to adopt. Images only with referenceCode, and never when redacted or cropped.', {
     referenceCode: { type: 'string' },
   }),
-  tool('get_component_spec', 'Component specifications (not available until M9).', { componentCode: { type: 'string' } }),
+  tool('get_component_spec', 'Component specifications: props changed from upstream, states, motion and instances.', { componentCode: { type: 'string' } }),
   tool('get_design_rules', 'Approved design rules and what to avoid.', { category: { type: 'string' } }),
   tool('get_protected_regions', 'Preserve regions: protections and protected properties.', { ...screenProp }),
   tool('get_pending_changes', 'Open and reopened annotations, with the Preserve regions that travel with them.', {
@@ -302,12 +302,17 @@ export class CrackupServer {
       return ok({ references: refs, imageWithheld: withheld, ...status }, images)
     },
 
+    // M9: the compiler's component mode, served unchanged (codes only, never internal IDs).
     async get_component_spec({ componentCode }) {
-      return ok({
-        available: false,
-        componentCode: componentCode ?? null,
-        message: 'Component specifications are not available until Milestone 9.',
-      })
+      let components
+      if (componentCode != null) {
+        const { intent } = await this.load()
+        const c = typeof componentCode === 'string' ? intent.components.find((x) => x.code === componentCode) : null
+        if (!c) refuse(`Component ${String(componentCode).slice(0, 20)} not found.`)
+        components = [c.id]
+      }
+      const { result, status } = await this.compiled({ mode: 'component', ...(components ? { components } : {}) })
+      return ok({ components: result.intent.components || [], ...status })
     },
 
     async get_design_rules({ category }) {
