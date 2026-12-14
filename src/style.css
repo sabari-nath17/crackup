@@ -1702,3 +1702,135 @@ g[data-note].hl-override {
     min-height: 38px;
   }
 }
+
+/* Compile panel (Milestone 5). */
+.panel.compile {
+  width: min(440px, calc(100vw - 28px));
+}
+.compile-panel {
+  display: grid;
+  gap: 8px;
+}
+.compile-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: #6b6878;
+}
+.compile-status {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 13px;
+  font-weight: 600;
+}
+.compile-status.ready {
+  background: #ecfdf5;
+  color: #047857;
+}
+.compile-issues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  max-height: 34vh;
+  overflow: auto;
+}
+.compile-issues li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px;
+  background: #fafafa;
+}
+.compile-issues li.error {
+  background: #fef2f2;
+}
+.compile-issues .issue {
+  min-width: 0;
+  text-align: left;
+  align-items: flex-start;
+  white-space: normal;
+}
+.compile-issues .issue span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.compile-issues code,
+.compile-preview pre {
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.compile-issues li.error code {
+  color: #b91c1c;
+}
+.compile-issues .ack {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.compile-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.compile-files .row {
+  width: auto;
+  flex: 1 1 auto;
+  justify-content: center;
+  font-size: 12px;
+}
+.compile-preview {
+  display: grid;
+  gap: 4px;
+}
+.compile-preview pre {
+  margin: 0;
+  padding: 10px;
+  max-height: 38vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+  background: #f6f5fb;
+  border: 1px solid #e7e5ef;
+}
+@media (pointer: coarse) {
+  .compile-issues .ack input {
+    width: 22px;
+    height: 22px;
+  }
+}
+.compile-issues .issue,
+.compile-issues .issue span {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  height: auto;
+}
+.compile-issues .issue {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.compile-preview .copy {
+  justify-content: flex-start;
+  gap: 8px;
+}
+@media (pointer: coarse) {
+  .compile-issues .ack {
+    min-height: 40px;
+  }
+  .compile-files .row,
+  .compile-preview .copy,
+  .compile-issues .issue,
+  .compile-panel select {
+    min-height: 40px;
+  }
+}

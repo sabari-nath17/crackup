@@ -588,6 +588,14 @@ const normalizedFor = (raw: unknown, items?: Item[]) => {
   const hit = plain(raw) ? clean.get(raw) : undefined
   return hit && hit.items === items ? hit.n : undefined
 }
+/** The canonical form of a project's writable intent for read-only consumers
+ * (the compiler): verified intent as it is, anything else canonicalized, never
+ * trusted for its shape alone. Opaque intent is the caller's to handle. */
+export function canonicalIntent(p: ProjectLike): Intent {
+  const raw = p.intent
+  if (plain(raw) && verified.has(raw) && verifiedWith.get(raw) === p.items) return raw as unknown as Intent
+  return normalizedFor(raw, p.items) ?? normalizeIntent(raw, p.items)
+}
 /** Intent this build must keep as it is and show read-only: written by a newer
  * build, or older intent that would lose data or relationships on upgrade. */
 export const isOpaqueIntent = (raw: unknown, items?: Item[]) => opaqueReason(raw, items) !== ''

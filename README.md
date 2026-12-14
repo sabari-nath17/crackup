@@ -79,6 +79,28 @@ If a sketch from an earlier version stored a source address that is no longer ac
 
 Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If a sketch's design intent can't be fully kept (for example, it has used every rule code), it opens read-only with nothing removed. A copy of Crackup from before design intent can't open a sketch whose notes or rules mention `url(` or `javascript:`; it updates itself on the next release.
 
+## Hand off to an AI agent (preview)
+
+1. Open **Sketch menu → Compile**, or press Cmd/Ctrl+Shift+E. Cmd/Ctrl+E still opens Export.
+2. Choose a mode:
+   - **Quick feedback**: the selected annotation.
+   - **Screen specification**: one screen with all its annotations.
+   - **Responsive specification**: a screen and its variants.
+   - **Project specification**: every screen.
+   - **Revision request**: open and reopened annotations.
+   - **Persistent rules**: design memory only.
+
+   Component and motion specifications arrive later.
+3. The panel lists blocking errors and warnings, each with its code. Examples are an annotation whose screen was deleted, a reference whose image is gone, an open question, an edit that overlaps a Preserve region, conflicting rules or references, or an outdated screenshot. Click one to jump to it. Fix it and the list updates. Tick **Acknowledge** on a warning you accept. With no errors and every warning acknowledged, the panel shows **Ready to hand over**.
+4. Preview the three files and copy them:
+   - `intent.json`, for agents.
+   - `instructions.md`, grouped by screen and annotation.
+   - `acceptance-criteria.md`, with a checklist where every item names the code it came from.
+
+   Strict annotations become required criteria. Preserve regions become "Do not modify" items. Design rules and things to avoid become checks.
+
+The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. Packaging as a ZIP with images and redaction comes with Handover.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.

@@ -445,7 +445,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setDraft(null)
     setLinkDraft(null)
     target(null)
-    if (!['layers', 'annotations', 'references', 'memory', 'rule'].includes(panel)) setPanel(null)
+    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile'].includes(panel)) setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)
@@ -1298,7 +1298,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         } else if (k === 'd' || k === 'e' || k === 'a' || k === 's') {
           e.preventDefault()
           if (k === 'd' && ids.length) act('duplicate')
-          if (k === 'e') setPanel('export')
+          // Shift picks the compiler; plain Cmd/Ctrl+E stays Export.
+          if (k === 'e') setPanel(e.shiftKey && intent ? 'compile' : 'export')
           if (k === 's') downloadProject(project)
           if (k === 'a')
             select(

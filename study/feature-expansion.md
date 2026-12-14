@@ -359,6 +359,91 @@ If any check fails, the intent stays exactly as stored, opaque and read-only, wi
 - Negative rules are the "avoid" list.
 - `valueRemoved` and `status: 'proposed'` should surface as warnings rather than requirements.
 
+## Milestone 5 contract
+
+**Module.** `src/compiler.ts` is pure, deterministic, erasable TypeScript, with no DOM, network or LLM. It runs a six-stage pipeline:
+1. **Ingest** the readable intent through `canonicalIntent`. The compiler never trusts intent for its shape alone. Opaque intent compiles from its readable view and raises `W-READ-ONLY-INTENT`.
+2. **Resolve** targets (screen code, route, normalized and pixel region in the screen's own coordinates, so rotation is already handled), actions, references through `effectiveLinks` and `describeLink`, effective rules through `ruleIndex` and `effectiveRules`, and responsive variants through `variantOf`.
+3. **Validate** (below).
+4. **Scope-filter** (below).
+5. **Generate** the three files.
+6. Return a **handover-ready result**.
+
+`compile(project, { mode, selection?, annotations?, screens?, now?, acknowledged?, maxFileBytes? })` returns `{ mode, ready, errors, warnings, intent, files }`:
+- `files` holds `intent.json`, `instructions.md` and `acceptance-criteria.md`.
+- `ready` is true when there are no errors and every warning is acknowledged.
+- It never throws, and it never mutates the project (tested on a deep-frozen project).
+
+**Worker.** `src/compileClient.js` `compileAsync` compiles in `src/compileWorker.js` when layers, annotations, links and rules together reach 3,000. Below that, and where Worker does not exist (Node, tests), it compiles synchronously. A worker that cannot start falls back to the main thread. Both paths run the same module, so they give the same bytes.
+
+**Modes** (spec §14.2):
+- `quick`: the selected annotations, plus the Preserve regions on their screens.
+- `screen`: one screen and all its annotations.
+- `responsive`: the variant group, from the root through `variantOf`.
+- `project`: every screen, plus orphaned annotations, so they are reported.
+- `revision`: annotations whose status is `open` or `reopened`, with a `W-REVISION-PREVIEW` note until M7 supplies revisions. Preserve regions always travel.
+- `rules`: approved design memory only.
+- `component` and `motion` are reserved for M9: they return `E-MODE-UNAVAILABLE`.
+
+Scope is the minimal subgraph: the screens, their annotations, the effective links that reach them, their effective rules and their protections. For a screen it matches `focusSet` (tested). An inherited rule lists the screens it reaches in `appliesTo`. A region rule lists its annotation, resolved as `effectiveRules` resolves that tier.
+
+**Issues.** Each has a stable `code`, its `refs` (human codes, sorted), a `message` that names objects by code only, and a `key` (`code:refs`) for acknowledgement. `target` (an internal ID for jumping) exists only in the result, never in the files.
+- Blocking errors:
+  - `E-MISSING-TARGET`: an annotation's screen is gone.
+  - `E-BROKEN-REFERENCE`: a linked reference is missing or orphaned, a website reference lost its source, or an image reference has no readable bytes.
+  - `E-MISSING-DEPENDENCY`: a link to a component or state the sketch lacks (project mode, wired for M9).
+  - `E-MODE-UNAVAILABLE`, `E-NO-SCOPE` and `E-OUTPUT-TOO-LARGE` (any file over 8 MB).
+- Warnings:
+  - `W-UNLINKED-REFERENCE`: a live reference on a screen in scope, with no links.
+  - `W-OPEN-QUESTION`: an unapproved Question.
+  - `W-RULE-CONFLICT`: from `ruleConflicts`.
+  - `W-LINK-CONFLICT`: from `linkConflicts`.
+  - `W-PROTECTED-OVERLAP`: a non-Preserve annotation overlapping a Preserve region on the same screen, in normalized space. Pins count when inside; touching edges do not.
+  - `W-OUTDATED-SCREENSHOT`: the M2 alignment warning, while not dismissed.
+  - `W-UNDEFINED-TRIGGER`: a Connect annotation with no `navigates_to` from a layer in its region.
+  - `W-RULE-PROPOSED` and `W-RULE-VALUE-REMOVED`.
+  - `W-READ-ONLY-INTENT` and `W-REVISION-PREVIEW`.
+
+**`intent.json` schema** (`crackup.intent/1`), keys in this order. Arrays are ordered by code, and `generated` appears only when `now` is passed:
+
+```
+{ schema, mode, task, generated?, project: { name },
+  targets: [{ screenId, name, route, platform, viewport, device, theme, breakpoint, variantOf, notes,
+              size: { width, height }, outdatedScreenshot }],
+  changes: [{ code, screenId, action, instruction, strictness, priority, status,
+              region: { normalized: [x, y, w, h], pixels: { x, y, width, height } },
+              affects, references: [REF codes], interaction: { navigatesTo: [SCR codes] } | null,
+              protectedBy: [ANN codes] }],
+  references: [{ code, kind, title, source, cropped,
+                 links: [{ target, adopt, preserveOthers, scope, via, sentence }] }],
+  designRules: { rules: [{ code, category, key, value, level, target, appliesTo }],
+                 avoid: [{ code, value, level, target }] },
+  responsive: [{ base, screens: [{ screenId, breakpoint, viewport, platform }] }],
+  preserve: [{ code, screenId, scopes, protectedProperties, region, instruction }],
+  acceptanceCriteria: [{ id: 'AC-001', source, kind, text }],
+  issues: [{ code, severity, refs, message, acknowledged }] }
+```
+
+The criterion kinds, in file order, are `required`, `preserve`, `reference`, `rule`, `avoid`, `responsive`, `suggested`, `question` and `context`. Each carries the code it came from in `source`.
+
+**Markdown.**
+- `instructions.md` is grouped by screen code, then by annotation code. Each annotation gets its action, strictness, region, references (with their generated sentences) and protections.
+- `acceptance-criteria.md` lists the scope, then the criteria by kind as checkboxes, then any blocking issues.
+- Free-form intent is escaped at output (`md`, `mdLine`), per the sink contract: no raw HTML, no link, image, emphasis, table or heading syntax, one line, and no list or heading at a line start.
+
+**Determinism and traceability.** The same input gives byte-identical files. A pinned SHA-256 of the fixture is tested, as is identical output when annotations, references, links, rules and screens are reversed. Every SCR, ANN, REF and RUL code in `intent.json` appears in both Markdown files, in every mode. 5,000 rules and 2,000 annotations on 50 screens compile in about 0.3 s in Node.
+
+**UI.** **Sketch menu → Compile**, or Cmd/Ctrl+Shift+E (plain Cmd/Ctrl+E stays Export), opens a panel, not a modal. It has the mode, a screen picker for screen and responsive modes, live errors and warnings (each jumps to its object), acknowledgement toggles, and a preview of the three files with Copy. It recompiles on every change, so undo and redo update it. The panel stays open through undo, and remembers its mode and screen for the session.
+
+**For M6 (Handover).**
+- Package `result.files` exactly as compiled.
+- Gate the download on `result.ready`.
+- Persist acknowledgements if handover needs them across sessions. Today they last for the session.
+- Bake redaction into images, and escape free-form intent in the ZIP's file names and manifest, per the sink contract.
+- The panel leaves room below the preview for packaging controls.
+
+**For M8 (MCP).** Serve `compile()` output unchanged. Issue `target` IDs are internal, so expose codes only.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -371,7 +456,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
 | 4 | Done | a814cc5, 995d579, 1df570b, c87a115, e58996c |
-| 5 | Planned | |
+| 5 | Done, awaiting review | M5C |
 | 6 | Planned | |
 | 7 | Planned | |
 | 8 | Planned | |

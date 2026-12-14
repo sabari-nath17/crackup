@@ -1,6 +1,6 @@
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Button } from '@ui-sdk/react/button'
-import React, { memo, useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react'
+import React, { memo, useLayoutEffect, useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react'
 import './library.css'
 import { layerRows, moveLayer } from './stack'
 import { useLayerDrag } from './layerDrag'
@@ -54,6 +54,7 @@ import {
   Crop,
   MapPin,
   ArrowLeft,
+  FileCode,
 } from 'lucide-react'
 import { B } from './ui'
 import { Scene } from './art'
@@ -83,6 +84,8 @@ import { label as enumLabel, noteColor, noteNumber } from './annotations'
 import { devices } from './devices'
 import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from './refs'
 import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryPanel'
+// The compiler loads with its panel, so it stays out of the main bundle.
+const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default: m.CompilePanel })))
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -1657,6 +1660,7 @@ export function Panel({ E: e }) {
     references: 'References',
     memory: 'Design memory',
     rule: 'Rule',
+    compile: 'Compile',
   }
   return (
     <aside
@@ -1720,6 +1724,9 @@ export function Panel({ E: e }) {
                 </Row>
                 <Row icon={Shapes} onClick={() => go('memory')}>
                   Design memory
+                </Row>
+                <Row icon={FileCode} onClick={() => go('compile')}>
+                  Compile
                 </Row>
                 <Toggle
                   label="Show annotations"
@@ -1908,6 +1915,11 @@ export function Panel({ E: e }) {
         {k === 'annotation' && <NoteInspector E={e} />}
         {k === 'annotations' && <NotesPanel E={e} />}
         {k === 'memory' && <MemoryPanel E={e} />}
+        {k === 'compile' && (
+          <Suspense fallback={<p className="compile-note">Loading the compiler…</p>}>
+            <CompilePanel E={e} />
+          </Suspense>
+        )}
         {k === 'rule' && <RuleInspector E={e} />}
         {k === 'references' && (
           <>

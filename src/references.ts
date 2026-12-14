@@ -64,8 +64,7 @@ export function targetLabel(p: ProjectLike, target: Link['target'], intent = vie
 /** The sentence a link stands for, for people and for agents. Traits appear in
  * canonical order, so the same link always reads the same. A variant-scoped
  * link names the variants it reaches, exactly as edges() applies it. */
-export function describeLink(p: ProjectLike, link: Link): string {
-  const intent = view(p)
+export function describeLink(p: ProjectLike, link: Link, intent = view(p)): string {
   const r = intent.references.find((o) => o.id === link.ref)
   const from = (r?.crop ? 'the cropped part of ' : '') + referenceLabel(p, r, intent)
   const to = targetLabel(p, link.target, intent)
