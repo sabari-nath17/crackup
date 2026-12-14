@@ -192,10 +192,13 @@ function recode(out, was, ops, conflicts) {
         continue
       }
       const kind = m[1]
-      out.seq = { ...out.seq }
-      let n = Math.max(out.seq[kind] || 0, ...[...taken].map((c) => Number(codeShape.exec(c)?.[2]) || 0)) + 1
+      // Kinds with a counter (SCR, ANN, REF, RUL, REV, CMP) advance it. Others,
+      // such as M6's RED, derive codes from the codes in use and have no counter.
+      const counted = Object.hasOwn(was.seq || {}, kind)
+      const inUse = [...taken].filter((c) => c.startsWith(kind + '-')).map((c) => Number(codeShape.exec(c)?.[2]) || 0)
+      let n = Math.max(counted ? out.seq[kind] || 0 : 0, ...inUse) + 1
       const code = kind + '-' + String(n).padStart(3, '0')
-      out.seq[kind] = n
+      if (counted) out.seq = { ...out.seq, [kind]: n }
       taken.add(code)
       ;(changed ??= new Map()).set(id, code)
       conflicts.push('code/' + field + '/' + id)
