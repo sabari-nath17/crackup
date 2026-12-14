@@ -174,7 +174,9 @@ export const Item = memo(function Item({ o, clip, scope = 'main' }) {
   if (o.hotspot && o.type === 'rect') return null
   const id = scope + o.id
   const round = o.radius > 0 && (o.type === 'image' || o.type === 'icon')
-  if (!clip && !round && !o.cuts && !o.shadow && !o.gradient) {
+  // A non-destructive crop, [x, y, w, h] of the image box. Removing it restores the image.
+  const crop = o.type === 'image' && Array.isArray(o.crop) && o.crop.length === 4 ? o.crop : null
+  if (!clip && !round && !crop && !o.cuts && !o.shadow && !o.gradient) {
     const transform =
       'translate(' +
       o.x +
@@ -227,12 +229,19 @@ export const Item = memo(function Item({ o, clip, scope = 'main' }) {
           </clipPath>
         )}
         {o.cuts && <EraseMask o={o} id={id} />}
+        {crop && (
+          <clipPath id={'crop' + id}>
+            <rect x={crop[0] * o.w} y={crop[1] * o.h} width={crop[2] * o.w} height={crop[3] * o.h} />
+          </clipPath>
+        )}
+        <g clipPath={crop ? 'url(#crop' + id + ')' : undefined}>
         <g
           filter={o.shadow ? 'url(#sh' + id + ')' : undefined}
           mask={o.cuts ? 'url(#cut' + id + ')' : undefined}
           clipPath={o.radius && ['image', 'icon'].includes(o.type) ? 'url(#round' + id + ')' : undefined}
         >
           <Content o={o} id={id} />
+        </g>
         </g>
       </g>
     </g>

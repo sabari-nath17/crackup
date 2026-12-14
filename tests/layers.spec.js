@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test'
 
-test.use({ hasTouch: true, isMobile: true, serviceWorkers: 'block' })
+// Local fixtures run against the central PORT server. STRESS_URL targets another origin.
+const target = process.env.STRESS_URL ? { baseURL: process.env.STRESS_URL } : {}
+test.use({ ...target, hasTouch: true, isMobile: true, serviceWorkers: 'block' })
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 const panel = (p) => p.locator('aside.layers')
 const rows = (p) => panel(p).locator('.layer-list [data-index]')

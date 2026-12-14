@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test'
+// The central config supplies baseURL from PORT. STRESS_URL explicitly targets another origin.
+test.use(process.env.STRESS_URL ? { baseURL: process.env.STRESS_URL } : {})
 import fs from 'node:fs/promises'
 const click = (p, name) => p.getByRole('button', { name, exact: true }).click()
 const frame = { id: 'screen', type: 'frame', kind: 'plain', x: 0, y: 0, w: 800, h: 500, fill: '#ffffff' }

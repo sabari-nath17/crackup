@@ -1,3 +1,6 @@
+import { validIntent, canonicalProject } from './intent.ts'
+import { reservedKeys, requireValid, checkData, checkImage, isRaster, checkIntentData } from './safeData.js'
+export { isRaster }
 const backupKey = 'crackup.projects.v1'
 const recoveryKey = 'crackup.pending.v1'
 let recovered
@@ -132,7 +135,14 @@ export async function loadProjects() {
   return (await loadLibrary())?.projects ?? null
 }
 
+// Storage is a boundary: stored intent is repaired to the canonical shape once,
+// here, so the editor can trust it. Unchanged projects keep their identity.
 export async function loadLibrary() {
+  const library = await readLibrary()
+  return library && { ...library, projects: library.projects.map(canonicalProject) }
+}
+
+async function readLibrary() {
   await pendingSave
   const saved = await libraryTransaction().catch(() => null)
   let backup
@@ -193,71 +203,12 @@ export function downloadProject(project) {
 }
 
 const itemTypes = new Set(['frame', 'rect', 'ellipse', 'line', 'arrow', 'text', 'image', 'icon', 'ink'])
-const reservedKeys = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'dangerouslySetInnerHTML',
-  'srcDoc',
-  'href',
-  'xlinkHref',
-])
 const fileLimit = 100 * 1024 * 1024
-
-function requireValid(condition) {
-  if (!condition) throw new Error('Invalid or unsupported Crackup project.')
-}
-
 function validId(id) {
   return (
     Number.isSafeInteger(id) ||
     (typeof id === 'string' && /^[\w.-]{1,128}$/.test(id) && !reservedKeys.has(id))
   )
-}
-
-// Preserve editor-specific metadata, but never pass through prototype setters,
-// raw HTML, unbounded nesting, non-finite numbers, or external paint servers.
-// Names and text are plain strings for React text nodes, never HTML.
-function checkData(value, depth = 0) {
-  requireValid(depth <= 20)
-  if (Array.isArray(value)) {
-    for (const child of value) checkData(child, depth + 1)
-  } else if (value && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value)) {
-      requireValid(!reservedKeys.has(key))
-      if (key === 'src') {
-        requireValid(value.type === 'image')
-        checkImage(child)
-      }
-      if (typeof child === 'string' && key !== 'text' && key !== 'name' && key !== 'src') {
-        requireValid(!/url\s*\(|javascript\s*:/i.test(child))
-      }
-      checkData(child, depth + 1)
-    }
-  } else if (typeof value === 'number') {
-    requireValid(Number.isFinite(value))
-  }
-}
-
-// Require both a raster MIME type and matching magic bytes. In particular, a
-// base64 SVG must not become importable by changing its declared media type.
-function checkImage(src) {
-  requireValid(typeof src === 'string')
-  const match = /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.exec(src)
-  requireValid(match)
-  const encoded = src.slice(match[0].length)
-  requireValid(encoded.length >= 16 && encoded.length % 4 === 0 && /^[a-z0-9+/]+={0,2}$/i.test(encoded))
-  const header = atob(encoded.slice(0, 16))
-  const signatures = {
-    png: /^\x89PNG\r\n\x1a\n/,
-    jpg: /^\xff\xd8\xff/,
-    jpeg: /^\xff\xd8\xff/,
-    gif: /^GIF8[79]a/,
-    webp: /^RIFF[\s\S]{4}WEBP/,
-    bmp: /^BM/,
-    avif: /^[\s\S]{4}ftypavi[fs]/,
-  }
-  requireValid(signatures[match[1].toLowerCase()].test(header))
 }
 
 /** Accept a single project, up to 100 MiB and 20,000 items. Validate its
@@ -273,7 +224,7 @@ export async function readProject(file) {
   } catch {
     throw new Error('This file is not a valid Crackup project.')
   }
-  return validateProject(project)
+  return canonicalProject(validateProject(project))
 }
 
 export function validateProject(project) {
@@ -298,7 +249,10 @@ export function validateProject(project) {
   for (const count of [project.guides?.rows, project.guides?.columns]) {
     if (count != null) requireValid(Number.isInteger(count) && count >= 0 && count <= 1000)
   }
-  checkData(project)
+  // Projects from before intent omit it. Newer schema versions are refused.
+  const { intent, ...rest } = project
+  checkData(rest)
+  if (intent != null) checkIntent(intent, project.items)
   const ids = new Set()
   for (const item of project.items) {
     requireValid(validId(item?.id) && !ids.has(String(item.id)) && itemTypes.has(item.type))
@@ -306,6 +260,18 @@ export function validateProject(project) {
     requireValid([item.x, item.y, item.w, item.h].every((n) => Number.isFinite(n) && Math.abs(n) <= 1e7))
     requireValid(item.w >= 0 && item.h >= 0)
     if (item.type === 'image') requireValid(typeof item.src === 'string')
+    // A non-destructive crop: [x, y, w, h] of the image box, in 0..1.
+    if (item.crop != null)
+      requireValid(
+        item.type === 'image' &&
+          Array.isArray(item.crop) &&
+          item.crop.length === 4 &&
+          item.crop.every((n) => Number.isFinite(n) && n >= 0 && n <= 1) &&
+          item.crop[2] > 0 &&
+          item.crop[3] > 0 &&
+          item.crop[0] + item.crop[2] <= 1 + 1e-9 &&
+          item.crop[1] + item.crop[3] <= 1 + 1e-9,
+      )
     for (const key of ['link', 'group']) {
       if (item[key] != null) requireValid(validId(item[key]))
     }
@@ -355,6 +321,13 @@ export function validateProject(project) {
     }
   }
   return project
+}
+
+// Same guards as checkData, except that screen routes and notes are plain text
+// shown only in form fields, so CSS-like words are allowed there and nowhere else.
+function checkIntent(intent, items) {
+  requireValid(validIntent(intent, items))
+  checkIntentData(intent)
 }
 
 function normalizeFamily(name) {

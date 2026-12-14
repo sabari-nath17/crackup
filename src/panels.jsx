@@ -1,6 +1,6 @@
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Button } from '@ui-sdk/react/button'
-import React, { memo, useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react'
+import React, { memo, useLayoutEffect, useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react'
 import './library.css'
 import { layerRows, moveLayer } from './stack'
 import { useLayerDrag } from './layerDrag'
@@ -50,6 +50,12 @@ import {
   Library as Books,
   LayoutGrid,
   FileDown,
+  MessageSquare,
+  ImageUp,
+  Crop,
+  MapPin,
+  ArrowLeft,
+  FileCode,
 } from 'lucide-react'
 import { B } from './ui'
 import { Scene } from './art'
@@ -58,7 +64,30 @@ import { fullscreenActive, fullscreenHint, fullscreenSupported, installed, toggl
 import { PencilTest } from './PencilTest'
 import { elements } from './catalog'
 import { kits } from './kits'
+import {
+  screenInfo,
+  setScreen,
+  variantChoices,
+  routeProblem,
+  platforms,
+  themes,
+  breakpoints,
+  limits,
+  actions,
+  priorities,
+  statuses,
+  scopes,
+  properties,
+  propertyPattern,
+  dismissAlignment,
+  cropOf,
+} from './intent.ts'
+import { label as enumLabel, noteColor, noteNumber } from './annotations'
 import { devices } from './devices'
+import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from './refs'
+import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryPanel'
+// The compiler loads with its panel, so it stays out of the main bundle.
+const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default: m.CompilePanel })))
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -120,7 +149,11 @@ function Row({ children, icon: Icon, onClick, active, disabled, index }) {
     </Button>
   )
 }
-function Field({ label, value, change, type = 'number', min = 0, max = 1e5 }) {
+// Escape cancels without committing. Blur commits only when the raw text
+// differs from the stored value, so untouched values are never re-trimmed.
+// `check` returns a reason to refuse a value, shown inline with the field.
+function Field({ label, value, change, type = 'number', min = 0, max = 1e5, empty = false, limit, check }) {
+  const [problem, setProblem] = useState('')
   if (type === 'color')
     return (
       <label>
@@ -129,32 +162,53 @@ function Field({ label, value, change, type = 'number', min = 0, max = 1e5 }) {
       </label>
     )
   return (
-    <label>
-      {label}
-      <input
-        key={String(value)}
-        type={type}
-        defaultValue={value}
-        min={min}
-        max={max}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') e.target.blur()
-        }}
-        onBlur={(e) => {
-          let v = type === 'number' ? clamp(+e.target.value, min, max) : e.target.value.trim()
-          if (v !== '' && v !== value) change(v)
-        }}
-      />
-    </label>
+    <>
+      <label>
+        {label}
+        <input
+          key={String(value)}
+          type={type}
+          defaultValue={value}
+          min={min}
+          max={max}
+          maxLength={limit}
+          aria-invalid={problem ? true : undefined}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.target.dataset.cancel = '1'
+              e.target.value = value
+              setProblem('')
+            }
+            if (e.key === 'Enter' || e.key === 'Escape') e.target.blur()
+          }}
+          onBlur={(e) => {
+            const raw = e.target.value
+            if (e.target.dataset.cancel) return delete e.target.dataset.cancel
+            if (raw === String(value)) return setProblem('')
+            let v = type === 'number' ? clamp(+raw, min, max) : raw.trim()
+            const reason = check?.(v) || ''
+            setProblem(reason)
+            if (!reason && (empty || v !== '') && v !== value) change(v)
+          }}
+        />
+      </label>
+      {problem && (
+        <small className="field-problem" role="alert">
+          {problem}
+        </small>
+      )}
+    </>
   )
 }
-function Pick({ label, values, value, change }) {
+function Pick({ label, values, value, change, labels }) {
   return (
     <label>
       {label}
       <select value={value} onChange={(e) => change(e.target.value)}>
         {values.map((v) => (
-          <option key={v}>{v}</option>
+          <option key={v} value={v}>
+            {labels?.[v] ?? v}
+          </option>
         ))}
       </select>
     </label>
@@ -709,6 +763,473 @@ function LayerList({ E: e }) {
     </>
   )
 }
+// Stored ratios keep full precision. Only the display rounds.
+const shape = (n) => String(Math.round(n * 1000) / 1000)
+const platformNames = { web: 'Web', ios: 'iOS', android: 'Android', desktop: 'Desktop', other: 'Other' }
+// Screen metadata lives in project.intent, keyed by frame ID. Each field commit is one undo entry.
+function Screen({ E: e, frame }) {
+  const screens = e.intent?.screens
+  // Linear in screens. Memoized so typing elsewhere in the panel stays cheap.
+  const choices = useMemo(
+    () => (e.intent ? variantChoices(e.intent, e.frames, frame.id) : []),
+    [screens, e.frames, frame.id],
+  )
+  if (e.future)
+    return (
+      <section className="screen-meta" aria-label="Screen">
+        <h4>Screen</h4>
+        <p>
+          A newer version of Crackup saved this sketch's screen details. They are kept as they are and
+          are read-only here.
+        </p>
+      </section>
+    )
+  if (!e.intent) return null
+  const s = screenInfo(e.intent, frame)
+  const set = (k) => (v) => {
+    try {
+      e.commit({ intent: setScreen(e.intent, frame.id, { [k]: v }) })
+    } catch (error) {
+      e.notify(error.message)
+    }
+  }
+  const label = (f) => screenInfo(e.intent, f).code + ' · ' + screenInfo(e.intent, f).name
+  const options = [['', 'None'], ...choices.map((f) => [String(f.id), label(f)])]
+  // Keep a current link visible even when its target is hidden or gone, so it
+  // is never shown as cleared. Choosing None clears it.
+  if (s.variantOf && !choices.some((f) => String(f.id) === s.variantOf)) {
+    const target = e.items.find((o) => o.type === 'frame' && String(o.id) === s.variantOf)
+    const code = screens[s.variantOf]?.code || s.variantOf
+    options.push([
+      s.variantOf,
+      target ? label(target) + (target.hidden ? ' (hidden)' : ' (unavailable)') : code + ' (deleted)',
+    ])
+  }
+  const asRef = e.refByItem.get(String(frame.id))
+  if (asRef)
+    return (
+      <section className="screen-meta" aria-label="Screen">
+        <h4>
+          Screen <code>{s.code}</code>
+        </h4>
+        <p>
+          This frame is reference {asRef.code}, so it is not a screen. Its screen code stays reserved. Choose Stop
+          using as reference below to make it a screen again.
+        </p>
+      </section>
+    )
+  return (
+    <section className="screen-meta" aria-label="Screen">
+      <h4>
+        Screen <code>{s.code}</code>
+      </h4>
+      <LinkedReferences E={e} target={{ kind: 'screen', id: String(frame.id) }} />
+      <ScreenGroups E={e} frame={frame} />
+      <RuleSection E={e} target={{ kind: 'screen', id: String(frame.id) }} />
+      <Field label="Screen name" type="text" empty limit={limits.text} value={s.name} change={set('name')} />
+      <Field
+        label="Route"
+        type="text"
+        empty
+        limit={limits.text}
+        value={s.route}
+        check={routeProblem}
+        change={set('route')}
+      />
+      <Pick
+        label="Platform"
+        values={platforms}
+        labels={platformNames}
+        value={s.platform}
+        change={set('platform')}
+      />
+      <Pick
+        label="Theme"
+        values={themes}
+        labels={{ light: 'Light', dark: 'Dark' }}
+        value={s.theme}
+        change={set('theme')}
+      />
+      <Pick
+        label="Breakpoint"
+        values={breakpoints}
+        labels={{ desktop: 'Desktop', tablet: 'Tablet', mobile: 'Mobile' }}
+        value={s.breakpoint}
+        change={set('breakpoint')}
+      />
+      <Pick
+        label="Variant of"
+        values={options.map(([v]) => v)}
+        labels={Object.fromEntries(options)}
+        value={s.variantOf}
+        change={set('variantOf')}
+      />
+      <p>
+        Viewport {s.viewport}
+        {s.device && <> · {s.device}</>}
+      </p>
+      {screens[String(frame.id)]?.alignment && !screens[String(frame.id)].alignment.dismissed && (
+        <div className="alignment-warning" role="status">
+          <p>
+            The screenshot changed shape (aspect {shape(screens[String(frame.id)].alignment.previous)} →{' '}
+            {shape(screens[String(frame.id)].alignment.next)}). Check that annotations still line up.
+          </p>
+          <Button
+            className="row"
+            onClick={() => e.commitIntent(dismissAlignment(e.intent, frame.id))}
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {e.screenImage(frame) && (
+        <Row icon={ImageUp} onClick={() => e.replaceImage(e.screenImage(frame), frame)}>
+          Replace screenshot
+        </Row>
+      )}
+      <label className="notes">
+        Notes
+        <textarea
+          key={s.notes}
+          rows={3}
+          maxLength={limits.notes}
+          defaultValue={s.notes}
+          placeholder="Intent, states, open questions"
+          onKeyDown={(ev) => {
+            if (ev.key !== 'Escape') return
+            ev.target.dataset.cancel = '1'
+            ev.target.value = s.notes
+            ev.target.blur()
+          }}
+          onBlur={(ev) => {
+            if (ev.target.dataset.cancel) return delete ev.target.dataset.cancel
+            const raw = ev.target.value
+            if (raw !== s.notes && raw.trim() !== s.notes) set('notes')(raw.trim())
+          }}
+        />
+      </label>
+    </section>
+  )
+}
+// Replace a screenshot in place and crop it without losing pixels. The crop is
+// [x, y, w, h] of the image box, edited here as insets in percent.
+function ImageTools({ E: e, o }) {
+  const crop = cropOf(o) || [0, 0, 1, 1]
+  const inset = {
+    left: crop[0],
+    top: crop[1],
+    right: 1 - crop[0] - crop[2],
+    bottom: 1 - crop[1] - crop[3],
+  }
+  const pct = (n) => Math.round(n * 1000) / 10
+  const set = (k) => (v) => {
+    // Round the insets first, so the stored rect never exceeds the image box.
+    const r4 = (n) => Math.round(n * 1e4) / 1e4
+    const next = Object.fromEntries(Object.entries({ ...inset, [k]: clamp(v, 0, 99) / 100 }).map(([k, n]) => [k, r4(n)]))
+    const w = r4(1 - next.left - next.right),
+      h = r4(1 - next.top - next.bottom)
+    if (w < 0.01 || h < 0.01) return e.notify('Leave at least 1% of the image visible.')
+    const r = [next.left, next.top, Math.min(w, 1 - next.left), Math.min(h, 1 - next.top)]
+    e.patch({ crop: r.join() === '0,0,1,1' ? undefined : r })
+  }
+  return (
+    <section className="image-tools" aria-label="Image">
+      <Row icon={ImageUp} onClick={() => e.replaceImage(o)}>
+        Replace screenshot
+      </Row>
+      <h4>
+        <Crop size={15} aria-hidden="true" /> Crop
+      </h4>
+      <div className="fields">
+        {['left', 'top', 'right', 'bottom'].map((k) => (
+          <Field
+            key={k}
+            label={k[0].toUpperCase() + k.slice(1) + ' %'}
+            value={pct(inset[k])}
+            max={99}
+            change={set(k)}
+          />
+        ))}
+      </div>
+      {cropOf(o) && <Row onClick={() => e.patch({ crop: undefined })}>Remove crop</Row>}
+    </section>
+  )
+}
+function Chips({ label, values, chosen, change, name = (v) => v }) {
+  return (
+    <fieldset className="chips">
+      <legend>{label}</legend>
+      {values.map((v) => {
+        const on = chosen.includes(v)
+        return (
+          <button
+            key={v}
+            type="button"
+            className={'chip' + (on ? ' on' : '')}
+            aria-pressed={on}
+            onClick={() => change(on ? chosen.filter((c) => c !== v) : [...chosen, v])}
+          >
+            {name(v)}
+          </button>
+        )
+      })}
+    </fieldset>
+  )
+}
+const strictness = { strict: 'Strict', flexible: 'Flexible' }
+// The inspector for one annotation. Each change is one undo entry.
+function NoteInspector({ E: e }) {
+  const a = e.selectedNote
+  const first = useRef()
+  // Opening from the Annotations list moves keyboard focus here.
+  useEffect(() => {
+    if (e.inspectorFocus.current && first.current) {
+      e.inspectorFocus.current = false
+      first.current.focus()
+    }
+  }, [a?.id])
+  if (!a) return <p>Select an annotation on the canvas or in the Annotations panel.</p>
+  const set = (changes) => e.editNote(a.id, changes)
+  const screen = e.intent.screens[a.screen]
+  const frame = e.frames.find((f) => String(f.id) === a.screen)
+  const pin = a.region[2] === 0 && a.region[3] === 0
+  // Preserve: an empty scope list protects every scope and an empty property
+  // list protects every property. The chips show that effective state.
+  const preserve = a.action === 'Preserve'
+  const scopesShown = a.protects.length && a.protects.length < scopes.length ? a.protects : ['all', ...scopes]
+  const listKey = preserve ? 'protectedProperties' : 'affects'
+  const list = a[listKey]
+  const pct = (n) => Math.round(n * 100) + '%'
+  return (
+    <section className="note-inspector" aria-label="Annotation">
+      <h4>
+        <span className="note-dot" style={{ background: noteColor(a.action) }} aria-hidden="true" />
+        <code>{a.code}</code>
+        {a.orphaned ? ' · Orphaned' : screen?.code ? ' · ' + screen.code + (frame ? ' ' + frame.name : '') : ''}
+      </h4>
+      <label>
+        Action
+        <select ref={first} value={a.action} onChange={(ev) => set({ action: ev.target.value })}>
+          {actions.map((v) => (
+            <option key={v}>{v}</option>
+          ))}
+        </select>
+      </label>
+      <label className="notes">
+        Text
+        <textarea
+          key={a.id + a.text}
+          aria-label="Annotation text"
+          rows={3}
+          maxLength={limits.notes}
+          defaultValue={a.text}
+          placeholder="What should change, and why"
+          onKeyDown={(ev) => {
+            if (ev.key !== 'Escape') return
+            ev.stopPropagation()
+            ev.target.dataset.cancel = '1'
+            ev.target.value = a.text
+            ev.target.blur()
+          }}
+          onBlur={(ev) => {
+            if (ev.target.dataset.cancel) return delete ev.target.dataset.cancel
+            const raw = ev.target.value
+            if (raw !== a.text && raw.trim() !== a.text) set({ text: raw.trim() })
+          }}
+        />
+      </label>
+      <Pick
+        label="Strictness"
+        values={['flexible', 'strict']}
+        labels={strictness}
+        value={a.strict ? 'strict' : 'flexible'}
+        change={(v) => set({ strict: v === 'strict' })}
+      />
+      <Pick label="Priority" values={priorities} labels={Object.fromEntries(priorities.map((v) => [v, enumLabel(v)]))} value={a.priority} change={(priority) => set({ priority })} />
+      <Pick label="Status" values={statuses} labels={Object.fromEntries(statuses.map((v) => [v, enumLabel(v)]))} value={a.status} change={(status) => set({ status })} />
+      {preserve && (
+        <Chips
+          label="Protect"
+          values={['all', ...scopes]}
+          chosen={scopesShown}
+          change={(next) => {
+            if (next.includes('all') && !scopesShown.includes('all')) return set({ protects: [...scopes] })
+            const chosen = scopes.filter((v) => next.includes(v))
+            if (!chosen.length) return e.notify('Keep at least one scope, or choose All.')
+            set({ protects: chosen })
+          }}
+          name={(v) => (v === 'all' ? 'All' : v === 'logic' ? 'Logic & data' : enumLabel(v))}
+        />
+      )}
+      <Chips
+        label={preserve ? 'Protected properties' : 'Affected properties'}
+        values={[...(preserve ? ['all'] : []), ...properties, ...list.filter((v) => !properties.includes(v))]}
+        chosen={preserve && !list.length ? ['all'] : list}
+        change={(next) =>
+          set({
+            [listKey]: next.includes('all') && list.length ? [] : next.filter((v) => v !== 'all'),
+          })
+        }
+        name={(v) => (v === 'all' ? 'All properties' : v)}
+      />
+      <label>
+        Other property
+        <input
+          type="text"
+          maxLength={40}
+          placeholder="e.g. empty state"
+          onKeyDown={(ev) => {
+            if (ev.key === 'Escape') {
+              ev.stopPropagation()
+              ev.target.value = ''
+              return ev.target.blur()
+            }
+            if (ev.key !== 'Enter') return
+            const v = ev.target.value.trim()
+            if (!propertyPattern.test(v)) return e.notify('Use letters, numbers, spaces or dashes.')
+            if (list.length >= limits.affects) return e.notify('Up to ' + limits.affects + ' properties.')
+            if (!list.includes(v)) set({ [listKey]: [...list, v] })
+            ev.target.value = ''
+          }}
+        />
+      </label>
+      {a.orphaned && <Reattach E={e} a={a} />}
+      <LinkedReferences E={e} target={{ kind: 'annotation', id: a.id }} />
+      <RuleSection E={e} target={{ kind: 'annotation', id: a.id }} />
+      <p>
+        {pin ? 'Pin at ' + pct(a.region[0]) + ', ' + pct(a.region[1]) : 'Region ' + pct(a.region[0]) + ', ' + pct(a.region[1]) + ' · ' + pct(a.region[2]) + ' × ' + pct(a.region[3])}
+        {a.ink.length > 0 && ' · ' + a.ink.length + ' ink stroke' + (a.ink.length > 1 ? 's' : '')}
+      </p>
+      <div className="inline">
+        <Row icon={ArrowLeft} onClick={() => e.setPanel('annotations')}>
+          All annotations
+        </Row>
+        <B name="Delete annotation" icon={Trash2} onClick={() => e.deleteNote(a.id)} />
+      </div>
+    </section>
+  )
+}
+function Reattach({ E: e, a }) {
+  return (
+    <label>
+      Reattach to
+      <select
+        aria-label={'Reattach ' + a.code + ' to a screen'}
+        value=""
+        onChange={(ev) => ev.target.value && e.editNote(a.id, { screen: ev.target.value })}
+      >
+        <option value="">Choose a screen</option>
+        {e.frames.map((f) => (
+          <option key={f.id} value={String(f.id)}>
+            {(e.intent.screens[String(f.id)]?.code || '') + ' · ' + f.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+const anyOption = (list, labels = {}) => [['', 'All'], ...list.map((v) => [v, labels[v] || enumLabel(v)])]
+// Every annotation, grouped by screen in canvas order, with orphans last.
+function NotesPanel({ E: e }) {
+  const [q, setQ] = useState(''),
+    [action, setAction] = useState(''),
+    [status, setStatus] = useState(''),
+    [strict, setStrict] = useState(''),
+    [orphan, setOrphan] = useState('')
+  if (!e.intent) return <p>Annotations from a newer version of Crackup are read-only.</p>
+  const all = e.intent.annotations
+  const needle = q.trim().toLowerCase()
+  const shown = all.filter(
+    (a) =>
+      (!action || a.action === action) &&
+      (!status || a.status === status) &&
+      (!strict || a.strict === (strict === 'strict')) &&
+      (!orphan || !!a.orphaned === (orphan === 'orphaned')) &&
+      (!needle || (a.code + ' ' + a.action + ' ' + a.text + ' ' + a.affects.join(' ')).toLowerCase().includes(needle)),
+  )
+  // One pass groups the records by screen, then frames give the order.
+  const byScreen = new Map(),
+    orphans = []
+  for (const a of shown) {
+    if (a.orphaned) orphans.push(a)
+    else if (byScreen.has(a.screen)) byScreen.get(a.screen).push(a)
+    else byScreen.set(a.screen, [a])
+  }
+  const groups = []
+  for (const o of e.items) if (o.type === 'frame' && byScreen.has(String(o.id))) groups.push([o, byScreen.get(String(o.id))])
+  const picks = (label, value, change, options) => (
+    <Pick label={label} values={options.map(([v]) => v)} labels={Object.fromEntries(options)} value={value} change={change} />
+  )
+  const row = (a) => (
+    <li key={a.id} className={e.note === a.id ? 'on' : ''}>
+      <Button className="note-row" onClick={() => {
+        e.inspectorFocus.current = true
+        a.orphaned ? e.selectNote(a.id) : e.jumpNote(a)
+      }}>
+        <b className="note-num" style={{ background: noteColor(a.action) }}>
+          {noteNumber(a.code)}
+        </b>
+        <span>
+          <strong>
+            {a.code} · {a.action}
+            {a.strict ? ' · Strict' : ''}
+          </strong>
+          <small>{a.text || 'No text'}</small>
+        </span>
+        <em>{enumLabel(a.status)}</em>
+      </Button>
+      {a.orphaned && (
+        <div className="inline">
+          <Reattach E={e} a={a} />
+          <B name={'Delete ' + a.code} icon={Trash2} onClick={() => e.deleteNote(a.id)} />
+        </div>
+      )}
+    </li>
+  )
+  return (
+    <section className="notes-panel" aria-label="Annotations list">
+      <ListTabs E={e} />
+      <div className="search">
+        <Search size={17} aria-hidden="true" />
+        <input type="search" aria-label="Search annotations" placeholder="Search annotations" value={q} onChange={(ev) => setQ(ev.target.value)} />
+      </div>
+      <div className="note-filters">
+        {picks('Action', action, setAction, anyOption(actions, Object.fromEntries(actions.map((v) => [v, v]))))}
+        {picks('Status', status, setStatus, anyOption(statuses))}
+        {picks('Strictness', strict, setStrict, anyOption(['strict', 'flexible']))}
+        {picks('Attachment', orphan, setOrphan, anyOption(['attached', 'orphaned']))}
+      </div>
+      <p className="note-count" role="status">
+        {shown.length === all.length
+          ? all.length + ' annotation' + (all.length === 1 ? '' : 's')
+          : shown.length + ' of ' + all.length + ' annotations'}
+        {all.some((a) => a.orphaned) && ' · ' + all.filter((a) => a.orphaned).length + ' orphaned'}
+      </p>
+      {!all.length && (
+        <p>
+          Choose <b>Annotate</b> in the toolbar (N), then drag a region or tap a frame.
+        </p>
+      )}
+      {groups.map(([f, list]) => (
+        <div key={f.id} className="note-group">
+          <h4>
+            {e.intent.screens[String(f.id)]?.code} · {f.name} <span>({list.length})</span>
+          </h4>
+          <ul>{list.map(row)}</ul>
+        </div>
+      ))}
+      {orphans.length > 0 && (
+        <div className="note-group orphans">
+          <h4>
+            Orphaned <span>({orphans.length})</span>
+          </h4>
+          <p>Their screen was deleted. Reattach each one to a screen or delete it.</p>
+          <ul>{orphans.map(row)}</ul>
+        </div>
+      )}
+    </section>
+  )
+}
 function Style({ E: e }) {
   const o = e.first
   if (!o) return <p>Select an object to edit its style.</p>
@@ -794,6 +1315,8 @@ function Style({ E: e }) {
           ))}
         </div>
       )}
+      {frame && one && <Screen E={e} frame={o} />}
+      {one && (frame || o.type === 'image') && !e.guest && <ReferenceSection E={e} o={o} />}
       {frame && (
         <>
           {o.unit && (
@@ -862,6 +1385,7 @@ function Style({ E: e }) {
           ))}
         </>
       )}
+      {one && o.type === 'image' && <ImageTools E={e} o={o} />}
       {one && ['frame', 'rect', 'image'].includes(o.type) && (
         <Field
           label="Corner radius"
@@ -1109,6 +1633,17 @@ function Settings({ E: e }) {
   )
 }
 export function Panel({ E: e }) {
+  const aside = useRef()
+  // Coming back from the rule inspector: focus the token that opened it, or
+  // the panel heading if that rule is gone.
+  useEffect(() => {
+    const back = e.returnTo?.current
+    if (!back?.focus || back.panel !== e.panel) return
+    e.returnTo.current = null
+    const same = aside.current?.querySelectorAll(`[data-rule="${CSS.escape(String(back.rule))}"]`) || []
+    const el = same[back.nth || 0] || same[0] || aside.current?.querySelector('.panelhead b')
+    el?.focus({ preventScroll: false })
+  }, [e.panel])
   const k = e.panel,
     go = e.setPanel,
     o = e.first,
@@ -1122,15 +1657,22 @@ export function Panel({ E: e }) {
     style: 'Style',
     prototype: 'Prototype',
     canvas: 'Canvas & input',
+    annotation: 'Annotation',
+    annotations: 'Annotations',
+    references: 'References',
+    memory: 'Design memory',
+    rule: 'Rule',
+    compile: 'Compile',
   }
   return (
     <aside
+      ref={aside}
       className={'panel float ' + k}
       aria-label={titles[k] || (k === 'layers' ? 'Layers' : k)}
       onPointerDown={(evt) => evt.stopPropagation()}
     >
       <div className="panelhead">
-        <b>{titles[k] || k[0].toUpperCase() + k.slice(1)}</b>
+        <b tabIndex={-1}>{titles[k] || k[0].toUpperCase() + k.slice(1)}</b>
         {k === 'layers' && <B name="Canvas & input" icon={Settings2} onClick={() => go('canvas')} />}
         <B name="Close panel" icon={X} onClick={close} />
       </div>
@@ -1185,6 +1727,27 @@ export function Panel({ E: e }) {
             <Row icon={Layers} onClick={() => go('layers')}>
               Layers
             </Row>
+            {!e.guest && (
+              <>
+                <Row icon={MessageSquare} onClick={() => go('annotations')}>
+                  Annotations
+                </Row>
+                <Row icon={Link} onClick={() => go('references')}>
+                  References
+                </Row>
+                <Row icon={Shapes} onClick={() => go('memory')}>
+                  Design memory
+                </Row>
+                <Row icon={FileCode} onClick={() => go('compile')}>
+                  Compile
+                </Row>
+                <Toggle
+                  label="Show annotations"
+                  value={e.showNotes}
+                  change={(notes) => e.prefs({ notes })}
+                />
+              </>
+            )}
             <Row icon={Shapes} onClick={() => go('colors')}>
               Colors
             </Row>
@@ -1201,7 +1764,7 @@ export function Panel({ E: e }) {
               icon={Focus}
               onClick={() => {
                 close()
-                e.setFocus(true)
+                e.focusOn()
               }}
             >
               Focus mode
@@ -1222,8 +1785,8 @@ export function Panel({ E: e }) {
             <details>
               <summary>Keyboard shortcuts</summary>
               <p>
-                V Select · H Pan · P Pen · L Lasso · E Eraser · T Text · R Rectangle · O Ellipse · A Arrow · F
-                Focus · 0 Fit
+                V Select · H Pan · P Pen · L Lasso · E Eraser · T Text · R Rectangle · O Ellipse · A Arrow · N
+                Annotate · F Focus · 0 Fit
               </p>
               <p>
                 ⌘ or Ctrl with Z Undo, ⇧ Z Redo, D Duplicate, G Group, E Export, C Copy, V Paste. Hold Space
@@ -1373,6 +1936,21 @@ export function Panel({ E: e }) {
           </>
         )}
         {k === 'layers' && <LayerList E={e} />}
+        {k === 'annotation' && <NoteInspector E={e} />}
+        {k === 'annotations' && <NotesPanel E={e} />}
+        {k === 'memory' && <MemoryPanel E={e} />}
+        {k === 'compile' && (
+          <Suspense fallback={<p className="compile-note">Loading the compiler…</p>}>
+            <CompilePanel E={e} />
+          </Suspense>
+        )}
+        {k === 'rule' && <RuleInspector E={e} />}
+        {k === 'references' && (
+          <>
+            <ListTabs E={e} />
+            <ReferencesPanel E={e} />
+          </>
+        )}
         {k === 'prototype' && (
           <>
             <Row
@@ -1430,3 +2008,5 @@ export function Panel({ E: e }) {
     </aside>
   )
 }
+
+export { Field, Pick, Row, Toggle, Chips }

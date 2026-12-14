@@ -43,6 +43,75 @@ Select several files with **Insert image**, drop them onto the canvas or paste m
 
 Open the sketch title and choose **Image thumbnails** to jump to a photo. Unlock the canvas to let the view move. Individual photos still insert immediately. The same workflow is available on a paired iPad in **Studio**.
 
+## Describe a screen
+
+1. Select a frame and open **Style**. The **Screen** section shows the frame's permanent code, such as `SCR-002`. Codes are assigned when a frame is created, pasted or duplicated and are never reused, even after you delete the frame.
+2. Enter a screen name and route, then pick the platform, theme and breakpoint. Leave the name empty to use the frame name. The viewport and device come from the frame.
+3. To mark a responsive version, choose the main screen in **Variant of**. A screen cannot be a variant of itself or of its own variants.
+4. Add notes about intent, states or open questions. Each field you change is one undo step. Press Escape to discard the edit in a field. If a route can't be saved, the reason appears under the field.
+5. Switch to **Prototype** to see each screen's code next to its frame label.
+
+Screen details are saved with the sketch and included in the `.crackup` file. Undo never frees a code: a frame made after an undo gets a new one. Sketches made before screen codes existed open normally, and their frames get codes in reading order (top to bottom, then left to right) on the first edit, whatever the layer order. Screen details saved by a newer version of Crackup are kept as they are and shown read-only.
+
+## Mark up a screen
+
+1. Choose **Annotate** in the toolbar or press **N**. Drag over a frame to mark a region, or tap to drop a pin. A region over two frames goes to the one it covers most. Outside a frame nothing is created.
+2. Pick one of the 12 actions in the bar beside the region (Change is preselected), type a one-line instruction and press Enter. Clicking away keeps it with the defaults. Escape discards a new annotation. Use Shift+Tab and the arrow keys to choose an action from the keyboard.
+3. Select an annotation by its number or outline to open its inspector: action, multi-line text, strict or flexible, priority, status and affected properties. For **Preserve**, choose what is protected instead: scopes (visual, layout, logic and data, accessibility) and properties. **All** protects every scope and **All properties** every property. These are the defaults. Drag it to move it or drag a corner to resize it. Delete removes it. Each change is one undo step.
+4. Preserve regions are green and hatched with a lock. Questions are orange and dashed. Annotations follow their frame when it moves, resizes or rotates. Frame labels stay on top of the badges. Outside Design with Select or Annotate, annotations never take a click, so Prototype hotspots under them still work. They show in Design and Prototype, never in Preview or exported images. Turn them off with **Sketch menu → Show annotations**.
+5. **Sketch menu → Annotations** lists every annotation by screen, with search and filters for action, status, strictness and orphans. Click one, or press Enter on it, to jump to it and focus its inspector. Escape discards a new annotation from anywhere in the editor.
+6. To turn a sketch into an annotation, lasso the ink over a frame and choose **Make annotation**. The ink stays in the artwork.
+7. To update a screenshot, select the image or its frame and choose **Replace screenshot**. Layer IDs, annotations, links and any crop are kept. The screen remembers the shape its annotations were placed on. If a replacement drifts more than 5% from that shape, even over several small steps, the Screen section shows a warning. Dismissing it only hides it. A replacement back to the original shape clears it. A file that can't be decoded is refused and nothing changes. Crop an image from the **Crop** fields in Style. Remove crop restores the whole image. Selection, the eraser and lasso use only the visible part of a cropped image.
+
+Duplicating a frame copies its annotations onto the copy with new codes, along with its screenshot shape and any alignment warning. Copying artwork alone does not. Deleting a frame keeps its annotations as orphans. Undo brings them back, or reattach each one to another screen from the Annotations panel. Annotation codes such as `ANN-007` are never reused. Annotations are saved with the sketch and in `.crackup` files. A paired iPad does not show or edit annotations yet, but its edits keep them intact. Undo and redo together keep at most 32 MB of replaced screenshots. Past that, the oldest steps are dropped and a message says so. Your latest change can always be undone and redone. A screenshot must be between 1:1000 and 1000:1. A replacement or dismissal that would make the sketch too large to save is refused.
+
+## Use references
+
+1. Select an image or a frame and choose **Mark as reference** in the floating actions or in **Style**. It gets a permanent code, such as `REF-001`, and a teal badge. Choose its kind, add a title, and add a source address: a full http or https address such as `https://example.com/page`. A frame used as a reference is not a screen. It keeps its screen code reserved, and **Stop using as reference** makes it a screen again.
+2. To link it, drag the round handle beside the badge onto a screen or an annotation. You can also open **Link to…** in Style and pick a target from the searchable list, which shows codes.
+3. A small popover opens next to the target. Toggle any of the 12 properties to adopt, in three groups: Structure and form, Visual styling and Behaviour. The sentence updates as you go, for example "Adopt layout, spacing and motion from REF-001. Preserve all other properties of SCR-001 Home." Press Enter or click elsewhere to keep it. Escape, from anywhere, cancels a new link, and so does Cancel. For a screen, choose **It and its variants** to apply the link to every screen marked as its variant, including variants of variants. Their inspectors show the link as inherited.
+4. A target can have several references. When two references adopt the same property on one target, or on a screen and an annotation inside it, a warning chip shows in Style and in the References list. The annotation link is the more specific one.
+5. Hover a reference, its connector or its row in **Sketch menu → References** to highlight everything it links to. Hover a screen's label or an annotation to highlight its references.
+6. Use **Reference crop** in Style to make only part of a layer the reference. The artwork itself stays uncropped.
+7. Press **F** with a screen selected, or with one in view, to focus on it. Focus shows the screen, its contents and every reference linked to it or to its annotations. Everything else is hidden until you press F or Escape again. While focused, editing and shortcuts only affect what you can see, and your earlier selection comes back when you leave.
+
+If a sketch from an earlier version stored a source address that is no longer accepted, it still opens. The address is corrected when that's unambiguous, or removed and marked **Source removed**. Deleting a referenced layer keeps the reference as an orphan in the References list. Undo restores the layer. From the list you can also delete the orphan. Links follow their screens when they move, resize, rotate or get a new screenshot. Duplicating a screen copies its links. References, links and connectors never appear in exported images or Preview, and they save with the sketch and in `.crackup` files.
+
+## Keep design decisions
+
+1. Open **Sketch menu → Design memory**. The **Design direction** card shows the project's colours, type sizes, spacing, radius, elevation and motion, plus what to avoid.
+2. Add a rule in the row below the card: choose a category, name it (for example `brand.primary`) and give it a value. **Applies to** sets the level: the project, a screen group, the selected screen or the selected annotation. Press Enter to add it. Escape clears a field.
+3. Rules cascade from the most general to the most specific: project, group, screen, then annotation region. A screen's variants inherit from their base screen first. The most specific rule wins. Two rules on one level that disagree show a conflict chip, and **Overrides same-level rules** settles it. A screen in two groups whose rules disagree is a conflict too. Until you settle it, the group listed first wins.
+4. Select a screen or an annotation to see its **Design rules**, with the level each one comes from. **Save as local decision** adds a rule just for it, and the arrow beside a local rule promotes it to the project.
+5. Hover or focus a token to highlight every screen and annotation that uses it. Screens where a more specific rule overrides it are marked with a dashed orange outline.
+6. Click a token or rule, or press Enter on it, to edit it. Focus moves to the rule, and **All rules** takes you back to the token you came from. Changing an approved rule's value keeps the earlier values as numbered versions. Proposed rules are listed but have no effect until approved, and neither do rules whose value was removed.
+7. **New group from selected screens** creates a screen group. Rename groups in the panel. A screen's groups appear as toggles in its Screen section.
+8. **Import tokens** reads a W3C Design Tokens JSON file or CSS custom properties. It understands colour, dimension and duration objects, aliases such as `{color.primary}`, and composite tokens. An alias takes its target's value when you import it, and keeps that value if you later edit the target. Tokens that can't be used are skipped and counted, and the rest are kept. A file over 5,000 tokens imports the first 5,000 and tells you how many it left out. **JSON** and **CSS** export one value per rule, the same one the project uses. If two project rules still disagree, the export says so in the file and in a message. If the sketch has text styles, the panel offers them as typography rules without adding anything until you choose to.
+
+Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If a sketch's design intent can't be fully kept (for example, it has used every rule code), it opens read-only with nothing removed. A copy of Crackup from before design intent can't open a sketch whose notes or rules mention `url(` or `javascript:`; it updates itself on the next release.
+
+## Hand off to an AI agent (preview)
+
+1. Open **Sketch menu → Compile**, or press Cmd/Ctrl+Shift+E. Cmd/Ctrl+E still opens Export.
+2. Choose a mode:
+   - **Quick feedback**: the selected annotation.
+   - **Screen specification**: one screen with all its annotations.
+   - **Responsive specification**: a screen and its variants.
+   - **Project specification**: every screen.
+   - **Revision request**: open and reopened annotations.
+   - **Persistent rules**: design memory only.
+
+   Component and motion specifications arrive later.
+3. The panel lists blocking errors and warnings, each with its code. Examples are an annotation whose screen was deleted, a reference whose image is gone, an open question, an edit that overlaps a Preserve region, conflicting rules or references, or an outdated screenshot. Click one to jump to it. Fix it and the list updates. Tick **Acknowledge** on a warning you accept. Acknowledgements are saved with the sketch, so they survive reloads and travel with the file. Each tick is a step you can undo. With no errors and every warning acknowledged, the panel shows **Ready to hand over**.
+4. Preview the three files and copy them:
+   - `intent.json`, for agents.
+   - `instructions.md`, grouped by screen and annotation.
+   - `acceptance-criteria.md`, with a checklist where every item names the code it came from.
+
+   Strict annotations become required criteria. Preserve regions become "Do not modify" items. Design rules and things to avoid become checks.
+
+The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.
@@ -98,6 +167,7 @@ Use HTTPS for iPad testing. A plain LAN address may lack Web Crypto, service wor
 
 ```sh
 npm test
+npm run typecheck
 npx playwright install webkit
 npm run test:browser
 # With a production preview running on port 4173

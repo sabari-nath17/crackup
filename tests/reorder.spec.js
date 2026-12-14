@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 test.use({
+  ...(process.env.STRESS_URL ? { baseURL: process.env.STRESS_URL } : {}),
   hasTouch: true,
   isMobile: true,
   viewport: { width: 1120, height: 800 },

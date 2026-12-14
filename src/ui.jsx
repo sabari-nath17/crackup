@@ -44,9 +44,11 @@ import {
   Tablet,
   Unplug,
   PenLine,
+  MessageSquarePlus,
 } from 'lucide-react'
 import { center, box, purple, inFrame, penTools } from './model'
 import { Scene } from './art'
+import { visibleBox, markReference } from './intent.ts'
 const InsideBar = React.createContext(false)
 export function B({ name, icon: Icon, onClick, active, children, className = '', ...rest }) {
   const Control = React.useContext(InsideBar) ? ToolbarButton : Button
@@ -208,6 +210,7 @@ export function Toolbar({ E: e }) {
         />
         {tool('Text', 'text', Type)}
         <B name="Insert image" icon={Image} onClick={() => e.act('image')} />
+        {!e.guest && tool('Annotate', 'annotate', MessageSquarePlus)}
         <ToolbarSeparator />
         <B name="Colors" onClick={toggle(e, 'colors')}>
           <span className="swatch" style={{ background: e.color }} />
@@ -223,6 +226,10 @@ export function Overlays({ E: e }) {
     ? 'Choose a frame'
     : e.tool === 'hotspot'
       ? 'Draw a hotspot inside a frame'
+      : e.tool === 'annotate'
+        ? e.draft
+          ? ''
+          : 'Drag a region or tap a frame to annotate'
       : e.tool === 'text'
         ? 'Tap to add text'
         : e.multi
@@ -295,6 +302,23 @@ export function Overlays({ E: e }) {
           <B name="Style" icon={SlidersHorizontal} onClick={() => e.setPanel('style')} />
           <B name="Duplicate" icon={Copy} onClick={() => e.act('duplicate')} />
           <B name="Multi-select" icon={Scan} active={e.multi} onClick={() => e.setMulti(!e.multi)} />
+          {e.selected.length === 1 &&
+            ['image', 'frame'].includes(e.selected[0].type) &&
+            e.intent &&
+            !e.refByItem.get(String(e.selected[0].id)) && (
+              <B
+                name="Mark as reference"
+                icon={Link}
+                onClick={() =>
+                  e.change((i) =>
+                    markReference(i, e.selected[0].id, { kind: e.selected[0].type === 'frame' ? 'screenshot' : 'image' }),
+                  )
+                }
+              />
+            )}
+          {e.promotable && (
+            <B name="Make annotation" icon={MessageSquarePlus} onClick={e.promoteInk} />
+          )}
           {e.selected.some((o) => o.locked) ? (
             <B name="Unlock" icon={LockOpen} onClick={() => e.patch({ locked: false }, true)} />
           ) : (
@@ -315,7 +339,7 @@ export function Overlays({ E: e }) {
 }
 export function Selection({ E: e, display }) {
   if (!e.ids.length || e.focus) return null
-  const b = box(display === e.items ? e.selected : display.filter((o) => e.selectedIds.has(o.id))),
+  const b = box((display === e.items ? e.selected : display.filter((o) => e.selectedIds.has(o.id))).map(visibleBox)),
     z = e.cam.z
   const pad = 4 / z
   const [x, y, w, h] = [b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad]
@@ -342,6 +366,7 @@ export function Selection({ E: e, display }) {
 }
 export function Connections({ E: e, display }) {
   const proto = e.mode === 'Prototype'
+  const codes = e.intent?.screens
   const z = e.cam.z,
     fs = display === e.items ? e.frames : display.filter((o) => o.type === 'frame' && !o.hidden)
   const links = new Map()
@@ -369,6 +394,7 @@ export function Connections({ E: e, display }) {
           return (
             <g
               data-id={f.id}
+              data-screen-label={f.id}
               key={f.id}
               transform={`translate(${f.x + 16 * s} ${f.y - 41 * s}) scale(${s})`}
               fill="#555565"
@@ -379,6 +405,11 @@ export function Connections({ E: e, display }) {
               <Icon size={19} y={1} strokeWidth="1.65" />
               <text x="28" y={16} fontSize="16" fontFamily="Inter Variable">
                 {String(i + 1).padStart(2, '0')}  {f.name?.slice(0, 26)}
+                {proto && codes?.[f.id]?.code && (
+                  <tspan className="screen-code" dx="8" fill="#8f8c9b" fontSize="13">
+                    {codes[f.id].code}
+                  </tspan>
+                )}
               </text>
             </g>
           )

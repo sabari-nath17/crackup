@@ -4,7 +4,8 @@ import { previewDrag, resetDrag, commitDrag } from './dragPreview.js'
 import { strokePath, detectShape, nibProfile } from './ink.js'
 import { inkPoint, appendSamples, eachSample, startPreview } from './liveInk.js'
 import { broadContact } from './pen.js'
-import { startErase, erase, rebaseErase } from './eraser.js'
+import { startErase, erase, rebaseErase, erasedItems } from './eraser.js'
+import { pickScreen, regionIn, localDelta, visibleBox } from './intent.ts'
 
 function vector(p, q, type) {
   return {
@@ -343,7 +344,12 @@ export function useCanvas(E) {
       panel !== 'layers' &&
       panel !== 'library' &&
       panel !== 'canvas' &&
-      panel !== 'prototype'
+      panel !== 'prototype' &&
+      panel !== 'annotation' &&
+      panel !== 'annotations' &&
+      panel !== 'references' &&
+      panel !== 'memory' &&
+      panel !== 'rule'
     ) {
       setPanel(null)
       if (!['pen', 'colors', 'shapes', 'zoom'].includes(panel)) return
@@ -361,6 +367,69 @@ export function useCanvas(E) {
       }
     }
     if (t === 'select' && mode === 'Prototype' && o?.hotspot) setPanel('prototype')
+    // Clicking a connector opens its link for editing.
+    const linkEl = e.target.closest?.('[data-link]')
+    if (linkEl && mode === 'Design' && (t === 'select' || t === 'annotate') && E.intent) {
+      const l = E.intent.links.find((o) => o.id === linkEl.dataset.link)
+      if (l) {
+        e.preventDefault?.()
+        cancel()
+        E.openLink(l.ref, l.target, l)
+        return
+      }
+    }
+    // A reference's handle starts a link drag in Design.
+    const refHandle = e.target.closest?.('[data-ref-handle]')
+    if (refHandle && mode === 'Design' && (t === 'select' || t === 'annotate') && E.intent) {
+      e.preventDefault?.()
+      state.last = null
+      state.drag = {
+        p,
+        v,
+        cam,
+        rect,
+        tool: 'link',
+        activeTool: tool,
+        pen,
+        touch,
+        id: e.pointerId,
+        points: [p],
+        ids,
+        start: items,
+        ref: refHandle.dataset.refHandle,
+        refItem: refHandle.dataset.refItem,
+      }
+      return
+    }
+    // Annotations sit above the artwork. Selecting one never selects what is beneath.
+    const noteEl = e.target.closest?.('[data-note]')
+    if (noteEl && mode === 'Design' && (t === 'select' || t === 'annotate') && E.intent) {
+      const a = E.intent.annotations.find((n) => n.id === noteEl.dataset.note)
+      const frame = a && E.frames.find((f) => String(f.id) === a.screen)
+      if (frame) {
+        e.preventDefault?.()
+        state.last = null
+        E.selectNote(a.id)
+        state.drag = {
+          p,
+          v,
+          cam,
+          rect,
+          tool: 'note',
+          activeTool: tool,
+          pen,
+          touch,
+          id: e.pointerId,
+          points: [p],
+          ids,
+          start: items,
+          note: a,
+          frame,
+          handle: e.target.dataset?.noteHandle,
+        }
+        return
+      }
+    }
     if (touch && !settings.finger && penTools.includes(t)) t = 'pan'
     const handle = e.target.dataset.handle
     if (handle && t === 'select') t = 'resize'
@@ -404,6 +473,7 @@ export function useCanvas(E) {
       state.last = { id: o?.id, time: Date.now() }
       if (!o) {
         select([])
+        if (E.note) E.selectNote(null)
         if (panel === 'style') setPanel(null)
         drag.tool = touch && !locked && !E.multi ? 'pan' : 'box'
         return
@@ -435,14 +505,21 @@ export function useCanvas(E) {
         cancel()
         return
       }
-      drag.bounds = box(moved)
+      // Handles follow what is visible. The transform is affine, so scaling about
+      // a cropped image's visible box still scales its whole box consistently.
+      drag.bounds = box(moved.map(visibleBox))
       const frames = moved.filter((o) => o.type === 'frame')
-      drag.moving = items.filter((i) => movingIds.has(i.id) || frames.some((f) => inFrame(i, f)))
+      const seen = E.inFocus || (() => true)
+      drag.moving = items.filter((i) => (movingIds.has(i.id) || frames.some((f) => inFrame(i, f))) && seen(i))
       drag.members = new Set(drag.moving)
       drag.fixed = items.filter((i) => !drag.members.has(i))
     } else if (t === 'eraser') {
       drag.hitObject = o && o.type !== 'frame' && !o.locked
-      startErase(drag, items, (E.eraserSize ?? (tool === 'eraser' ? style.size : 30)) / 2, settings)
+      // The eraser only reaches what Focus Mode shows. The full array is kept at commit.
+      startErase(drag, items, (E.eraserSize ?? (tool === 'eraser' ? style.size : 30)) / 2, {
+        ...settings,
+        only: E.inFocus,
+      })
       erase(drag, p, setGhost)
       setHover(p)
     } else if (t !== 'lasso') {
@@ -614,7 +691,39 @@ export function useCanvas(E) {
       previewDrag(canvas.current, d, r)
       return
     }
-    if (t === 'box' || t === 'hotspot') {
+    if (t === 'link') {
+      d.end = p
+      setGhost({ link: { from: d.p, to: p } })
+      return
+    }
+    if (t === 'note') {
+      if (!d.moved) return
+      // The drag in the frame's own axes, so rotated frames move as drawn.
+      const f = d.frame,
+        q = localDelta(p.x - d.p.x, p.y - d.p.y, f),
+        dx = q.x / (f.w || 1),
+        dy = q.y / (f.h || 1)
+      let [x, y, w, h] = d.note.region
+      if (!d.handle) {
+        x = clamp(x + dx, 0, 1 - w)
+        y = clamp(y + dy, 0, 1 - h)
+      } else {
+        let x1 = x + w,
+          y1 = y + h
+        if (d.handle.includes('w')) x = clamp(x + dx, 0, 1)
+        if (d.handle.includes('e')) x1 = clamp(x1 + dx, 0, 1)
+        if (d.handle.includes('n')) y = clamp(y + dy, 0, 1)
+        if (d.handle.includes('s')) y1 = clamp(y1 + dy, 0, 1)
+        ;[x, x1] = [Math.min(x, x1), Math.max(x, x1)]
+        ;[y, y1] = [Math.min(y, y1), Math.max(y, y1)]
+        w = x1 - x
+        h = y1 - y
+      }
+      d.region = [x, y, w, h]
+      setGhost({ note: { id: d.note.id, region: d.region } })
+      return
+    }
+    if (t === 'box' || t === 'hotspot' || t === 'annotate') {
       d.box = vector(d.p, p, 'rect')
       setGhost({ box: d.box })
       return
@@ -688,6 +797,36 @@ export function useCanvas(E) {
       return
     }
     let t = d.tool
+    if (t === 'link') {
+      if (!d.moved) {
+        // A tap on the handle opens the reference for linking from its inspector.
+        const layer = items.find((o) => String(o.id) === d.refItem)
+        if (layer) select([layer.id])
+        setPanel('style')
+        return
+      }
+      const target = E.targetAt(d.end || d.p, d.refItem)
+      if (!target) return E.notify('Drop the link on a screen or an annotation')
+      E.openLink(d.ref, target)
+      return
+    }
+    if (t === 'note') {
+      if (d.region) E.editNote(d.note.id, { region: d.region })
+      return
+    }
+    if (t === 'annotate') {
+      // A tap, or a drag under 6 screen pixels, drops a pin.
+      const z = d.cam.z
+      const area =
+        d.box && (d.box.w * z > 6 || d.box.h * z > 6) ? d.box : { x: d.p.x, y: d.p.y, w: 0, h: 0 }
+      const frame = pickScreen(E.screenFrames || E.frames, d.p, area)
+      if (!frame) {
+        E.notify('Start on a frame to annotate it')
+        return
+      }
+      E.openDraft({ screen: String(frame.id), region: regionIn(area, frame) })
+      return
+    }
     if (t === 'eraser' && !d.objects && (d.hitObject || !d.eligible.length))
       E.notify?.('No drawing strokes here. Tap Eraser again to include objects.')
     if (t === 'hotspot') {
@@ -718,17 +857,22 @@ export function useCanvas(E) {
       return
     }
     if (t === 'lasso' || t === 'box') {
+      const seen = E.inFocus || (() => true)
       let sel = items.filter(
         (o) =>
+          seen(o) &&
           o.type !== 'frame' &&
           (!o.hotspot || mode === 'Prototype') &&
           !o.locked &&
           !o.hidden &&
-          (t === 'lasso' ? surrounded(center(o), d.points) : d.box && inside(center(o), d.box)),
+          // A cropped screenshot is picked by the centre of its visible part.
+          (t === 'lasso'
+            ? surrounded(center(visibleBox(o)), d.points)
+            : d.box && inside(center(visibleBox(o)), d.box)),
       )
       const groups = new Set(sel.filter((o) => o.group).map((o) => o.group))
       const picked = new Set(sel)
-      select(items.filter((o) => picked.has(o) || groups.has(o.group)).map((o) => o.id))
+      select(items.filter((o) => (picked.has(o) || groups.has(o.group)) && seen(o)).map((o) => o.id))
       selectTool('select')
       return
     }
