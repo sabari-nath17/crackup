@@ -435,10 +435,30 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **UI.** **Sketch menu → Compile**, or Cmd/Ctrl+Shift+E (plain Cmd/Ctrl+E stays Export), opens a panel, not a modal. It has the mode, a screen picker for screen and responsive modes, live errors and warnings (each jumps to its object), acknowledgement toggles, and a preview of the three files with Copy. It recompiles on every change, so undo and redo update it. The panel stays open through undo, and remembers its mode and screen for the session.
 
+**Review round 1 changes.**
+- **Scope by construction.** The compiler first computes one scope: the screens, the annotations, the links reaching them (directly or through variant scope), the rule tiers resolution walks for them (`ruleChain`, so a variant's base screen is included), and the navigation destinations of Connect annotations. Every section is derived from that scope.
+  - Responsive groups list only screens in scope.
+  - Reference sentences are written for the one target each link reaches in scope.
+  - Persistent Rules mode is project-wide approved memory only.
+  - Component, instance and state rule targets never appear, since they are internal until M9.
+  - An explicit screen list that matches nothing is `E-NO-SCOPE`, never every screen.
+  - `tests/compiler.test.mjs` checks every mode with an independent leak oracle.
+- **Dependencies.** Every link reaching the scope is checked before liveness, including links inherited through variant scope. A missing or orphaned reference is `E-BROKEN-REFERENCE` in every mode that includes it. For opaque intent, the stored links and references are the evidence. Rule conflicts, and proposed or removed rules, count when they sit on any tier the scope resolves through.
+- **Triggers.** A Connect annotation is satisfied only by a linked layer whose outline overlaps its region, or holds its pin. The outline is tested as a polygon in the screen's rotated local space (`polygonIn`, `hits`), and a frame that links somewhere covers every region on it. For protection overlap, a pin must be strictly inside the region.
+- **Issue keys.** A discriminator tells apart issues with the same code and refs: a link conflict's trait and kind, or a rule conflict's kind and key. Each distinct conflict is its own issue and its own acknowledgement. The acceptance criteria list every warning and error with its codes, and a Connect criterion names its destinations, so every code an issue mentions is traced.
+- **Limits and time.** `maxFileBytes` counts UTF-8 bytes. Past it, every file is a consistent reduced specification carrying `E-OUTPUT-TOO-LARGE`, also in `intent.issues`. An invalid `now` produces `W-INVALID-TIMESTAMP` and no timestamp, never a throw.
+- **Bidi.** Bidirectional formatting controls (U+202A–202E and U+2066–2069) are shown as `(U+…)` in Markdown. `W-BIDI-CONTROL` names the codes whose text contains them. JSON keeps the text as data.
+- **Acknowledgements.** They are stored in `intent.acks`, a sorted, unique list of issue keys (`code:refs[:discriminator]`, up to 2,000). The field is optional and absent when empty, so older v4 readers keep it as an extension field. `setAcks` writes it through the guard, so each toggle is one undo step. It round-trips through file and cloud, and compile reads it.
+- **Current results only.** The panel tags each compile with a request number. Until the answer for the current sketch and options arrives, the previous output is labelled out of date, and Copy, the issue jumps and the acknowledgement toggles are disabled.
+- **Worker.** `compileAsync` is always promise-based. A Worker that fails to construct or post, for example with a SecurityError, falls back to the main thread, as an asynchronous worker error does.
+- **Order independence.**
+  - Frames without codes take them in reading order (top to bottom, then left to right, then by ID) in `ensureScreens`, not in layer order.
+  - `ownership` breaks ties between frames of equal size by ID.
+
 **For M6 (Handover).**
 - Package `result.files` exactly as compiled.
 - Gate the download on `result.ready`.
-- Persist acknowledgements if handover needs them across sessions. Today they last for the session.
+- Acknowledgements are in `intent.acks`, so handover can rely on `result.ready`.
 - Bake redaction into images, and escape free-form intent in the ZIP's file names and manifest, per the sink contract.
 - The panel leaves room below the preview for packaging controls.
 
@@ -456,7 +476,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
 | 4 | Done | a814cc5, 995d579, 1df570b, c87a115, e58996c |
-| 5 | Done, awaiting review | 594dd63 |
+| 5 | Review fixes, awaiting review | 594dd63, M5R1 |
 | 6 | Planned | |
 | 7 | Planned | |
 | 8 | Planned | |
