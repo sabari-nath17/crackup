@@ -476,7 +476,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
 | 4 | Done | a814cc5, 995d579, 1df570b, c87a115, e58996c |
-| 5 | Review fixes, awaiting review | 594dd63, M5R1 |
+| 5 | Review fixes, awaiting review | 594dd63, 7ff33a0 |
 | 6 | Planned | |
 | 7 | Planned | |
 | 8 | Planned | |
