@@ -444,7 +444,7 @@ export function useCanvas(E) {
         }
         const nib = (tool === 'select' && state.lastPenStyle) || style
         Object.assign(drag, { size: nib.size, color, opacity: nib.opacity })
-        drag.preview = startPreview(E.live?.current, rect, drag)
+        drag.preview = startPreview(E.live?.current, rect, drag, pen ? E.predictedTip?.current : null)
       }
     }
     if (E.stream && (t === 'eraser' || penTools.includes(t))) {
@@ -542,7 +542,7 @@ export function useCanvas(E) {
           }
         }
       }
-      d.preview?.schedule()
+      d.preview?.schedule(e)
       if (d.streaming) E.stream('move', d)
       // Small contact jitter should neither reset a hold nor dismiss its preview.
       if (d.anchor && length(v, d.anchor) <= 2) return

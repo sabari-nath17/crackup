@@ -17,7 +17,7 @@ import {
 import { restoreImage, studioQueue } from './padEdits'
 import { connectPad } from './padLink'
 import { validateProject } from './io'
-import { Scene, Scenery, Item } from './art'
+import { Scene, Scenery, Item, LiveInk } from './art'
 import { useCanvas } from './input'
 import { useCamera, matrix, gridStyle } from './camera'
 import { penTools, purple, clamp } from './model'
@@ -225,7 +225,8 @@ function Session({ secret, Editor }) {
 
 function Surface({ link, scene, view, ack, switchMode }) {
   const canvas = useRef(),
-    live = useRef()
+    live = useRef(),
+    predictedTip = useRef()
   const [cam, update] = useState({ x: 0, y: 0, z: 1 })
   const [tool, choose] = useState(link.ink || 'pen')
   const [color, setColor] = useState(link.color || purple)
@@ -279,6 +280,7 @@ function Surface({ link, scene, view, ack, switchMode }) {
   const { events, state, ghost, hoverDot } = useCanvas({
     canvas,
     live,
+    predictedTip,
     camera,
     cam,
     tool,
@@ -392,7 +394,7 @@ function Surface({ link, scene, view, ack, switchMode }) {
             </g>
           </svg>
         </div>
-        <canvas className="live" ref={live} />
+        <LiveInk canvas={live} tip={predictedTip} />
         <svg width="0" height="0" style={{ position: 'absolute' }}>
           <Scenery />
         </svg>

@@ -5,6 +5,17 @@ import { cutGeometry } from './eraser.js'
 import art from './trails.webp'
 import { ordered, freeInk } from './stack'
 export { ordered }
+export function LiveInk({ canvas, tip }) {
+  return (
+    <div className="live" aria-hidden="true">
+      <canvas className="live" ref={canvas} />
+      <svg className="live" focusable="false">
+        <path ref={tip} />
+      </svg>
+    </div>
+  )
+}
+
 export function lines(o) {
   if (o.noWrap) return [o.text]
   const ctx = (lines.ctx ??= document.createElement('canvas').getContext('2d'))

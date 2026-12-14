@@ -132,6 +132,49 @@ test('a late light pressure reading replaces the provisional dot before the next
   expect(await coverage()).toBe(0)
 })
 
+test('predicted pen positions draw a temporary tip and stay out of the committed stroke', async ({ page }) => {
+  const n = await layers(page).count()
+  await send(page, ['down', 9, 400, 350])
+  const paintTip = (x, predictedX) =>
+    page.locator('.board').evaluate(
+      async (board, { x, predictedX }) => {
+        const move = new PointerEvent('pointermove', {
+          pointerType: 'pen',
+          pointerId: 9,
+          buttons: 1,
+          bubbles: true,
+          pressure: 0.5,
+          clientX: x,
+          clientY: 350,
+        })
+        Object.defineProperty(move, 'getPredictedEvents', {
+          value: () =>
+            predictedX
+              ? [{ clientX: predictedX, clientY: 350, pressure: 0.5, timeStamp: move.timeStamp + 8 }]
+              : [],
+        })
+        board.dispatchEvent(move)
+        await new Promise(requestAnimationFrame)
+        const tip = document.querySelector('.live > svg > path')
+        return tip.hasAttribute('d') ? tip.getBoundingClientRect().right : null
+      },
+      { x, predictedX },
+    )
+  expect(await paintTip(440, 490)).toBeGreaterThan(485)
+  expect(await paintTip(450)).toBeNull()
+  expect(await paintTip(460, 510)).toBeGreaterThan(505)
+  await expect(page.locator('.live > svg > path[d]')).toHaveCount(0)
+  expect(await paintTip(465, 515)).toBeGreaterThan(510)
+  await send(page, ['up', 9, 470, 350])
+  await expect(page.locator('.live > svg > path[d]')).toHaveCount(0)
+  await expect(layers(page)).toHaveCount(n + 1)
+  const right = await layers(page)
+    .last()
+    .locator('path')
+    .evaluate((path) => path.getBoundingClientRect().right)
+  expect(right).toBeLessThan(480)
+})
+
 test('finger tap, expanding palm, cancelled tap and pinch with a resting palm keep history intact', async ({
   page,
 }) => {
