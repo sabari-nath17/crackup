@@ -2,6 +2,9 @@
 .cmp { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
 .cmp > * { min-width: 0; }
 .cmp label, .cmp select, .cmp input, .cmp textarea { max-width: 100%; min-width: 0; }
+/* WebKit sizes a native select to its font; keep every control a usable target. */
+.cmp select { height: 32px; }
+.cmp input:not([type=range]):not([type=checkbox]):not([type=radio]) { min-height: 28px; }
 .cmp h4, .cmp h5 { margin: 4px 0 0; }
 .cmp-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .cmp-tabs .row { width: auto; flex: 1 1 auto; justify-content: center; }
