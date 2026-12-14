@@ -444,6 +444,42 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **For M8 (MCP).** Serve `compile()` output unchanged. Issue `target` IDs are internal, so expose codes only.
 
+## Milestone 12 contract
+
+**Schema.** `intent.reviews` is an array of review records. Each review has an `id`, `annotation` (annotation ID), `guest` (display name), `status` ('approved' | 'request_changes'), optional `comment`, and `created`/`updated` timestamps. Reviews are stored separately from annotations and are the only intent field guests can mutate.
+
+**Analyzers** (deterministic core):
+- `extractPalette(imageData, k, seed)`: k-means clustering with fixed seed for deterministic palette extraction
+- `checkContrast(fg, bg)`: WCAG AA/AAA contrast ratios between color pairs
+- `analyzeRuleContrast(intent)`: finds contrast issues in design memory color rules
+- `computeDHash(imageData)`: perceptual hashing for duplicate detection
+- `findDuplicateScreens(screens, threshold)`: identifies visually similar screens
+- `analyzePaletteDrift(project, screenImages)`: detects screens straying from approved palette
+- `analyzeRuleConflicts(project)`: reuses existing ruleConflicts function
+
+All analyzers are pure, deterministic (same input = same output), and Web Worker compatible.
+
+**Suggestions panel.** Displays analyzer output as editable suggestions. Every suggestion requires explicit **Accept** to commit through `applyIntent`, ensuring the survival invariant is checked. **Dismiss** marks a suggestion as hidden for the session. Nothing commits without user acceptance.
+
+**Guest review mode.** Read-only presentation view activated via `?review` URL parameter. Provides:
+- Screen-by-screen walkthrough with Previous/Next navigation
+- Inline comment threads on annotations
+- Approve/Request Changes actions per annotation
+- Review history and summary statistics
+- Guests can ONLY mutate `intent.reviews`, enforced by component design
+
+**Validation and survival.** Reviews are validated in `validIntent` via `reviewOk` helper. Canonicalization uses `cleanReview` and `assignIds` for deterministic ID assignment. The survival invariant (`preserves`) checks that every review record and its `annotation` relationship is preserved through canonicalization.
+
+**Deferred items:**
+- Full UI integration of Suggestions panel into main menu (panel registration in `panels.jsx`)
+- ImageData extraction from canvas frames for real screen analysis
+- Web Worker execution for large-project analysis
+- M3 deferred items (canvas Tab stops, Focus dimming, phone popover layout)
+
+**For M6 (Handover).** Reviews should be included in ZIP export alongside other intent data.
+
+**For M8 (MCP).** The MCP server should expose review data in read-only queries and accept review submissions from authorized agents.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.

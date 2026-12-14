@@ -79,6 +79,31 @@ If a sketch from an earlier version stored a source address that is no longer ac
 
 Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If a sketch's design intent can't be fully kept (for example, it has used every rule code), it opens read-only with nothing removed. A copy of Crackup from before design intent can't open a sketch whose notes or rules mention `url(` or `javascript:`; it updates itself on the next release.
 
+## Analyze design consistency (preview)
+
+1. Open **Sketch menu → Suggestions** to run deterministic design analysis.
+2. The analyzer checks for:
+   - **Palette extraction**: Dominant colors from screenshots using k-means clustering
+   - **Contrast issues**: WCAG AA compliance between text and background colors in rules
+   - **Duplicate screens**: Perceptual hashing (dHash) finds visually similar screens
+   - **Palette drift**: Screens whose colors stray from approved design memory rules
+   - **Rule conflicts**: Multiple rules with the same key but different values
+
+3. Every suggestion requires explicit **Accept** to commit changes. **Dismiss** hides a suggestion for the session.
+4. Analyzers are deterministic (same input = same output) and run in Web Workers for large projects.
+
+## Guest review mode (preview)
+
+1. Share a project with **?review** in the URL to open read-only review mode.
+2. Guests can:
+   - Walk through screens one by one with Previous/Next navigation
+   - View all annotations per screen
+   - Add comments and approval status (**Approve** or **Request Changes**) on each annotation
+   - View review history and summary statistics
+
+3. Guest review mode is read-only: guests can ONLY add review comments and approvals, nothing else.
+4. Reviews are stored in `intent.reviews` and survive `.crackup` export and import.
+
 ## Hand off to an AI agent (preview)
 
 1. Open **Sketch menu → Compile**, or press Cmd/Ctrl+Shift+E. Cmd/Ctrl+E still opens Export.
