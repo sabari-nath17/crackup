@@ -146,10 +146,16 @@ function EraseMask({ o, id }) {
     if (!(rx > 0 && ry > 0)) continue
     const key = rx + ',' + ry
     let batch = paths.get(key)
-    if (!batch) paths.set(key, (batch = { rx, ry, parts: [] }))
-    batch.parts.push(
-      'M' + x / rx + ' ' + y / ry + 'L' + (x2 / rx + (x === x2 && y === y2 ? 0.00001 : 0)) + ' ' + y2 / ry,
-    )
+    if (!batch) paths.set(key, (batch = { rx, ry, parts: [], end: null }))
+    // A drag's cuts chain end to start: draw them as one polyline with round
+    // joins, the same shape as separate capsules but far cheaper to rasterize.
+    const ax = x / rx,
+      ay = y / ry,
+      bx = x2 / rx + (x === x2 && y === y2 ? 0.00001 : 0),
+      by = y2 / ry
+    if (batch.end && batch.end[0] === x && batch.end[1] === y) batch.parts.push('L' + bx + ' ' + by)
+    else batch.parts.push('M' + ax + ' ' + ay + 'L' + bx + ' ' + by)
+    batch.end = [x2, y2]
   }
   const pad = Math.max(32, (o.strokeWidth || 0) * 4)
   const region = { x: -pad, y: -pad, width: o.w + 2 * pad, height: o.h + 2 * pad }
@@ -165,6 +171,7 @@ function EraseMask({ o, id }) {
           stroke="black"
           strokeWidth="2"
           strokeLinecap="round"
+          strokeLinejoin="round"
         />
       ))}
     </mask>
@@ -302,18 +309,42 @@ function batches(items, scope, frames = null) {
     blocks.push(<Block key={i} items={items.slice(i, i + 64)} scope={scope} frames={frames} />)
   return blocks
 }
-export const Scene = memo(function Scene({ items, mask, scope = 'main', guides }) {
+export const Scene = memo(function Scene({ items, mask, scope = 'main', guides, trail }) {
   const { frames, objects, ink } = ordered(items)
   return (
     <>
       <Layout frames={frames} objects={objects} mask={mask} scope={scope} guides={guides} />
-      {batches(ink, scope)}
+      <TrailMasked trail={trail}>{batches(ink, scope)}</TrailMasked>
     </>
   )
 })
-export const InkLayer = memo(function InkLayer({ ink }) {
-  return <>{batches(ink, 'main')}</>
+export const InkLayer = memo(function InkLayer({ ink, trail }) {
+  return <TrailMasked trail={trail}>{batches(ink, 'main')}</TrailMasked>
 })
+// A partial-erase drag in progress: the topmost ink run is masked by the
+// eraser's trail as one layer. The group is always there, so starting or
+// ending a drag never remounts the strokes inside it.
+function TrailMasked({ trail, children }) {
+  return (
+    <g data-ink-run="" mask={trail ? 'url(#erase-trail)' : undefined}>
+      {trail && (
+        <mask id="erase-trail" maskUnits="userSpaceOnUse" {...rect(trail.box)}>
+          <rect {...rect(trail.box)} fill="white" />
+          <path
+            d={trail.d}
+            fill="none"
+            stroke="black"
+            strokeWidth={trail.r * 2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </mask>
+      )}
+      {children}
+    </g>
+  )
+}
+const rect = (b) => ({ x: b.x, y: b.y, width: b.w, height: b.h })
 export const Layout = memo(
   function Layout({ frames, objects, mask, scope, guides }) {
     return (

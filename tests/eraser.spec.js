@@ -236,3 +236,100 @@ test('hardware eraser tip and partial cuts on legacy horizontal rules survive im
     ]),
   ).toEqual([17, 255, 17])
 })
+
+// A partial scrub previews through one trail mask on the ink layer, then commits
+// per-stroke cuts that look exactly the same.
+const strokes = (n) =>
+  Array.from({ length: n }, (_, i) => ({ ...bar, id: 'bar' + i, y: 80 + i * 30, h: 20, fill: '#1d4ed8' }))
+async function screenshotBoard(p) {
+  // Leave the hover ring out of both pictures.
+  await p.addStyleTag({ content: '.board g[pointer-events="none"] > circle { visibility: hidden !important }' })
+  return p.locator('.board').screenshot({ animations: 'disabled' })
+}
+test('partial scrub previews on one trail mask and commits the identical cuts', async ({ page: p }) => {
+  const m = await init(p, strokes(8))
+  await click(p, 'Eraser')
+  await settings(p, 'Partial eraser')
+  await click(p, 'Close panel')
+  await p.mouse.move(...at(m, 300, 60))
+  await p.mouse.down()
+  await p.mouse.move(...at(m, 420, 340), { steps: 12 })
+  await p.mouse.move(...at(m, 520, 60), { steps: 12 })
+  // Mid-drag: the trail masks the ink layer and no stroke has a new mask yet.
+  await expect(p.locator('.board mask#erase-trail')).toHaveCount(1)
+  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(0)
+  const during = await screenshotBoard(p)
+  await p.mouse.up()
+  await expect(p.locator('.board mask#erase-trail')).toHaveCount(0)
+  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(8)
+  const after = await screenshotBoard(p)
+  const diff = await p.evaluate(
+    async ([a, b]) => {
+      const load = (s) =>
+        new Promise((r) => {
+          const i = new Image()
+          i.onload = () => r(i)
+          i.src = 'data:image/png;base64,' + s
+        })
+      const [x, y] = await Promise.all([load(a), load(b)])
+      const read = (img) => {
+        const c = new OffscreenCanvas(img.width, img.height).getContext('2d')
+        c.drawImage(img, 0, 0)
+        return c.getImageData(0, 0, img.width, img.height).data
+      }
+      const [u, v] = [read(x), read(y)]
+      // Compare 4×4 block averages: a missing or extra cut changes whole blocks,
+      // while a renderer's one-pixel edge antialiasing does not.
+      const W = x.width,
+        H = x.height
+      let off = 0,
+        blocks = 0
+      for (let by = 0; by + 4 <= H; by += 4)
+        for (let bx = 0; bx + 4 <= W; bx += 4) {
+          let diff = 0
+          for (let c = 0; c < 3; c++) {
+            let su = 0,
+              sv = 0
+            for (let j = 0; j < 4; j++)
+              for (let i = 0; i < 4; i++) {
+                const k = ((by + j) * W + bx + i) * 4 + c
+                su += u[k]
+                sv += v[k]
+              }
+            diff += Math.abs(su - sv) / 16
+          }
+          blocks++
+          if (diff > 60) off++
+        }
+      return off / blocks
+    },
+    [during.toString('base64'), after.toString('base64')],
+  )
+  expect(diff).toBeLessThan(0.0005)
+})
+test('a protected stroke on the ink layer keeps the per-stroke preview', async ({ page: p }) => {
+  const m = await init(p, [...strokes(3), { ...bar, id: 'locked', y: 260, locked: true }])
+  await click(p, 'Eraser')
+  await settings(p, 'Partial eraser')
+  await click(p, 'Close panel')
+  await p.mouse.move(...at(m, 400, 60))
+  await p.mouse.down()
+  await p.mouse.move(...at(m, 400, 320), { steps: 10 })
+  await expect(p.locator('.board mask#erase-trail')).toHaveCount(0)
+  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(3)
+  await p.mouse.up()
+  await expect(layer(p, 'locked').locator('mask')).toHaveCount(0)
+  await expect(p.locator('.board [data-id^="bar"] mask')).toHaveCount(3)
+})
+test('moving free ink previews live inside the ink-run wrapper', async ({ page: p }) => {
+  const m = await init(p, strokes(2))
+  await click(p, 'Select')
+  await p.mouse.move(...at(m, 300, 90))
+  await p.mouse.down()
+  await p.mouse.move(...at(m, 340, 130), { steps: 6 })
+  // Mid-drag, only the dragged stroke's node carries the preview transform.
+  await expect(layer(p, 'bar0')).toHaveAttribute('transform', /^translate\((39\.99|40)[\d.]* (39\.99|40)[\d.]*\)/)
+  await expect(layer(p, 'bar1')).not.toHaveAttribute('transform', /^translate\((39\.99|40)[\d.]* (39\.99|40)[\d.]*\)/)
+  await p.mouse.up()
+  await expect(layer(p, 'bar0')).not.toHaveAttribute('transform', /^translate\((39\.99|40)[\d.]* (39\.99|40)[\d.]*\)/)
+})
