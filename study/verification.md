@@ -109,4 +109,4 @@ Compared the working editor to the [design concept](design/editor.png) at its na
 
 On an iPad with a compatible Pencil, compare slow and fast strokes, pressure ramps, inclination, hover, writing with a resting palm before and after pen contact, interrupted gestures, split view, background and relaunch, orientation changes and system handwriting in an editable text field. Test both strict touch suppression and pinch navigation. Check the low-power and high-refresh modes and measure input-to-display latency with an external camera.
 
-Browser pen events do not establish Apple Pencil model identity. Native double-tap, squeeze, haptics, hardware hover and Scribble availability have not been validated. There is no native iCloud, SharePlay, Image Playground, SF Symbols distribution or proprietary Mockup project import. Web templates are independent editable compositions. No claim of exact native artwork, complete behavioral parity or zero latency is supported.
+Browser pen events identify the input type. Physical testing is still needed for Pencil model behavior, hardware gestures, hover, handwriting, and end-to-end latency.

@@ -1,160 +1,93 @@
-# Crackup
+<div align="center">
+  <img src="public/icon-192.png" width="76" height="76" alt="">
+  <h1>Crackup Studio</h1>
+  <p><strong>Replace the screen. Keep the decisions.</strong></p>
+  <p>Sketch live across iPad and Mac, build a clickable prototype, and keep feedback attached through revisions.</p>
+  <p>
+    <a href="https://crackup-studio.netlify.app/"><strong>Open the live studio</strong></a>
+    · <a href="#try-visual-review">Try visual review</a>
+    · <a href="#quick-start">Run locally</a>
+    · <a href="https://github.com/sabari-nath17/crackup/issues/new">Report an issue</a>
+  </p>
+  <p>
+    <a href="https://crackup-studio.netlify.app/"><img src="https://img.shields.io/badge/studio-live-6D28D9" alt="Studio live"></a>
+    <a href="https://github.com/sabari-nath17/crackup/tree/feature-expansion"><img src="https://img.shields.io/badge/visual_review-development_preview-047857" alt="Visual review development preview"></a>
+  </p>
+</div>
 
-[Open the live editor](https://crackup-studio.netlify.app/) · [Product study](study/README.md) · [Rendering and input](study/architecture.md) · [Template inventory](study/evidence/inventory.json) · [Expansion plan](study/expansion.md)
+![Crackup replaces a screen image while its Change and Preserve annotation pins stay in place](study/demo/replace-screen.gif)
 
-Follow an edit from the canvas to storage in the [interactive backend diagrams](study/backend.html) or [read the 12-page PDF](study/backend.pdf). Download the HTML file and open it locally to explore the diagrams.
+_Visual review in the development build. The same screen keeps its instructions after a screenshot replacement._
 
-Crackup is a browser-based wireframing and prototyping studio. It opens an editable three-screen hiking app called Trail Finder. All screenshots, projects and library controls are independent web designs. The supplied iOS archive is neither bundled nor needed at runtime.
+## What you can do
 
-## Use an iPad as the drawing pad for a Mac
+- **Draw across iPad and Mac.** Pair with a one-time QR code and see the ink on the Mac before the pen lifts.
+- **Build a prototype in the browser.** Arrange editable device frames, connect screens with hotspots, and test the flow in Preview.
+- **Carry feedback into the next revision.** Mark what to change and what to preserve. The [visual review branch](https://github.com/sabari-nath17/crackup/tree/feature-expansion) keeps those instructions attached when you replace a screenshot.
+- **Keep an editable copy.** Work offline after the app has loaded and export a `.crackup` project, PNGs, or a PDF.
 
-1. Join the same Wi-Fi network on both devices. Open the sketch in Chrome on the Mac.
-2. Click **Pair iPad** next to Layers, then **Create pairing code**. From Projects, click **Pair iPad** and choose a sketch. You can also [open the pairing panel directly](https://crackup-studio.netlify.app/pair).
-3. Scan the QR code with the iPad camera, open the link in Safari and tap **Connect to Mac**. Alternatively, copy the link and open it on the iPad. The invitation works once and expires in three minutes. Keep it private. It shares the whole open sketch, including hidden layers, and permits editing.
-4. Use the iPad toolbar to choose the pen, ink, color, width, eraser or pan tool. Tap **Finger on** to reserve drawing for the Pencil. Fingers can still pan or pinch. Undo and redo affect the Mac's sketch history. The Mac saves the sketch.
-5. Tap **Library** for frames, elements and symbols, or **Layers** to arrange the Mac sketch. **Studio** opens the full editor for text, images, shapes, prototyping and export. Tap **Quick Draw** to return to the drawing toolbar without reconnecting.
-6. Let edits finish before closing either tab. Tap **Disconnect** on the iPad, click **Disconnect iPad** in the Mac's pairing panel, or close the sketch. Make a fresh code to reconnect.
+## Tech stack
 
-Keep both tabs open and awake. Pairing needs internet and the direct WebRTC connection needs local network access. Guest networks with device isolation can block it. If pairing fails, allow local network access, use Chrome on the Mac, and make a new link. Two WebKit sessions on a single test computer timed out. No camera, microphone or screen sharing permission is required by the app. See [connection details](study/architecture.md#ipad-drawing-pad).
+![React](https://img.shields.io/badge/React-UI-149ECA?logo=react)
+![TypeScript](https://img.shields.io/badge/TypeScript-review_model-3178C6?logo=typescript)
+![Vite](https://img.shields.io/badge/Vite-build-646CFF?logo=vite)
+![WebRTC](https://img.shields.io/badge/WebRTC-pairing-22543D)
+![IndexedDB](https://img.shields.io/badge/IndexedDB-local_storage-34495E)
+![Netlify](https://img.shields.io/badge/Netlify-hosting-0A696B?logo=netlify)
 
-## Try it
+Canvas renders live ink, SVG keeps finished artwork editable, and IndexedDB autosaves the sketch. A direct WebRTC connection shares a paired sketch. Netlify Functions back optional encrypted library sync and pairing setup. [Read the architecture notes](study/architecture.md).
 
-1. Press **Preview** and tap the first trail card. Use the back arrow or heart to navigate. Tap empty space to reveal hotspots. Return to **Design** to edit the artwork.
-2. Open **Projects** with the top-left arrow. Choose **New sketch** for a blank canvas or **New example sketch** for a fresh demo.
-3. Use **+** to insert frames, editable elements and symbols. Double-click to drill into a group or use **Style → Ungroup**. In **Prototype**, connect objects or draw a hotspot, choose a destination and test it in Preview.
-4. Select the pen, then tap it again to choose the ink profile, width and recognition behavior. On a phone, scroll the tool strip sideways and use the numbered frame navigator. Scroll to pan, or pinch or hold Ctrl/⌘ while scrolling to zoom. The project title opens **Canvas & input**.
-5. For a resting palm, turn on **Ignore all touch on canvas** before drawing. This also disables touch pan and pinch, so use the zoom controls. With it off, pen input suppresses competing touches during a stroke and for 250 ms after lift. Try **Draw with Pencil in Select** to switch automatically between pen input and mouse selection.
-6. Use **Export** to download editable `.crackup` files, raster PNGs or a multipage raster PDF. Multiple PNGs are zipped. Back up important sketches independently. Keep each editable backup within the import limits of 20,000 layers and 100 MiB. Split larger projects before relying on a file backup.
+<details>
+<summary>How a stroke moves through the editor</summary>
 
-## Arrange a batch of screenshots
+```mermaid
+flowchart LR
+    A["Mouse, touch, or pen"] --> B["Canvas live ink"]
+    B --> C["Editable SVG layers"]
+    C --> D["Undo history and IndexedDB"]
+    B -.-> E["Paired browser over WebRTC"]
+    C --> F["Preview and export"]
+```
 
-Select several files with **Insert image**, drop them onto the canvas or paste multiple image files. **Arrange images** shows the thumbnails in placement order. Pick a shared frame, columns, spacing and inset. Select a thumbnail and use the arrows to change its position. **Place** creates a separate frame and editable image layer for each file. Images retain their proportions. The grid moves clear of existing work if needed. A single undo removes the whole batch.
+</details>
 
-Open the sketch title and choose **Image thumbnails** to jump to a photo. Unlock the canvas to let the view move. Individual photos still insert immediately. The same workflow is available on a paired iPad in **Studio**.
+## Quick start
 
-## Describe a screen
+The commands below were tested with Node.js 26 and npm.
 
-1. Select a frame and open **Style**. The **Screen** section shows the frame's permanent code, such as `SCR-002`. Codes are assigned when a frame is created, pasted or duplicated and are never reused, even after you delete the frame.
-2. Enter a screen name and route, then pick the platform, theme and breakpoint. Leave the name empty to use the frame name. The viewport and device come from the frame.
-3. To mark a responsive version, choose the main screen in **Variant of**. A screen cannot be a variant of itself or of its own variants.
-4. Add notes about intent, states or open questions. Each field you change is one undo step. Press Escape to discard the edit in a field. If a route can't be saved, the reason appears under the field.
-5. Switch to **Prototype** to see each screen's code next to its frame label.
-
-Screen details are saved with the sketch and included in the `.crackup` file. Undo never frees a code: a frame made after an undo gets a new one. Sketches made before screen codes existed open normally, and their frames get codes in canvas order on the first edit. Screen details saved by a newer version of Crackup are kept as they are and shown read-only.
-
-## Mark up a screen
-
-1. Choose **Annotate** in the toolbar or press **N**. Drag over a frame to mark a region, or tap to drop a pin. A region over two frames goes to the one it covers most. Outside a frame nothing is created.
-2. Pick one of the 12 actions in the bar beside the region (Change is preselected), type a one-line instruction and press Enter. Clicking away keeps it with the defaults. Escape discards a new annotation. Use Shift+Tab and the arrow keys to choose an action from the keyboard.
-3. Select an annotation by its number or outline to open its inspector: action, multi-line text, strict or flexible, priority, status and affected properties. For **Preserve**, choose what is protected instead: scopes (visual, layout, logic and data, accessibility) and properties. **All** protects every scope and **All properties** every property. These are the defaults. Drag it to move it or drag a corner to resize it. Delete removes it. Each change is one undo step.
-4. Preserve regions are green and hatched with a lock. Questions are orange and dashed. Annotations follow their frame when it moves, resizes or rotates. Frame labels stay on top of the badges. Outside Design with Select or Annotate, annotations never take a click, so Prototype hotspots under them still work. They show in Design and Prototype, never in Preview or exported images. Turn them off with **Sketch menu → Show annotations**.
-5. **Sketch menu → Annotations** lists every annotation by screen, with search and filters for action, status, strictness and orphans. Click one, or press Enter on it, to jump to it and focus its inspector. Escape discards a new annotation from anywhere in the editor.
-6. To turn a sketch into an annotation, lasso the ink over a frame and choose **Make annotation**. The ink stays in the artwork.
-7. To update a screenshot, select the image or its frame and choose **Replace screenshot**. Layer IDs, annotations, links and any crop are kept. The screen remembers the shape its annotations were placed on. If a replacement drifts more than 5% from that shape, even over several small steps, the Screen section shows a warning. Dismissing it only hides it. A replacement back to the original shape clears it. A file that can't be decoded is refused and nothing changes. Crop an image from the **Crop** fields in Style. Remove crop restores the whole image. Selection, the eraser and lasso use only the visible part of a cropped image.
-
-Duplicating a frame copies its annotations onto the copy with new codes, along with its screenshot shape and any alignment warning. Copying artwork alone does not. Deleting a frame keeps its annotations as orphans. Undo brings them back, or reattach each one to another screen from the Annotations panel. Annotation codes such as `ANN-007` are never reused. Annotations are saved with the sketch and in `.crackup` files. A paired iPad does not show or edit annotations yet, but its edits keep them intact. Undo and redo together keep at most 32 MB of replaced screenshots. Past that, the oldest steps are dropped and a message says so. Your latest change can always be undone and redone. A screenshot must be between 1:1000 and 1000:1. A replacement or dismissal that would make the sketch too large to save is refused.
-
-## Use references
-
-1. Select an image or a frame and choose **Mark as reference** in the floating actions or in **Style**. It gets a permanent code, such as `REF-001`, and a teal badge. Choose its kind, add a title, and add a source address: a full http or https address such as `https://example.com/page`. A frame used as a reference is not a screen. It keeps its screen code reserved, and **Stop using as reference** makes it a screen again.
-2. To link it, drag the round handle beside the badge onto a screen or an annotation. You can also open **Link to…** in Style and pick a target from the searchable list, which shows codes.
-3. A small popover opens next to the target. Toggle any of the 12 properties to adopt, in three groups: Structure and form, Visual styling and Behaviour. The sentence updates as you go, for example "Adopt layout, spacing and motion from REF-001. Preserve all other properties of SCR-001 Home." Press Enter or click elsewhere to keep it. Escape, from anywhere, cancels a new link, and so does Cancel. For a screen, choose **It and its variants** to apply the link to every screen marked as its variant, including variants of variants. Their inspectors show the link as inherited.
-4. A target can have several references. When two references adopt the same property on one target, or on a screen and an annotation inside it, a warning chip shows in Style and in the References list. The annotation link is the more specific one.
-5. Hover a reference, its connector or its row in **Sketch menu → References** to highlight everything it links to. Hover a screen's label or an annotation to highlight its references.
-6. Use **Reference crop** in Style to make only part of a layer the reference. The artwork itself stays uncropped.
-7. Press **F** with a screen selected, or with one in view, to focus on it. Focus shows the screen, its contents and every reference linked to it or to its annotations. Everything else is hidden until you press F or Escape again. While focused, editing and shortcuts only affect what you can see, and your earlier selection comes back when you leave.
-
-If a sketch from an earlier version stored a source address that is no longer accepted, it still opens. The address is corrected when that's unambiguous, or removed and marked **Source removed**. Deleting a referenced layer keeps the reference as an orphan in the References list. Undo restores the layer. From the list you can also delete the orphan. Links follow their screens when they move, resize, rotate or get a new screenshot. Duplicating a screen copies its links. References, links and connectors never appear in exported images or Preview, and they save with the sketch and in `.crackup` files.
-
-## Keep design decisions
-
-1. Open **Sketch menu → Design memory**. The **Design direction** card shows the project's colours, type sizes, spacing, radius, elevation and motion, plus what to avoid.
-2. Add a rule in the row below the card: choose a category, name it (for example `brand.primary`) and give it a value. **Applies to** sets the level: the project, a screen group, the selected screen or the selected annotation. Press Enter to add it. Escape clears a field.
-3. Rules cascade from the most general to the most specific: project, group, screen, then annotation region. A screen's variants inherit from their base screen first. The most specific rule wins. Two rules on one level that disagree show a conflict chip, and **Overrides same-level rules** settles it. A screen in two groups whose rules disagree is a conflict too. Until you settle it, the group listed first wins.
-4. Select a screen or an annotation to see its **Design rules**, with the level each one comes from. **Save as local decision** adds a rule just for it, and the arrow beside a local rule promotes it to the project.
-5. Hover or focus a token to highlight every screen and annotation that uses it. Screens where a more specific rule overrides it are marked with a dashed orange outline.
-6. Click a token or rule, or press Enter on it, to edit it. Focus moves to the rule, and **All rules** takes you back to the token you came from. Changing an approved rule's value keeps the earlier values as numbered versions. Proposed rules are listed but have no effect until approved, and neither do rules whose value was removed.
-7. **New group from selected screens** creates a screen group. Rename groups in the panel. A screen's groups appear as toggles in its Screen section.
-8. **Import tokens** reads a W3C Design Tokens JSON file or CSS custom properties. It understands colour, dimension and duration objects, aliases such as `{color.primary}`, and composite tokens. Tokens that can't be used are skipped and counted, and the rest are kept. A file over 5,000 tokens imports the first 5,000 and tells you how many it left out. **JSON** and **CSS** export one value per rule, the same one the project uses. If two project rules still disagree, the export says so in the file and in a message. If the sketch has text styles, the panel offers them as typography rules without adding anything until you choose to.
-
-Rules and groups save with the sketch, in `.crackup` files and in cloud sync.
-
-## Find a layer
-
-In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.
-
-Drag the six dots at the left of a row, tap its up or down arrow, or focus the row and press **Option/Alt + ↑ or ↓**. The top row draws in front. Search narrows the destinations to matching rows. Locked items must be unlocked to move. Device backgrounds stay behind the artwork and can be reordered among themselves. Undo and Redo keep Layers open.
-
-The [layer test report](study/layers.md) documents the development fixtures and the edge cases.
-
-## Draw on a phone or tablet
-
-Choose Pen, Pencil or Marker, then drag one finger. Two fingers move the canvas or pinch to zoom. With Select, drag empty space with one finger to pan, or drag an object to move it. Choose Pan to navigate from anywhere, including over artwork. If an older device preference blocks touch, tap **Enable touch** or **Enable finger drawing** on the canvas. Tap the active pen again to change this setting. Touch preferences follow the device when you open a synced project.
-
-## Erase and edit
-
-Select **Eraser** and drag a Pencil, mouse or finger across a mark. The default removes the entire stroke or drawn shape, including recognized shapes. Tap the size label or tap the tool again to change the width. Turn on **Partial eraser** to cut through only part of a stroke. Two fingers move the canvas unless strict touch exclusion is enabled.
-
-**Include objects** also affects unlocked template parts, converted ink, text, icons and images under the eraser. A sweep can affect several overlapping layers. Text, icons and images use rectangular bounds. Frames, locked layers and prototype hotspots are protected. One Undo restores the whole gesture.
-
-After **Lasso**, drag the selection with a Pencil to move it. With automatic Pencil drawing enabled, drawing outside the selection starts a new stroke. In **Prototype**, choose **Draw hotspot** and drag inside a frame, then select a destination. Hotspots stay invisible in the artwork.
-
-## Find and insert components
-
-Press **/** or **⌘/Ctrl + K** to open Elements with the search field focused. Try `wallet whop`, `meta slider`, `vercel prompt` or `shadcn pricing`. Press Enter to place the first match. On a touch screen, use **+ → Elements**, choose one of the four kit filters and tap a card. Select **Style → Ungroup** to edit the parts. Style includes a reference link on kit designs.
-
-The [48 kit designs](study/kits.md) bring the total to 375 editable elements. They are wireframes. Prototype links supply interactivity. The [97 frame presets](study/dimensions.md) show logical points or pixels. Search Frames by model generation or dimensions such as `951x669`. Rotate before inserting.
-
-## Check a Pencil
-
-Open the sketch title, then **Canvas & input → Test Pencil input**. Try a light stroke, a hard stroke and the side of the nib. The scratchpad shows the last reading and never adds marks to the sketch. Sensor support varies by device and browser. A zero roll reading can mean the browser omitted it. Keep **Palm rejection** enabled to filter elongated or expanding contacts, pen proximity and recent lift. If a “Touch filtered” message appears while using your finger, open the sketch menu, choose **Canvas & input**, then turn off **Palm rejection** to check whether the browser is misreporting contact size. Use **Ignore all touch on canvas** for a stricter mode.
-
-## Use two devices
-
-The app saves locally by default. The public URL opens a separate workspace for each browser. To sync drawings, folders and trash, open **Projects → Cloud sync → Create cloud library**. Store the 43-character key privately. On the second device open the same site, paste the key into **Cloud sync**, and select **Connect and merge**. Local projects join the library. The untouched initial sample is skipped on a fresh browser.
-
-The key grants read, edit and removal access. There is no email account, key recovery or read-only sharing. The browser saves the key with the local workspace. Disconnect before giving anyone access to that browser, and remember that disconnecting leaves local drawings intact. Do not put keys in tickets, screenshots, URLs or Git. Clearing site data removes the local copy and key.
-
-Changes upload after an idle period. Reopen Projects or choose **Sync now** to check for remote updates. After working offline, reconnect and confirm **Up to date** before leaving the device. If two copies diverge, **Keep both versions** preserves the remote project and adds the local version with a new ID. Resolve differences manually. **Remove cloud data** clears the remote snapshot after confirmation. It leaves device copies intact.
-
-Each encrypted snapshot can hold up to **4,000,000 bytes after compression**, with a 100 MiB uncompressed ceiling. Image-heavy libraries may exceed that limit. Local editing and file export still work. Personal element sets and device preferences stay local. The backend stores a current snapshot without revision history or live collaboration.
-
-## Develop and verify
-
-Use a recent supported Node.js with npm. Development and static preview support all local tools. The storage endpoint runs on Netlify Functions. For local backend work use `netlify dev` with a development site and test data.
-
-```sh
+```bash
+git clone --branch feature-expansion --single-branch https://github.com/sabari-nath17/crackup.git crackup-review
+cd crackup-review
 npm ci
 npm run dev
-npm run build
-npm run preview -- --host 0.0.0.0 --port 4173 --strictPort
 ```
 
-Use HTTPS for iPad testing. A plain LAN address may lack Web Crypto, service workers or additional input samples. To work offline, first open the production site while online and let the application cache finish. The hosted and localhost origins have separate storage. Use file export and import to transfer existing local projects.
+Open the local URL printed by Vite. On the starter sketch, choose **Preview** and open the first trail card. Close Preview, switch to **Prototype**, and choose **Draw hotspot** to create your own link.
 
-```sh
+> [!TIP]
+> Use **Pair iPad** in the live studio on the Mac, then scan the invitation and open it in Safari on the iPad. Keep both devices on the same Wi-Fi network.
+
+## Try visual review
+
+Import a screenshot into a frame. Select **Annotate**, mark a region **Change** or **Preserve**, and enter an instruction. Then select the image and choose **Replace screenshot**. The instructions and prototype links stay with the screen, and Crackup flags changes in image proportions for review.
+
+## Configuration
+
+The local editor and its pairing test handler run without a `.env` file. The optional cloud library uses Netlify Functions and Blobs. To work on cloud sync, link the checkout to a Netlify development site and use `netlify dev`. [Read the setup and sync guide](study/workflows.md#develop-and-verify).
+
+## Contributing
+
+Open an issue with the browser, device, and steps to reproduce the behavior. For a pull request, run the build and the relevant tests, and include a screenshot for editor changes.
+
+```bash
+npm run build
 npm test
-npm run typecheck
 npx playwright install webkit
 npm run test:browser
-# With a production preview running on port 4173
-npm run test:offline
-npm run test:stress
-ENGINE=webkit npm run test:stress
-node tests/eraser-stress.mjs
-npm run test:zoom
-npm run test:soak
-ENGINE=chromium npm run test:zoom
-ENGINE=chromium npm run test:soak
-CLOUD_STRESS=1 npx playwright test tests/cloud.spec.js
 ```
 
-For a manual stress test, [download Solar network](study/examples/solar-network.crackup) and use **Projects → Import sketch**. Its 120 linked screens contain 19,200 editable layers. Each automated stress run starts with an isolated browser profile, generates this layout, adds 800 strokes, checks navigation and history, and verifies the project after autosave, reload, download and reimport. Set `STRESS_URL` to change the target origin. The test uses local storage on that origin and leaves cloud sync off. See the [performance results](study/verification.md#large-project-stress-test).
+[Studio workflows](study/workflows.md) · [Visual review plan](study/feature-expansion.md) · [Verification and hardware coverage](study/verification.md) · [Documentation index](study/README.md)
 
-Browser tests use installed Google Chrome and Playwright WebKit. The default cloud test runs the real function handler against a temporary in-memory store. For an end-to-end test against a deployed site, set `CLOUD_TEST_URL` to its HTTPS origin and run `npx playwright test tests/cloud.spec.js`. It creates a random test library and removes its contents on success.
+## License and credits
 
-## Release workflow
-
-Commit each major change separately after checking the relevant tests. Push the reviewed branch to GitHub. Production deploys are explicit. A push alone does not release changes. From a checkout linked to the correct Netlify project, run `npm run build`, then `netlify deploy --no-build` for a draft. Verify it before running `netlify deploy --prod --no-build` with the same output. The site uses the function and headers in [netlify.toml](netlify.toml). No storage credentials belong in the browser bundle.
-
-See [verification and known limits](study/verification.md) before claiming Apple hardware or native file parity.
+Project license is unspecified. See [component credits](study/kits.md) for library and design-system references.
