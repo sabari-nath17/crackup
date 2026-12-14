@@ -196,7 +196,9 @@ export function ReviewPanel({ E: e }) {
         setDragging(false)
         const f = ev.dataTransfer?.files?.[0]
         if (f) {
+          // The panel sits inside the stage, whose drop handler would also place the file as artwork.
           ev.preventDefault()
+          ev.stopPropagation()
           add(f)
         }
       }}
