@@ -56,6 +56,7 @@ import {
   ArrowLeft,
   FileCode,
   CheckCircle,
+  Bot,
 } from 'lucide-react'
 import { B } from './ui'
 import { Scene } from './art'
@@ -89,6 +90,8 @@ import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryP
 const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default: m.CompilePanel })))
 // M7: Review panel loads lazily
 const ReviewPanel = lazy(() => import('./reviewPanel').then((m) => ({ default: m.ReviewPanel })))
+// M8: Import agent report.
+const AgentReportPanel = lazy(() => import('./agentReportPanel').then((m) => ({ default: m.AgentReportPanel })))
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -1665,6 +1668,7 @@ export function Panel({ E: e }) {
     rule: 'Rule',
     compile: 'Compile',
     review: 'Implementation Review',
+    agent: 'Agent report',
   }
   return (
     <aside
@@ -1734,6 +1738,9 @@ export function Panel({ E: e }) {
                 </Row>
                 <Row icon={CheckCircle} onClick={() => go('review')}>
                   Implementation Review
+                </Row>
+                <Row icon={Bot} onClick={() => go('agent')}>
+                  Import agent report
                 </Row>
                 <Toggle
                   label="Show annotations"
@@ -1925,6 +1932,11 @@ export function Panel({ E: e }) {
         {k === 'compile' && (
           <Suspense fallback={<p className="compile-note">Loading the compiler…</p>}>
             <CompilePanel E={e} />
+          </Suspense>
+        )}
+        {k === 'agent' && (
+          <Suspense fallback={<p className="compile-note">Loading…</p>}>
+            <AgentReportPanel E={e} />
           </Suspense>
         )}
         {k === 'rule' && <RuleInspector E={e} />}

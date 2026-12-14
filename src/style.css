@@ -2223,3 +2223,19 @@ g[data-note].hl-override {
     grid-template-columns: 1fr;
   }
 }
+
+/* M8: Import agent report. */
+.panel.agent {
+  width: min(440px, calc(100vw - 28px));
+}
+.agent-pick {
+  cursor: pointer;
+  gap: 8px;
+  justify-content: flex-start;
+}
+@media (pointer: coarse) {
+  .agent-pick,
+  .panel.agent .row {
+    min-height: 44px;
+  }
+}

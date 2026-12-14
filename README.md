@@ -101,6 +101,23 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
 
 The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
 
+### Connect an AI agent directly via MCP
+
+The `mcp/` server lets a coding agent read the approved intent and report back, without the ZIP. It runs locally over stdio on Node 26, reads a `.crackup` file (or a handover ZIP that contains one), and serves everything through the same compiler as the Compile panel.
+
+```sh
+cd mcp && npm install                    # once: the MCP SDK
+node mcp/cli.mjs token my-sketch.crackup # writes my-sketch.token next to it (owner-only; --rotate replaces it)
+node mcp/cli.mjs my-sketch.crackup       # the stdio server
+```
+
+Add it to the agent's MCP config with `command: node`, `args: [mcp/cli.mjs, my-sketch.crackup]` and `CRACKUP_TOKEN` in `env` (or have the agent pass `token` in each call). Every call without the right token is refused.
+
+Tools: `list_projects`, `get_project_context`, `list_screens`, `get_screen`, `get_annotations`, `get_references`, `get_component_spec` (not available until M9), `get_design_rules`, `get_protected_regions`, `get_pending_changes`, `report_implementation` and `submit_review_artifact`. `get_screen` never returns pixels a redaction mask may cover. Until Handover bakes masks, it refuses those screens.
+
+The server never writes the project. The agent's reports and review screenshots go only to `my-sketch.reports.json`. To bring them in, open **Sketch menu → Import agent report**, choose that file, check the preview and press **Apply**. Annotations the agent finished move to review, and its notes show in the panel. It is one undo step. An approval is never overturned, and your own annotation text is never edited.
+
+**Agent skill:** `agent-skill/SKILL.md` teaches a coding agent to read a handover (codes, regions, actions, strictness), adopt only the listed traits, respect Preserve regions and design rules, stop on ambiguity, check the acceptance criteria and report by annotation code. Its `references/` hold the exact schema and tool list.
 ## Review implementation (preview)
 
 Check what an agent built against what you drew.
