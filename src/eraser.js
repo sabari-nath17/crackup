@@ -242,8 +242,10 @@ export function erase(d, p, setGhost) {
     })
 }
 // Every skipped sample must stay within a small fraction of the radius of the
-// merged segment. The bounded run keeps the check cheap.
-const tolerance = 0.06
+// merged segment. The bounded run keeps the check cheap. 3% keeps the
+// committed cuts within the scrub preview's pixels in WebKit too; 6% left
+// 0.056% of them different there.
+const tolerance = 0.03
 function straight(run, b, r) {
   if (run.via.length >= 48) return false
   const { from: a } = run,
