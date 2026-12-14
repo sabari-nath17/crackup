@@ -90,7 +90,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | # | Status | Commit |
 | --- | --- | --- |
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
-| 2 | Done (review fixes) | 134f372, see `git log` for the review fixes |
+| 2 | Done (review fixes) | 134f372, 22bc763 |
 | 3 | Planned | |
 | 4 | Planned | |
 | 5 | Planned | |
