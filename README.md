@@ -101,6 +101,12 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
 
 The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
 
+## Use interactive components
+
+The component library provides live, interactive React component references in eight categories: navigation, inputs, display, feedback, overlays, motion, commerce, and layout. Each category has curated examples that render in sandboxed iframes with strict CSP—no network access, no parent DOM access, no storage.
+
+Component and motion compilation modes are available for generating component specifications and motion transition specs. The sandbox proves isolation: components cannot access localStorage, IndexedDB, cookies, or parent DOM.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.
