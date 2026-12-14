@@ -185,6 +185,15 @@ function App({ initial, savedCloud, example, pairing }) {
     </>
   )
 }
+// The editable intent of a project, or null when it is opaque or a guest's.
+function intentOf(project, guest) {
+  if (guest || isOpaqueIntent(project.intent, project.items)) return null
+  try {
+    return ensureScreens(project)
+  } catch {
+    return isCanonical(project.intent) ? project.intent : normalizeIntent(project.intent, project.items)
+  }
+}
 // Why a sketch's design intent is kept as it is and read-only.
 const readOnlyMessages = {
   newer: 'This sketch was saved by a newer version of Crackup.',
@@ -280,14 +289,16 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     // codes on their next edit. Until then they are derived.
     future = isOpaqueIntent(project.intent, project.items),
     readOnly = future ? readOnlyMessages[opaqueReason(project.intent, project.items)] || readOnlyMessages.newer : '',
-    intent = useMemo(() => {
-      if (guest || future) return null
-      try {
-        return ensureScreens(project)
-      } catch {
-        return isCanonical(project.intent) ? project.intent : normalizeIntent(project.intent, items)
-      }
-    }, [project.intent, items])
+    intent = useMemo(() => intentOf(project, guest), [project.intent, items])
+  // The latest committed project. Commits reduce against it, not against the last
+  // render, so two completions in one tick both apply in order, each with its own
+  // undo entry. It follows the rendered project whenever that changes from outside.
+  const head = useRef({ rendered: project, project })
+  if (head.current.rendered !== project) head.current = { rendered: project, project }
+  const latest = () => {
+    const p = head.current.project
+    return { project: p, items: p.items, intent: p === project ? intent : intentOf(p, guest) }
+  }
   const selectedNote = note && intent?.annotations.find((a) => a.id === note)
   useEffect(() => {
     // Selecting artwork deselects the annotation, and a vanished one is dropped.
@@ -349,8 +360,17 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     let q = world(at)
     setCam({ z, x: at.x - q.x * z, y: at.y - q.y * z })
   }
+  // `changes` is a patch, or a function of the latest committed state that returns
+  // one (or nothing, to commit nothing). Asynchronous work must use the function.
   function commit(changes) {
-    if (guest) return guest.queue.commit(changes, items)
+    const base = latest()
+    if (typeof changes === 'function') {
+      changes = changes(base)
+      if (!changes) return false
+    }
+    if (guest) return guest.queue.commit(changes, base.items)
+    const project = base.project,
+      intent = base.intent
     const next = { ...project, ...changes, updated: Date.now() }
     // Every edit reconciles intent in the same undo entry: new, pasted and
     // duplicated frames get codes, and a first edit of any kind stores them.
@@ -382,6 +402,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     history.past.push(project)
     if (history.past.length > 100) history.past.shift()
     history.future = []
+    head.current.project = next
     save(next)
     return true
   }
@@ -391,6 +412,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       guest.send?.({ type: from === history.past ? 'undo' : 'redo' })
     } else {
       if (!from.length) return
+      const { project, intent } = latest()
       to.push(project)
       const next = { ...from.pop(), settings, updated: Date.now() }
       // The code counter is not undoable: a restored state keeps its own frames'
@@ -401,6 +423,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         } catch {
           // A state that cannot be coded is restored as it was.
         }
+      head.current.project = next
       save(next)
       // Moving through history can put a large screenshot on the other stack.
       trimHistory(history, next.items)
@@ -552,36 +575,44 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   const limit = 98 * 1024 * 1024
   const imageBytes = (list) => list.reduce((sum, i) => sum + (i.src?.length || 0), 0)
-  // Kept current every render, so an async replacement commits against the latest project.
+  // An asynchronous replacement commits against the latest committed project,
+  // whatever else finished in the meantime.
   const applyReplacement = useRef()
   applyReplacement.current = (job, src, previous, next) => {
-    const o = items.find((i) => i.id === job.id && i.type === 'image')
-    if (!o) return notify('The image was removed before it could be replaced.')
-    if (o.src !== job.src) return notify('The screenshot changed while the new one loaded. Try again.')
-    if (imageBytes(items) - o.src.length + src.length > limit)
-      return notify('This image would exceed the project size limit.')
-    // Identical bytes already in the sketch or its history are stored once.
-    src = shareSource(src, [project, ...history.past, ...history.future])
-    // The owner is checked again after decoding: the image or frame may have
-    // moved, rotated or gone. The named screen wins while it still holds the image.
-    const named = job.frame != null && frames.find((f) => String(f.id) === job.frame)
-    const f = named && inScreen(o, named) ? named : homeFrame(o)
-    const nextItems = items.map((i) => (i === o ? { ...o, src } : i))
-    let nextIntent = null
-    try {
-      nextIntent = intent && f && intent.screens[String(f.id)] ? replaceShot(intent, f.id, previous, next) : null
-    } catch (error) {
-      return notify(error.message + ' The screenshot was not replaced.')
-    }
-    if (nextIntent) {
-      const checked = applyIntent({ ...project, items: nextItems }, nextIntent)
-      if (!checked.ok) return notify(checked.message + ' The screenshot was not replaced.')
-    }
-    if (!commit({ items: nextItems, ...(nextIntent ? { intent: nextIntent } : {}) })) return
-    const drift = nextIntent?.screens[String(f.id)]?.alignment
-    const dropped = trimHistory(history, nextItems)
+    let done = null
+    const ok = commit((state) => {
+      const { project, items, intent } = state
+      const o = items.find((i) => i.id === job.id && i.type === 'image')
+      if (!o) return void notify('The image was removed before it could be replaced.')
+      if (o.src !== job.src) return void notify('The screenshot changed while the new one loaded. Try again.')
+      if (imageBytes(items) - o.src.length + src.length > limit)
+        return void notify('This image would exceed the project size limit.')
+      // Identical bytes already in the sketch or its history are stored once.
+      const shared = shareSource(src, [project, ...history.past, ...history.future])
+      // The owner is checked again after decoding: the image or frame may have
+      // moved, rotated or gone. The named screen wins while it still holds the image.
+      const shown = items.filter((i) => i.type === 'frame' && !i.hidden)
+      const home = shown.filter((f) => inScreen(o, f)).sort((a, b) => a.w * a.h - b.w * b.h)[0] || null
+      const named = job.frame != null && shown.find((f) => String(f.id) === job.frame)
+      const f = named && inScreen(o, named) ? named : home
+      const nextItems = items.map((i) => (i === o ? { ...o, src: shared } : i))
+      let nextIntent = null
+      try {
+        nextIntent = intent && f && intent.screens[String(f.id)] ? replaceShot(intent, f.id, previous, next) : null
+      } catch (error) {
+        return void notify(error.message + ' The screenshot was not replaced.')
+      }
+      if (nextIntent) {
+        const checked = applyIntent({ ...project, items: nextItems }, nextIntent)
+        if (!checked.ok) return void notify(checked.message + ' The screenshot was not replaced.')
+      }
+      done = { nextItems, drift: nextIntent?.screens[String(f.id)]?.alignment }
+      return { items: nextItems, ...(nextIntent ? { intent: nextIntent } : {}) }
+    })
+    if (!ok || !done) return
+    const dropped = trimHistory(history, done.nextItems)
     notify(
-      (drift ? 'Screenshot replaced. Its shape changed, so check the annotations.' : 'Screenshot replaced.') +
+      (done.drift ? 'Screenshot replaced. Its shape changed, so check the annotations.' : 'Screenshot replaced.') +
         (dropped ? ' Earlier undo steps were cleared to save memory. This replacement can still be undone.' : ''),
     )
   }
@@ -593,15 +624,27 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   // Run a pure intent helper and commit its result. Helpers refuse growth past
   // the budget by throwing; the commit path runs the shared guard.
+  // The helper runs on the latest committed intent, inside the commit, so an
+  // asynchronous caller can never overwrite a change made after it started.
   function change(fn) {
-    if (!intent) {
-      notify(readOnly || readOnlyMessages.newer)
-      return null
-    }
+    let value = null,
+      same = false
     try {
-      const out = fn(intent)
-      const [value, next] = Array.isArray(out) ? out : [null, out]
-      if (next !== intent && !commit({ intent: next })) return null
+      const ok = commit((state) => {
+        if (!state.intent) {
+          notify(readOnly || readOnlyMessages.newer)
+          return null
+        }
+        const out = fn(state.intent)
+        const [v, next] = Array.isArray(out) ? out : [null, out]
+        value = v
+        if (next === state.intent) {
+          same = true
+          return null
+        }
+        return { intent: next }
+      })
+      if (!ok && !same) return null
       return value ?? true
     } catch (error) {
       notify(error.message)
@@ -793,7 +836,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     })
   }
   function add(list, extra = {}) {
-    commit({ items: [...items, ...list], ...extra })
+    commit((state) => ({ items: [...state.items, ...list], ...extra }))
     selectTool('select')
     select(list.map((o) => o.id))
     setPanel(null)
@@ -863,8 +906,10 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       add([{id:uid(), type:'image', name:image.name, src:image.src, x:c.x-w/2, y:c.y-h/2, w,h}])
       return
     }
-    const list = imageGrid(images, template, columns, gap, padding, c, items)
-    add(list, frames.length ? {} : {start:list[0].id})
+    // Decoding finished asynchronously: lay out against the latest committed layers.
+    const now = latest().items
+    const list = imageGrid(images, template, columns, gap, padding, c, now)
+    add(list, now.some((o) => o.type === 'frame' && !o.hidden) ? {} : {start:list[0].id})
     select([])
     fit(list)
     notify('Placed ' + images.length + ' image frames')

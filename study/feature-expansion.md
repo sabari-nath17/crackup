@@ -265,9 +265,16 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 2. This build's own files from v4 on, and newer versions passed through as opaque data.
 3. Best-effort upgrade of the unreleased M1 to M3 shapes. A malformed old shape is repaired, or kept opaque and read-only. Exotic M3 reserved-field shapes are not preserved byte for byte beyond that.
 
-**Schema.** `schemaVersion` is 4. Migration 3 → 4 gives each group without an ID a deterministic `group-N` ID. Before v4, `rules` and `groups` were reserved loose records, so validation of a v3 file asks only for the shape the M3 reader accepted. `opaqueReason` then decides: if cleaning would change any field, identity or relationship (an ID that is not its dictionary key, a repeated ID, a non-list `screens`), the original stays opaque and read-only (`older`). Otherwise it upgrades.
+**Schema.** `schemaVersion` is 4. Migration 3 → 4 gives each group without an ID a deterministic `group-N` ID. Before v4, `rules` and `groups` were reserved loose records, so validation of a v3 file asks only for the shape the M3 reader accepted. `opaqueReason` then decides: if cleaning would change a reserved field (a non-list `screens`, unknown metadata), the original stays opaque and read-only (`older`). Identities and relationships are the survival invariant's job (below).
 
-**Deterministic IDs.** Reads never invent random IDs. A missing ID is derived from the record's place (`annotation-3`, `reference-1`, `link-2`, `screen-<frame>`), and a repeated one becomes `<id>-2`, `<id>-3` and so on (`freshId`). The same file always opens to the same records.
+**Survival invariant** (M4 review round 3; it applies to every later milestone). One function, `preserves(raw, canonical, items)` in `intent.ts`, runs on every incoming intent at every boundary: file load and import, cloud GET, and every edit (including pad edits) through `applyIntent`. Nothing skips it because the input looks canonical. Only intent that this build's canonicalization produced itself is trusted. It checks three things:
+1. Every record (annotation, reference, link, rule, group and screen) is still present under its original kind and ID.
+2. Valid unique IDs are kept verbatim. `assignIds` reserves every ID in the input before it assigns any new one (`annotation-N`, `rule-N` and so on), so a generated ID never takes an existing identity. Reads never invent random IDs.
+3. Every relationship that pointed at something still points at the same thing: link reference and target, annotation screen, reference item, rule scope, group members, screen `variantOf`. A relationship to an ID that two records share, or to a record whose ID had to be repaired, cannot be kept faithfully.
+
+If any check fails, the intent stays exactly as stored, opaque and read-only, with a reason: `capacity` (a record could not be given a code) or `lossy`. A lossy result is never written. Repairs that keep every record and relationship still apply: reissued codes, a repeated ID that nothing points at, links and variants to targets that never existed. Breaking a variant cycle, dropping a dangling link and merging duplicate links all move or lose a record, so those sketches stay opaque. New record kinds in M5 to M12 add their records and relationships to `preserves`. `tests/survival.test.mjs` fuzzes it against an independent oracle.
+
+**Atomic commits.** The editor's `commit` reduces against the latest committed project (a ref updated synchronously inside `commit`), not the last render. Asynchronous work passes a function, `commit((state) => changes)` or `change(fn)`, which runs on that state. Two completions in one turn therefore both apply, in order, each with its own undo entry. Token import, screenshot replace and batch image placement do this. M6 and M7 imports must too.
 
 **Free text and sinks.** The generic data check refuses `url(` and `javascript:` in strings. Known free-text intent fields are exempt from it, and only these: rule value, note and prior values (v3 on), annotation text (v2 on), reference title and note (v3 on, with the source, which canonicalization repairs or removes), link note (v3 on), and screen route and notes (every version). In a newer schema the same fields are exempt only as strings. Nothing rewrites data on read. Safety is enforced at every sink instead:
 - Colour and paint values go through the paint guard (`colorPattern`) before swatches or CSS.
@@ -296,7 +303,7 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
   - Unknown enums fall back to defaults.
   - An unsafe value (`url(`, `javascript:`) is removed and sets `valueRemoved`.
   - Damaged codes such as `RUL-typo` are reissued deterministically, in v3 and v4 files alike, in rule order, after the highest valid code. Duplicate IDs are repaired deterministically.
-  - If a rule, annotation or reference cannot be given a code because the sequence is exhausted, the file opens opaque and read-only (`capacity`), with every record kept. The guard also refuses any writable result that would lose one.
+  - If a rule, annotation or reference cannot be given a code because the sequence is exhausted, the file opens opaque and read-only (`capacity`), with every record kept, whatever shape the intent has. The guard also refuses any writable result that would lose one.
   - Only structurally hostile input is refused, as are two rules with the same valid code (the M2 rule).
 - `setRule` refuses a category or value change that leaves a value the category can't use.
 
@@ -335,7 +342,7 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 - The category comes from the first path segment (a category name, or `color`, `colour`, `colours` or `space`, which is then dropped from the key), else `$type`, else the value. `group.$root` is the rule key `group`.
 - Colours must pass the editor's paint guard.
 - Imports are tolerant: bad tokens go into `skipped` with a reason and never fail the import. Past 5,000 tokens or 12 levels of nesting, the rest go into `omitted`, and the panel reports the count.
-- The panel parses after a yield and applies the import in one pass (`applyTokens`) and one guarded commit, as its own undo step. It commits to the editor's latest state (`E.latest()`), never the state the import started from. If that sketch has closed, it stops with a message. 5,050 tokens import in under a second, with no main-thread task over a second.
+- The panel parses after a yield and applies the import in one pass (`applyTokens`) and one guarded commit, as its own undo step. It commits through `change`, which reduces against the latest committed state (see **Atomic commits**), so imports finishing in the same turn both apply. If the sketch it was for has closed (`E.latest()` is null), it stops with a message. 5,050 tokens import in under a second, with no main-thread task over a second.
 - `projectRules(intent, { proposed })` gives the effective project decision per key, the same winner as resolution, plus the same-level conflicts it had to settle by rule order.
 - `exportTokens(rules, conflicts)` and `exportCss(rules, conflicts)` write one value per key. JSON writes DTCG objects for dimensions and durations, writes the stored value with the alias under `$extensions['app.crackup'].alias`, and lists conflicts under `$extensions['app.crackup'].conflicts`. CSS lists them in a header comment, writes cubic-bezier arrays as `cubic-bezier()` and leaves other structured values to JSON. The panel also warns about them. Every exported type re-imports to the same rules.
 - `seedTypography(textStyles)` proposes rules and writes nothing.
@@ -357,7 +364,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
-| 4 | Second review fixes, awaiting review | a814cc5, 995d579, 1df570b |
+| 4 | Third review fixes, awaiting review | a814cc5, 995d579, 1df570b, M4R3 |
 | 5 | Planned | |
 | 6 | Planned | |
 | 7 | Planned | |

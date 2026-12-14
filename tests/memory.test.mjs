@@ -341,7 +341,8 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
   assert.deepEqual((await readProject(new Blob([JSON.stringify(p)]))).intent, p.intent)
   assert.equal(validIntent({ schemaVersion: 3, rules: [] }, list), false)
   assert.equal(validIntent({ schemaVersion: 3, rules: { 'bad key': {} } }, list), false)
-  // Duplicate group IDs: refused in the current schema, kept read-only from an older one.
+  // Duplicate group IDs: refused in the current schema. From an older one they are
+  // repaired when nothing points at them (see the B test for when something does).
   assert.equal(validIntent({ schemaVersion: 4, groups: [{ id: 'x' }, { id: 'x' }] }, list), false)
   const older = {
     schemaVersion: 3,
@@ -351,7 +352,10 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
     ],
   }
   assert.equal(validIntent(older, list), true)
-  assert.deepEqual((await readProject(new Blob([JSON.stringify(base(list, older))]))).intent, older)
+  assert.deepEqual(
+    (await readProject(new Blob([JSON.stringify(base(list, older))]))).intent.groups.map((g) => g.id),
+    ['x', 'group-2'],
+  )
   assert.throws(
     () =>
       validateProject(
@@ -563,12 +567,18 @@ test('B: legacy reserved rules and groups upgrade, or stay opaque, deterministic
   const odd = { schemaVersion: 3, groups: [{ id: 'g', name: 'Legacy', screens: 'Checkout' }] }
   assert.deepEqual((await open(odd)).intent, odd)
   assert.equal(isOpaqueIntent(odd, list), true)
-  // Two rules sharing an internal ID, or an ID that is not its key, would change identity: opaque.
+  // Two rules sharing an internal ID that nothing points at: the repeat gets a
+  // generated ID that no record holds, the same one on every open.
   const rule = (id, n) => ({ id, code: 'RUL-00' + n, scope: { level: 'project', target: '' }, category: 'colors', key: 'k' + n, value: '#111111', status: 'approved', version: 1, created: 1, updated: 1 })
   const twins = { schemaVersion: 3, rules: { first: rule('same', 1), second: rule('same', 2) } }
   const [x, y] = [await open(twins), await open(twins)]
-  assert.deepEqual(x.intent, twins)
+  assert.equal(isOpaqueIntent(twins, list), false)
+  assert.deepEqual(Object.keys(x.intent.rules), ['same', 'rule-2'])
   assert.deepEqual(x.intent, y.intent)
+  // When a relationship names the shared ID, repair would have to guess: opaque.
+  const aimed = { schemaVersion: 3, groups: [{ id: 'g', name: 'A' }, { id: 'g', name: 'B' }], rules: { r: { ...rule('r', 1), scope: { level: 'group', target: 'g' } } } }
+  assert.deepEqual((await open(aimed)).intent, aimed)
+  assert.equal(opaqueReason(aimed, list), 'lossy')
   // Lossless reserved data upgrades, with deterministic IDs on every open.
   const clean = { schemaVersion: 3, groups: [{ name: 'Checkout', screens: ['s1'] }], rules: { a: rule('a', 1) } }
   const [a, b] = [await open(clean), await open(clean)]
@@ -579,9 +589,9 @@ test('B: legacy reserved rules and groups upgrade, or stay opaque, deterministic
   const dup = { schemaVersion: 4, rules: { first: rule('same', 1), second: rule('same', 2) }, annotations: [{ code: 'ANN-001', screen: 's1' }, { id: 'annotation-1', code: 'ANN-002', screen: 's1' }] }
   const [c, d] = [await open(dup), await open(dup)]
   assert.deepEqual(c.intent, d.intent)
-  assert.deepEqual(Object.keys(c.intent.rules), ['same', 'same-2'])
-  // A missing annotation ID is derived from its place, and stays unique.
-  assert.deepEqual(c.intent.annotations.map((n) => n.id), ['annotation-1', 'annotation-1-2'])
+  assert.deepEqual(Object.keys(c.intent.rules), ['same', 'rule-2'])
+  // Existing IDs are reserved first: the ID-less record never takes annotation-1.
+  assert.deepEqual(c.intent.annotations.map((n) => n.id), ['annotation-2', 'annotation-1'])
 })
 
 test('E: a rule that cannot be coded keeps the file opaque, never dropped', async () => {

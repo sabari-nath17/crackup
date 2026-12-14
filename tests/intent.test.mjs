@@ -28,6 +28,7 @@ import {
   routeProblem,
   limits,
   variantCycles,
+  opaqueReason,
 } from '../src/intent.ts'
 import { validateProject } from '../src/io.js'
 
@@ -539,13 +540,13 @@ test('boundaries canonicalize partial v1 and repair what storage may hold', () =
   )
   assert.equal(low.intent.seq.SCR, 1)
   assert.equal(ensureScreens(low).screens.b.code, 'SCR-002')
-  // Damaged stored data (duplicates, cycles, dangling links, stray keys) is repaired.
+  // Damaged stored data (duplicate codes, dangling variants, stray keys) is repaired.
   const damaged = base(items, {
     schemaVersion: 1,
     seq: { SCR: 1 },
     screens: {
       a: { code: 'SCR-001', variantOf: 'b' },
-      b: { code: 'SCR-001', variantOf: 'a' },
+      b: { code: 'SCR-001' },
       stray: { code: 'SCR-007', variantOf: 'gone' },
     },
   })
@@ -555,7 +556,11 @@ test('boundaries canonicalize partial v1 and repair what storage may hold', () =
   assert.equal(fixed.intent.screens.b.code, undefined)
   assert.equal(fixed.intent.screens.stray.deleted, true)
   assert.equal(fixed.intent.screens.stray.variantOf, undefined)
-  assert.equal([fixed.intent.screens.a.variantOf, fixed.intent.screens.b.variantOf].filter(Boolean).length, 1)
+  assert.equal(fixed.intent.screens.a.variantOf, 'b')
+  // Breaking a variant cycle would move a relationship, so that data stays as it is, read-only.
+  const cyclic = base(items, { schemaVersion: 1, screens: { a: { variantOf: 'b' }, b: { variantOf: 'a' } } })
+  assert.equal(canonicalProject(cyclic), cyclic)
+  assert.equal(opaqueReason(cyclic.intent, items), 'lossy')
   assert.equal(ensureScreens(fixed).screens.b.code, 'SCR-008')
   validateProject({ ...fixed, intent: ensureScreens(fixed) })
   // Canonical input keeps its identity, so loading does not rewrite storage.

@@ -377,16 +377,25 @@ const text = (v: unknown, max = limits.text) => (typeof v === 'string' ? v.slice
 const has = <T extends string>(list: readonly T[], v: unknown): v is T => list.includes(v as T)
 export const validKey = (k: unknown): k is string =>
   typeof k === 'string' && /^[\w.-]{1,128}$/.test(k) && !reserved.has(k)
-/** A deterministic replacement ID: `base`, else `base-2`, `base-3`… unused in `ids`.
- * Reads never invent random IDs, so one file always opens to the same records. */
-export function freshId(base: string, ids: Set<string>) {
-  const b = (validKey(base) ? base : 'item').slice(0, 112)
-  if (!ids.has(b)) return b
-  let n = 2
-  while (ids.has(b + '-' + n)) n++
-  return b + '-' + n
+/** IDs for a list read from storage. Valid unique IDs are kept verbatim. Every
+ * valid ID in the input is reserved before any new one is assigned, so a
+ * generated ID (`base-N`) never takes a record's existing identity. Reads never
+ * invent random IDs, so one file always opens to the same records. */
+export function assignIds(raw: unknown[], base: string): string[] {
+  const reserved = new Set(raw.filter(validKey))
+  const used = new Set<string>()
+  return raw.map((id, n) => {
+    if (validKey(id) && !used.has(id)) {
+      used.add(id)
+      return id
+    }
+    let k = n + 1,
+      next = base + '-' + k
+    while (reserved.has(next) || used.has(next)) next = base + '-' + ++k
+    used.add(next)
+    return next
+  })
 }
-const withId = (o: Raw, base: string): Raw => (validKey(o.id) ? o : { ...o, id: base })
 const codeNumber = (code: unknown, kind?: Kind) => {
   const m = typeof code === 'string' ? codePattern.exec(code) : null
   return m && (!kind || m[1] === kind) && +m[2] > 0 ? +m[2] : 0
@@ -427,7 +436,7 @@ export function routeProblem(v: unknown) {
 
 /** True for intent written by a newer build. It is kept as opaque data. */
 const clean = new WeakMap<object, { items?: unknown; ok: boolean; reason: OpaqueReason }>()
-export type OpaqueReason = '' | 'newer' | 'older' | 'capacity'
+export type OpaqueReason = '' | 'newer' | 'older' | 'capacity' | 'lossy'
 /** True when older intent migrates without losing a record or a relationship
  * and its canonical form fits the budget. Every migrated link must survive
  * canonicalization with its target kind and ID, and no v2 target may name both
@@ -436,29 +445,108 @@ export function upgradesCleanly(raw: unknown, items?: Item[]): boolean {
   const why = opaqueReason(raw, items)
   return why === '' || why === 'newer'
 }
-// Records that normalization keeps only when it can code them. A writable
-// import must keep every one: when codes run out, the file stays opaque.
-const survives = (m: Raw, n: Intent) => {
-  const count = (v: unknown) => (Array.isArray(v) ? Math.min(v.filter(plain).length, limits.list) : 0)
+// Intent this build produced by canonicalization. Only these skip the survival
+// check: a complete-looking shape (isCanonical) proves nothing about storage.
+const verified = new WeakSet<object>()
+
+/** The survival invariant, run on every incoming intent at every boundary (load,
+ * import, cloud, and every edit through applyIntent). Canonicalization may
+ * repair shapes, but it must keep every record of `m` (the migrated input) under
+ * its kind and ID, and every relationship that pointed at something must still
+ * point at the same thing. Returns '' when that holds; otherwise why not:
+ * `capacity` when a record was lost for want of a code, else `lossy`.
+ * A relationship to an ID that two records share is ambiguous, so it is lossy too. */
+export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
+  const lost = (kind?: Kind): OpaqueReason => (kind && n.seq[kind] >= limits.seq ? 'capacity' : 'lossy')
+  const list = (v: unknown) => (Array.isArray(v) ? (v.filter(plain).slice(0, limits.list) as Raw[]) : [])
+  const counts = (ids: unknown[]) => {
+    const c = new Map<string, number>()
+    for (const id of ids) if (validKey(id)) c.set(id, (c.get(id) || 0) + 1)
+    return c
+  }
+  const frames = frameKeys(items)
+  const screens = plain(m.screens) ? m.screens : {}
+  const isScreen = (k: unknown) => validKey(k) && ((Object.hasOwn(screens, k) && plain(screens[k])) || !!frames?.has(k))
+  const A = list(m.annotations),
+    R = list(m.references),
+    G = list(m.groups),
+    L = list(m.links)
   const rules = plain(m.rules)
-    ? Object.entries(m.rules)
+    ? (Object.entries(m.rules)
         .slice(0, limits.list)
-        .filter(([k, r]) => plain(r) && validKey(k)).length
-    : 0
-  return (
-    Object.keys(n.rules).length === rules &&
-    n.annotations.length === count(m.annotations) &&
-    n.references.length === count(m.references)
-  )
+        .filter(([k, r]) => validKey(k) && plain(r)) as [string, Raw][])
+    : []
+  // Every record is still there. Lists keep their order, so records align by index.
+  if (n.annotations.length !== A.length) return lost('ANN')
+  if (n.references.length !== R.length) return lost('REF')
+  if (n.groups.length !== G.length) return lost()
+  if (Object.keys(n.rules).length !== rules.length) return lost('RUL')
+  for (const [k, sc] of Object.entries(screens).slice(0, limits.list))
+    if (validKey(k) && plain(sc) && !n.screens[k]) return lost('SCR')
+  // Valid unique IDs are kept verbatim.
+  const aIds = counts(A.map((o) => o.id)),
+    rIds = counts(R.map((o) => o.id)),
+    gIds = counts(G.map((o) => o.id)),
+    ruleIds = counts(rules.map(([k, r]) => (validKey(r.id) ? r.id : k)))
+  const unique = (c: Map<string, number>, id: unknown) => validKey(id) && c.get(id) === 1
+  const kept = (raw: Raw[], out: { id: string }[], c: Map<string, number>) =>
+    raw.every((o, i) => !unique(c, o.id) || out[i].id === o.id)
+  if (!kept(A, n.annotations, aIds) || !kept(R, n.references, rIds) || !kept(G, n.groups, gIds)) return 'lossy'
+  for (const id of ruleIds.keys()) if (ruleIds.get(id) === 1 && !n.rules[id]) return 'lossy'
+  // Every relationship that pointed at something still points at the same thing.
+  for (const [i, a] of A.entries()) if (validKey(a.screen) && n.annotations[i].screen !== a.screen) return 'lossy'
+  for (const [i, r] of R.entries()) if (validKey(r.item) && n.references[i].item !== r.item) return 'lossy'
+  for (const [i, g] of G.entries())
+    if (Array.isArray(g.screens)) {
+      const has = new Set(n.groups[i].screens)
+      for (const k of g.screens) if (validKey(k) && !has.has(k)) return 'lossy'
+    }
+  for (const [k, sc] of Object.entries(screens))
+    if (plain(sc) && validKey(k) && isScreen(sc.variantOf) && n.screens[k]?.variantOf !== sc.variantOf) return 'lossy'
+  // Links are records too: each one is kept, under its ID, with the same reference and target.
+  if (n.links.length !== L.length) return 'lossy'
+  const lIds = counts(L.map((o) => o.id))
+  const byId = new Map(n.links.map((l) => [l.id, l]))
+  const live = new Set(n.links.map(linkKey))
+  for (const o of L) {
+    const l = cleanLink(o)
+    if ((rIds.get(l.ref) || 0) > 1 || (l.target.kind === 'annotation' && (aIds.get(l.target.id) || 0) > 1))
+      return 'lossy'
+    const out = unique(lIds, o.id) ? byId.get(o.id as string) : null
+    if (unique(lIds, o.id) ? !out || linkKey(out) !== linkKey(l) : !live.has(linkKey(l))) return 'lossy'
+  }
+  for (const [k, r] of rules) {
+    const sc = plain(r.scope) ? r.scope : null
+    if (!sc || !(ruleLevels as readonly string[]).includes(sc.level as string)) continue
+    const id = validKey(r.id) ? r.id : k
+    if (!unique(ruleIds, id)) continue
+    const t = sc.target
+    if ((sc.level === 'group' && (gIds.get(t as string) || 0) > 1) || (sc.level === 'region' && (aIds.get(t as string) || 0) > 1))
+      return 'lossy'
+    // Pointed at something if any record holds that ID, valid or not: a record
+    // whose ID had to be repaired cannot keep the relationship, so it is lossy.
+    const named =
+      typeof t === 'string' &&
+      t !== '' &&
+      (sc.level === 'group'
+        ? G.some((g) => g.id === t)
+        : sc.level === 'region'
+          ? A.some((a) => a.id === t)
+          : sc.level === 'screen' && isScreen(t))
+    const out = n.rules[id].scope
+    if (out.level !== sc.level || (named && out.target !== t)) return 'lossy'
+  }
+  return ''
 }
 /** Why intent must stay as it is, read-only: `newer` (a newer schema), `older`
- * (an upgrade would lose data or change identities or relationships) or
- * `capacity` (some record could not be given a code). '' when it is writable. */
+ * (an upgrade would lose reserved data), `capacity` (a record could not be
+ * given a code) or `lossy` (canonicalization would lose a record or move a
+ * relationship). '' when it is writable. */
 export function opaqueReason(raw: unknown, items?: Item[]): OpaqueReason {
   if (!plain(raw)) return ''
   const v = Number.isInteger(raw.schemaVersion) ? (raw.schemaVersion as number) : 0
   if (v > schemaVersion) return 'newer'
-  if (v === schemaVersion && isCanonical(raw)) return ''
+  if (verified.has(raw)) return ''
   const hit = clean.get(raw)
   if (hit && hit.items === items) return hit.reason
   let reason: OpaqueReason = ''
@@ -466,26 +554,21 @@ export function opaqueReason(raw: unknown, items?: Item[]): OpaqueReason {
     const m = migrateIntent(raw)
     for (const k of ['annotations', 'references', 'links'])
       if (Array.isArray(m[k]) && (m[k] as unknown[]).length > limits.list) reason = 'older'
-    // Links made by the 2 → 3 migration must keep their targets; v3 links are already typed.
-    if (!reason && v < 3 && Array.isArray(m.links) && m.links.length) {
+    // An M2 aim the 2 → 3 migration typed as an annotation must not also name a screen.
+    if (!reason && v < 3 && Array.isArray(m.links)) {
       const frames = frameKeys(items)
       const screens = plain(raw.screens) ? raw.screens : {}
       for (const l of m.links as Raw[]) {
         const t = l.target as { kind: string; id: string }
         if (t.kind === 'annotation' && (Object.hasOwn(screens, t.id) || frames?.has(t.id))) reason = 'older'
       }
-      const want = new Set((m.links as Raw[]).map((l) => cleanLink(l)).map(linkKey))
-      const kept = normalizeIntent(raw, items).links
-      const got = new Set(kept.map(linkKey))
-      for (const k of want) if (!got.has(k)) reason = 'older'
     }
-    // Rules and groups from before v4 must survive the typed shape unchanged:
-    // every field, identity and relationship must come through cleaning as it was.
+    // Reserved rule and group fields from before v4 must come through cleaning as they were.
     if (!reason && v < 4 && !reservedUpgrade(m)) reason = 'older'
     if (!reason) {
       const n = normalizeIntent(raw, items)
-      if (!survives(m, n)) reason = 'capacity'
-      else if (v < schemaVersion && intentCost(n) > limits.total) reason = 'older'
+      reason = preserves(m, n, items)
+      if (!reason && v < schemaVersion && intentCost(n) > limits.total) reason = 'older'
     }
   } catch {
     reason = 'older'
@@ -1031,16 +1114,15 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
   }
   if (Array.isArray(src.annotations)) {
     const inkIds = items && new Set(items.map((o) => String(o?.id)))
-    // IDs are identities: a repeated ID gets a fresh one, keeping its valid code.
-    const ids = new Set<string>()
-    const list = src.annotations
-      .filter(plain)
-      .slice(0, limits.list)
-      .map((o, n) => {
-        const a = cleanAnnotation(withId(o, 'annotation-' + (n + 1)), frames)
+    // IDs are identities: kept verbatim, and only a missing or repeated one is assigned.
+    const raw = src.annotations.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'annotation',
+    )
+    const list = raw.map((o, n) => {
+        const a = cleanAnnotation({ ...o, id: ids[n] }, frames)
         a.code = keep(a.code, 'ANN')
-        a.id = freshId(a.id, ids)
-        ids.add(a.id)
         if (inkIds) a.ink = a.ink.filter((k) => inkIds.has(k))
         return a
       })
@@ -1055,18 +1137,17 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
   }
   if (Array.isArray(src.references)) {
     const itemIds = items && new Set(items.map((o) => String(o?.id)))
-    const ids = new Set<string>(),
-      held = new Set<string>()
-    const list = src.references
-      .filter(plain)
-      .slice(0, limits.list)
-      .map((o, n) => {
-        const r = cleanReference(withId(o, 'reference-' + (n + 1)), itemIds)
-        r.code = keep(r.code, 'REF')
-        r.id = freshId(r.id, ids)
-        ids.add(r.id)
-        return r
-      })
+    const held = new Set<string>()
+    const raw = src.references.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'reference',
+    )
+    const list = raw.map((o, n) => {
+      const r = cleanReference({ ...o, id: ids[n] }, itemIds)
+      r.code = keep(r.code, 'REF')
+      return r
+    })
     // One live reference per layer: a repeat on the same item is detached.
     out.references = list.filter((r) => {
       if (!r.code) {
@@ -1085,10 +1166,14 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
   if (Array.isArray(src.links)) {
     const refs = new Set(out.references.map((r) => r.id))
     const notes = new Set(out.annotations.map((a) => a.id))
-    const ids = new Set<string>(),
-      pairs = new Map<string, Link>()
-    for (const [n, o] of src.links.filter(plain).slice(0, limits.list).entries()) {
-      const l = cleanLink(withId(o, 'link-' + (n + 1)))
+    const pairs = new Map<string, Link>()
+    const raw = src.links.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'link',
+    )
+    for (const [n, o] of raw.entries()) {
+      const l = cleanLink({ ...o, id: ids[n] })
       if (!refs.has(l.ref) || !l.target.id) continue
       // Links to annotations that are gone, or to screens never recorded, are dropped.
       if (l.target.kind === 'annotation' && !notes.has(l.target.id)) continue
@@ -1098,8 +1183,6 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
         same.adopt = traitList([...same.adopt, ...l.adopt])
         continue
       }
-      l.id = freshId(l.id, ids)
-      ids.add(l.id)
       pairs.set(linkKey(l), l)
     }
     out.links = [...pairs.values()].sort(byLink)
@@ -1120,27 +1203,27 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     if (Array.isArray(list)) out[k] = list.filter(plain).slice(0, limits.list) as Entity[]
   }
   if (Array.isArray(src.groups)) {
-    const ids = new Set<string>()
-    for (const o of src.groups.filter(plain).slice(0, limits.list)) {
-      const g = cleanGroup(o)
-      // Missing or repeated IDs are repaired deterministically.
-      let n = 0
-      while (!g.id || ids.has(g.id)) g.id = 'group-' + ++n
-      ids.add(g.id)
-      out.groups.push(g)
-    }
+    const raw = src.groups.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'group',
+    )
+    for (const [n, o] of raw.entries()) out.groups.push({ ...cleanGroup(o), id: ids[n] })
   }
   if (plain(src.rules)) {
     // Rules are keyed by their ID and ordered by code, so the same rules always
     // serialize the same way. Codes lost to damage are reissued.
     const list: Rule[] = []
-    const ids = new Set<string>()
-    for (const [key, r] of Object.entries(src.rules).slice(0, limits.list)) {
-      if (!plain(r) || !validKey(key)) continue
-      const rule = cleanRule(r, key)
+    const raw = Object.entries(src.rules)
+      .slice(0, limits.list)
+      .filter(([key, r]) => plain(r) && validKey(key)) as [string, Raw][]
+    const ids = assignIds(
+      raw.map(([key, r]) => (validKey(r.id) ? r.id : key)),
+      'rule',
+    )
+    for (const [n, [key, r]] of raw.entries()) {
+      const rule = cleanRule({ ...r, id: ids[n] }, key)
       rule.code = keep(rule.code, 'RUL')
-      rule.id = freshId(rule.id, ids)
-      ids.add(rule.id)
       list.push(rule)
     }
     for (const r of list) if (!r.code && out.seq.RUL < limits.seq) r.code = pad('RUL', ++out.seq.RUL)
@@ -1153,6 +1236,7 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     extra += 1 + entries(v, limits.extra)
     if (extra <= limits.extra) out[k] = v
   }
+  verified.add(out)
   return out
 }
 
@@ -1304,7 +1388,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   // Older intent that cannot upgrade without loss, and any intent whose records
   // could not all be coded, stays as it is: readable and read-only.
   const why = opaqueReason(raw, items)
-  if (why === 'capacity' || (why === 'older' && (v as number) < schemaVersion)) return true
+  if (why === 'capacity' || why === 'lossy' || (why === 'older' && (v as number) < schemaVersion)) return true
   // The budget covers what the project becomes: defaults filled, screens coded
   // and annotations reconciled, so an accepted file always exports and syncs.
   try {
@@ -2237,9 +2321,6 @@ export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) =>
       ? project.intent
       : normalizeIntent(project.intent, project.items)
     const proposed = typeof next === 'function' ? next(current) : next
-    // Never accept a writable result that would lose a record it could not code.
-    if (!isCanonical(proposed) && opaqueReason(proposed, project.items) === 'capacity')
-      return { ok: false, reason: 'budget', message: codesFull }
     const intent = ensureScreens({ ...project, intent: proposed })
     if (intentCost(intent) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
     // Exactly the import rule: the boundary validation, the generic data checks,
@@ -2252,11 +2333,11 @@ export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) =>
       return refuse('This change would make the sketch unreadable, so it was not applied.')
     }
     const saved = normalizeIntent(intent, project.items)
-    for (const k of ['annotations', 'references', 'links'] as const)
-      if (saved[k].length !== intent[k].length)
-        return refuse('Something this change refers to no longer exists, so it was not applied.')
-    if (Object.keys(saved.rules).length !== Object.keys(intent.rules).length)
-      return { ok: false, reason: 'budget', message: codesFull }
+    // The survival invariant, as at every boundary: nothing lost, nothing moved.
+    const why = preserves(proposed as unknown as Raw, saved, project.items)
+    if (why === 'capacity') return { ok: false, reason: 'budget', message: codesFull }
+    if (why)
+      return refuse('Something this change refers to no longer exists, so it was not applied.')
     if (intentCost(saved) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
     return { ok: true, intent: saved }
   } catch (error) {
@@ -2674,19 +2755,14 @@ function reservedUpgrade(m: Raw): boolean {
           if (v != null && typeof v !== 'string') return false
           continue
         }
-        // The dictionary key is the rule's identity: an ID that differs from it,
-        // or repeats another rule's, would be rewritten, so the data stays opaque.
-        if (f === 'id' && v !== k) return false
         if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
       }
     }
   }
   if (m.groups != null) {
     if (!Array.isArray(m.groups)) return false
-    const ids = new Set<unknown>()
     for (const g of m.groups) {
-      if (!plain(g) || ids.has(g.id)) return false
-      ids.add(g.id)
+      if (!plain(g)) return false
       const c = cleanGroup(g) as unknown as Raw
       for (const [f, v] of Object.entries(g)) if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
     }

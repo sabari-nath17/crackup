@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs/promises'
-import { btn, upload, download, pickFrame as pickFrameRaw } from './annotate.helpers.js'
+import { btn, upload, download, png, pickFrame as pickFrameRaw } from './annotate.helpers.js'
 // The memory panel sits on the left, over frame labels, so close it first.
 const pickFrame = async (p, id) => {
   if (await btn(p, 'Close panel').isVisible()) await btn(p, 'Close panel').click()
@@ -438,4 +438,80 @@ test('review E: a sketch whose rule cannot be coded opens read-only, with every 
   await panel(p).getByRole('button', { name: 'Design memory' }).click()
   await expect(panel(p)).toContainText('used every rule code')
   expect((await download(p)).intent).toEqual(intent)
+})
+
+// Round 3, D: commits reduce against the latest committed state.
+const holdAll = (p) =>
+  p.evaluate(() => {
+    const original = File.prototype.text
+    window.releaseReads = []
+    File.prototype.text = async function () {
+      const value = await original.call(this)
+      if (this.name === 'fixture.tokens.json') await new Promise((resolve) => window.releaseReads.push(resolve))
+      return value
+    }
+  })
+const keys = async (p) =>
+  Object.values((await download(p)).intent.rules)
+    .map((r) => r.key)
+    .sort()
+
+test('review D: two imports finishing in one turn both apply, each with its own undo step', async ({ page: p }) => {
+  await upload(p, sketch({ id: 'two-pending' }))
+  await openMemory(p)
+  await holdAll(p)
+  await importDoc(p, { colors: { $type: 'color', first: { $value: '#123456' } } })
+  await expect.poll(() => p.evaluate(() => window.releaseReads.length)).toBe(1)
+  await importDoc(p, { colors: { $type: 'color', second: { $value: '#abcdef' } } })
+  await expect.poll(() => p.evaluate(() => window.releaseReads.length)).toBe(2)
+  await p.evaluate(() => window.releaseReads.forEach((resolve) => resolve()))
+  await expect.poll(() => keys(p)).toEqual(['first', 'second'])
+  await btn(p, 'Undo').click()
+  expect(await keys(p)).toEqual(['first'])
+  await btn(p, 'Undo').click()
+  expect(await keys(p)).toEqual([])
+  await btn(p, 'Redo').click()
+  await btn(p, 'Redo').click()
+  expect(await keys(p)).toEqual(['first', 'second'])
+})
+
+test('review D: a screenshot replace and a token import finishing together both apply', async ({ page: p }) => {
+  const before = await png(p, 400, 800)
+  const after = await png(p, 400, 800, '#f97316')
+  const shot = { id: 'shot', type: 'image', name: 'Shot', src: before, x: 0, y: 0, w: 400, h: 800 }
+  const base = sketch()
+  await upload(p, { ...base, id: 'replace-race', items: [base.items[0], shot, base.items[1]] })
+  await openMemory(p)
+  await holdAll(p)
+  // Hold the replacement's decode too, so both completions land in the same turn.
+  await p.evaluate(() => {
+    const decode = HTMLImageElement.prototype.decode
+    window.releaseDecode = []
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this)
+      if (window.holdDecode) await new Promise((resolve) => window.releaseDecode.push(resolve))
+    }
+  })
+  await importDoc(p, { colors: { $type: 'color', imported: { $value: '#123456' } } })
+  await expect.poll(() => p.evaluate(() => window.releaseReads.length)).toBe(1)
+  await pickFrame(p, 's1')
+  await p.evaluate(() => (window.holdDecode = true))
+  const chooser = p.waitForEvent('filechooser')
+  await p.locator('.screen-meta').getByRole('button', { name: 'Replace screenshot' }).click()
+  await (await chooser).setFiles({ name: 'r.png', mimeType: 'image/png', buffer: Buffer.from(after.split(',')[1], 'base64') })
+  await expect.poll(() => p.evaluate(() => window.releaseDecode.length)).toBe(2)
+  await p.evaluate(() => {
+    window.holdDecode = false
+    window.releaseDecode.forEach((resolve) => resolve())
+    window.releaseReads.forEach((resolve) => resolve())
+  })
+  const srcOf = async () => (await download(p)).items.find((o) => o.id === 'shot').src
+  await expect.poll(() => keys(p)).toEqual(['imported'])
+  expect(await srcOf()).toBe(after)
+  // Two steps, undone in reverse order of completion, whichever that was.
+  await btn(p, 'Undo').click()
+  const one = [await keys(p), await srcOf()]
+  expect(one[0].length + (one[1] === after ? 1 : 0)).toBe(1)
+  await btn(p, 'Undo').click()
+  expect([await keys(p), await srcOf()]).toEqual([[], before])
 })
