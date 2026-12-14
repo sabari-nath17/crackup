@@ -87,6 +87,7 @@ import { MaskPanel } from './redactions' // M6
 import { devices } from './devices'
 import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from './refs'
 import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryPanel'
+import { SuggestionsPanel } from './suggestions' // M12
 // The compiler loads with its panel, so it stays out of the main bundle.
 const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default: m.CompilePanel })))
 // M7: Review panel loads lazily
@@ -1671,6 +1672,7 @@ export function Panel({ E: e }) {
     review: 'Implementation Review',
     agent: 'Agent report',
     masks: 'Redactions', // M6
+    suggestions: 'Suggestions', // M12
   }
   return (
     <aside
@@ -1746,6 +1748,19 @@ export function Panel({ E: e }) {
                 </Row>
                 <Row icon={Bot} onClick={() => go('agent')}>
                   Import agent report
+                </Row>
+                {/* M12 */}
+                <Row icon={Eye} onClick={() => go('suggestions')}>
+                  Suggestions
+                </Row>
+                <Row
+                  icon={Play}
+                  onClick={() => {
+                    close()
+                    e.present()
+                  }}
+                >
+                  Present for review
                 </Row>
                 <Toggle
                   label="Show annotations"
@@ -1935,6 +1950,7 @@ export function Panel({ E: e }) {
         {k === 'annotations' && <NotesPanel E={e} />}
         {k === 'masks' && <MaskPanel E={e} />}
         {k === 'memory' && <MemoryPanel E={e} />}
+        {k === 'suggestions' && <SuggestionsPanel E={e} />}
         {k === 'compile' && (
           <Suspense fallback={<p className="compile-note">Loading the compiler…</p>}>
             <CompilePanel E={e} />
