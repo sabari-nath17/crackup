@@ -2,7 +2,7 @@
 // groups, tokens import and export, the rule inspector and the rule sections
 // of the Screen and Annotation inspectors. Rules live in project.intent and go
 // through the shared guard on every change.
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Trash2, ArrowUp, Upload, Download } from 'lucide-react'
 import {
@@ -20,8 +20,12 @@ import {
   ruleConflicts,
   ruleIndex,
   limits,
+  projectRules,
+  applyTokens,
 } from './intent.ts'
 import {
+  swatchColor,
+  tokenLimit,
   importTokens,
   importCss,
   exportTokens,
@@ -96,7 +100,7 @@ function Token({ E: e, r, children, className = '' }) {
 /** The project's live direction at a glance, from approved project rules. */
 function DirectionCard({ E: e, rules }) {
   const by = (c) => rules.filter((r) => r.category === c)
-  const colors = by('colors').filter((r) => paintPattern.test(r.value))
+  const colors = by('colors').filter((r) => swatchColor(r.value))
   const type = by('typography')
   const spacing = by('spacing').filter((r) => dimensionPattern.test(r.value))
   const geometry = by('geometry')
@@ -119,7 +123,7 @@ function DirectionCard({ E: e, rules }) {
         <div className="swatches">
           {colors.map((r) => (
             <Token key={r.id} E={e} r={r} className="swatch-token">
-              <span style={{ background: r.value }} aria-hidden="true" />
+              <span style={{ background: swatchColor(r.value) }} aria-hidden="true" />
               <small>{r.key}</small>
             </Token>
           ))}
@@ -356,6 +360,11 @@ export function ScreenGroups({ E: e, frame }) {
 /** The rule inspector. */
 export function RuleInspector({ E: e }) {
   const r = e.intent?.rules[e.ruleId]
+  const head = useRef()
+  // Entering the inspector moves keyboard focus to it.
+  useEffect(() => {
+    head.current?.focus({ preventScroll: true })
+  }, [e.ruleId])
   if (!r) return <p>Choose a rule in Design memory.</p>
   const set = (changes) => e.change((i) => setRule(i, r.id, changes))
   const p = { ...e.project, intent: e.intent }
@@ -372,7 +381,7 @@ export function RuleInspector({ E: e }) {
             : levelNames[r.scope.level] + ' ' + r.scope.target
   return (
     <section className="rule-inspector" aria-label="Rule">
-      <h4>
+      <h4 tabIndex={-1} ref={head}>
         <code>{r.code}</code> · {where}
         {conflicts.length > 0 && (
           <span className="warn-chip" role="status">
@@ -456,13 +465,13 @@ export function RuleInspector({ E: e }) {
         </Row>
       )}
       <div className="inline">
-        <Row onClick={() => e.setPanel('memory')}>All rules</Row>
+        <Row onClick={() => e.backToRules()}>All rules</Row>
         <B
           name={'Delete ' + r.code}
           icon={Trash2}
           onClick={() => {
             e.change((i) => removeRule(i, r.id))
-            e.setPanel('memory')
+            e.backToRules()
           }}
         />
       </div>
@@ -483,7 +492,7 @@ export function MemoryPanel({ E: e }) {
   const p = { ...e.project, intent: e.intent }
   const all = Object.values(e.intent.rules)
   const live = new Set([...index.by.values()].flat().map((r) => r.id))
-  const projectRules = all.filter((r) => r.scope.level === 'project' && r.status === 'approved')
+  const projectApproved = all.filter((r) => r.scope.level === 'project' && r.status === 'approved')
   const conflicts = ruleConflicts(p, e.intent)
   const conflicted = new Set(conflicts.flatMap((c) => c.rules))
   // Seeds are shown, never written, until the user adds them.
@@ -503,14 +512,26 @@ export function MemoryPanel({ E: e }) {
     scopes.push(['region:' + e.selectedNote.id, 'Region ' + e.selectedNote.code, e.selectedNote.id])
   const chosen = scopes.find(([k]) => k === level) || scopes[0]
   const scope = { level: chosen[0].split(':')[0], target: chosen[2] }
-  const tokens = () => {
-    const rs = all.filter((r) => r.scope.level === 'project' && (proposed || r.status === 'approved'))
-    return rs
+  // Export emits the resolved project decision per key, as resolution does, and
+  // reports any same-level conflict it had to settle by the default order.
+  const exportable = () => {
+    const out = projectRules(e.intent, { proposed })
+    if (out.conflicts.length)
+      e.notify(
+        out.conflicts.length +
+          ' unsettled conflict' +
+          (out.conflicts.length > 1 ? 's were' : ' was') +
+          ' exported by rule order and listed in the file. Mark one rule as overriding to settle it.',
+      )
+    return out
   }
   const importFile = async (f) => {
     if (!f) return
     if (f.size > 4 * 1024 * 1024) return e.notify('Choose a token file under 4 MB.')
+    e.notify('Importing tokens…')
     const text = await f.text()
+    // Let the toast paint before parsing a large file.
+    await new Promise((resolve) => setTimeout(resolve, 0))
     let result
     if (/\.css$/i.test(f.name) || /^\s*(:root|@|--|\.|\*)/.test(text)) result = importCss(text)
     else {
@@ -522,33 +543,24 @@ export function MemoryPanel({ E: e }) {
       }
       result = importTokens(doc)
     }
-    // Existing project rules with the same key are updated; others are added.
-    const byKey = new Map(
-      all.filter((r) => r.scope.level === 'project').map((r) => [r.category + '\n' + r.key, r]),
-    )
-    const n = e.change((i) => {
-      let next = i
-      for (const t of result.rules) {
-        const old = byKey.get(t.category + '\n' + t.key)
-        if (old) next = setRule(next, old.id, { value: t.value, tokenType: t.tokenType })
-        else [, next] = addRule(next, { ...t, scope: { level: 'project', target: '' } })
-      }
-      return [result.rules.length, next]
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // One pass and one guarded commit, whatever the size.
+    const res = e.change((i) => {
+      const out = applyTokens(i, result.rules)
+      return [out, out.intent]
     })
-    if (n != null)
-      e.notify(
-        'Imported ' +
-          result.rules.length +
-          ' token' +
-          (result.rules.length === 1 ? '' : 's') +
-          (result.skipped.length ? ', skipped ' + result.skipped.length : '') +
-          '.',
-      )
+    if (!res) return
+    const parts = [
+      'Imported ' + result.rules.length + ' token' + (result.rules.length === 1 ? '' : 's'),
+      result.skipped.length ? 'skipped ' + result.skipped.length : '',
+      result.omitted ? 'left out ' + result.omitted + ' over the ' + tokenLimit + '-token or nesting limit' : '',
+    ].filter(Boolean)
+    e.notify(parts.join(', ') + '.')
   }
   const levels = ruleLevels.filter((l) => all.some((r) => r.scope.level === l))
   return (
     <section className="memory-panel" aria-label="Design memory">
-      <DirectionCard E={e} rules={projectRules} />
+      <DirectionCard E={e} rules={projectApproved} />
       {seeds.length > 0 && (
         <div className="seeds">
           <p>
@@ -651,7 +663,11 @@ export function MemoryPanel({ E: e }) {
           className="row"
           onClick={() =>
             download(
-              JSON.stringify(exportTokens(tokens()), null, 2) + '\n',
+              JSON.stringify(
+                (({ rules, conflicts }) => exportTokens(rules, conflicts))(exportable()),
+                null,
+                2,
+              ) + '\n',
               (e.project.name || 'tokens') + '.tokens.json',
               'application/json',
             )
@@ -661,7 +677,10 @@ export function MemoryPanel({ E: e }) {
         </Button>
         <Button
           className="row"
-          onClick={() => download(exportCss(tokens()), (e.project.name || 'tokens') + '.css', 'text/css')}
+          onClick={() => {
+            const { rules, conflicts } = exportable()
+            download(exportCss(rules, conflicts), (e.project.name || 'tokens') + '.css', 'text/css')
+          }}
         >
           <Download size={16} aria-hidden="true" /> CSS
         </Button>

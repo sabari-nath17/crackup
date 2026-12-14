@@ -70,12 +70,17 @@ export function checkImage(src) {
   requireValid(signatures[match[1].toLowerCase()].test(header))
 }
 
-
 // Plain-text fields of supported records: shown only in form fields and React
 // text nodes, never as markup, attributes or CSS. Each is a string when present.
 // A reference source is also exempt here: canonicalization repairs it or removes
 // it, so one stale address never rejects a whole file.
-const plainFields = { annotations: { 2: ['text'], 3: ['text'] }, references: { 3: ['title', 'source'] }, links: { 3: ['note'] } }
+// Every schema version this build reads lists its plain-text fields here.
+const plainFields = {
+  annotations: { 2: ['text'], 3: ['text'], 4: ['text'] },
+  references: { 3: ['title', 'source'], 4: ['title', 'source'] },
+  links: { 3: ['note'], 4: ['note'] },
+}
+const ruleText = new Set([3, 4])
 /** The data part of the intent boundary check: generic checks everywhere, with
  * plain-text exceptions for fields of the supported schema. Throws when invalid. */
 export function checkIntentData(intent) {
@@ -83,7 +88,7 @@ export function checkIntentData(intent) {
   checkData(rest, 1)
   // Rule text (value, note, prior values) in schema 3 is plain text, cleaned at
   // canonicalization: an unsafe value is removed and flagged, never fatal.
-  if (intent.schemaVersion === 3 && rules && typeof rules === 'object' && !Array.isArray(rules)) {
+  if (ruleText.has(intent.schemaVersion) && rules && typeof rules === 'object' && !Array.isArray(rules)) {
     for (const [key, r] of Object.entries(rules)) {
       requireValid(!reservedKeys.has(key))
       if (r && typeof r === 'object' && !Array.isArray(r)) {
@@ -131,4 +136,71 @@ export function checkIntentData(intent) {
       } else checkData(screen, 3)
     }
   } else checkData(screens, 2)
+}
+
+// Wire format. Older readers apply the generic data check, which refuses
+// `url(` and `javascript:` in strings, to intent from schemas they do not know.
+// So writers encode any such plain-text string as { $text: base64 } in files
+// and cloud snapshots, and readers decode it before validation. Screen routes
+// and notes are exempt in every reader and stay as they are. An object whose
+// only key is `$text` is reserved for this encoding.
+const wireRisk = /url\s*\(|javascript\s*:/i
+const toB64 = (s) => {
+  const bytes = new TextEncoder().encode(s)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(bin)
+}
+const fromB64 = (b) => new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0)))
+function encode(v, depth) {
+  if (typeof v === 'string') return wireRisk.test(v) ? { $text: toB64(v) } : v
+  if (depth > 24 || !v || typeof v !== 'object') return v
+  if (Array.isArray(v)) return v.map((x) => encode(x, depth + 1))
+  const out = {}
+  for (const [k, x] of Object.entries(v)) out[k] = encode(x, depth + 1)
+  return out
+}
+function decode(v, depth) {
+  if (depth > 24 || !v || typeof v !== 'object') return v
+  if (Array.isArray(v)) return v.map((x) => decode(x, depth + 1))
+  const keys = Object.keys(v)
+  if (keys.length === 1 && keys[0] === '$text' && typeof v.$text === 'string') {
+    try {
+      return fromB64(v.$text)
+    } catch {
+      return v
+    }
+  }
+  const out = {}
+  for (const [k, x] of Object.entries(v)) out[k] = decode(x, depth + 1)
+  return out
+}
+/** A project as written to a file or cloud snapshot. Only schema 4+ intent is encoded. */
+export function toWire(project) {
+  const i = project?.intent
+  if (!i || typeof i !== 'object' || Array.isArray(i) || !(i.schemaVersion >= 4)) return project
+  const { screens, ...rest } = i
+  const out = encode(rest, 0)
+  if (screens && typeof screens === 'object' && !Array.isArray(screens)) {
+    out.screens = {}
+    for (const [k, s] of Object.entries(screens)) {
+      if (!s || typeof s !== 'object' || Array.isArray(s)) {
+        out.screens[k] = s
+        continue
+      }
+      const { route, notes, ...meta } = s
+      out.screens[k] = {
+        ...encode(meta, 2),
+        ...(route !== undefined ? { route } : {}),
+        ...(notes !== undefined ? { notes } : {}),
+      }
+    }
+  } else if (screens !== undefined) out.screens = screens
+  return { ...project, intent: out }
+}
+/** A project as read from a file or cloud snapshot, before validation. */
+export function fromWire(project) {
+  const i = project?.intent
+  if (!i || typeof i !== 'object' || Array.isArray(i)) return project
+  return { ...project, intent: decode(i, 0) }
 }

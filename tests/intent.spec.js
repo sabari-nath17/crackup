@@ -84,7 +84,7 @@ test('describe a screen, undo and redo, reload, duplicate and export intent', as
   const pending = p.waitForEvent('download')
   await btn(p, 'Export Crackup file').click()
   const data = JSON.parse(await fs.readFile(await (await pending).path(), 'utf8'))
-  expect(data.intent.schemaVersion).toBe(3)
+  expect(data.intent.schemaVersion).toBe(4)
   expect(data.intent.seq.SCR).toBe(4)
   expect(data.intent.screens.details).toMatchObject({
     code: 'SCR-002',
@@ -276,7 +276,7 @@ test('Escape commits nothing, routes are checked inline and hidden variant links
 
 test('intent from a newer version is read-only and survives edits untouched', async ({ page: p }) => {
   const future = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     screens: { a: { code: 'SCR-011', recordField: 'retain' } },
     nextField: ['retain'],
   }

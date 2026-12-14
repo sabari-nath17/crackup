@@ -1628,6 +1628,17 @@ function Settings({ E: e }) {
   )
 }
 export function Panel({ E: e }) {
+  const aside = useRef()
+  // Coming back from the rule inspector: focus the token that opened it, or
+  // the panel heading if that rule is gone.
+  useEffect(() => {
+    const back = e.returnTo?.current
+    if (!back?.focus || back.panel !== e.panel) return
+    e.returnTo.current = null
+    const same = aside.current?.querySelectorAll(`[data-rule="${CSS.escape(String(back.rule))}"]`) || []
+    const el = same[back.nth || 0] || same[0] || aside.current?.querySelector('.panelhead b')
+    el?.focus({ preventScroll: false })
+  }, [e.panel])
   const k = e.panel,
     go = e.setPanel,
     o = e.first,
@@ -1649,12 +1660,13 @@ export function Panel({ E: e }) {
   }
   return (
     <aside
+      ref={aside}
       className={'panel float ' + k}
       aria-label={titles[k] || (k === 'layers' ? 'Layers' : k)}
       onPointerDown={(evt) => evt.stopPropagation()}
     >
       <div className="panelhead">
-        <b>{titles[k] || k[0].toUpperCase() + k.slice(1)}</b>
+        <b tabIndex={-1}>{titles[k] || k[0].toUpperCase() + k.slice(1)}</b>
         {k === 'layers' && <B name="Canvas & input" icon={Settings2} onClick={() => go('canvas')} />}
         <B name="Close panel" icon={X} onClick={close} />
       </div>

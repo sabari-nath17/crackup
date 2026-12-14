@@ -26,6 +26,7 @@ import {
   ruleCategories,
   limits,
   cleanRule,
+  isOpaqueIntent,
 } from '../src/intent.ts'
 import { focusSet } from '../src/references.ts'
 import {
@@ -283,7 +284,7 @@ test('every helper refuses growth past budget, and the guard round-trips every l
   const r1 = Object.keys(i.rules)[0]
   for (const [name, f] of Object.entries({
     addRule: () => addRule(full, { category: 'colors', key: 'x', value: 'red' }),
-    setRule: () => setRule(full, r1, { value: '0px and a longer value', note: 'A new note' }),
+    setRule: () => setRule(full, r1, { note: 'A new note that grows the record' }),
     addGroup: () => addGroup(full, 'New', ['s2']),
     setGroup: () => setGroup(full, g.id, { screens: ['s1', 's2', 's3'] }),
   }))
@@ -294,11 +295,12 @@ test('every helper refuses growth past budget, and the guard round-trips every l
 test('tolerant import: loose, damaged and hostile rules are repaired, never fatal', async () => {
   const { list } = world()
   const loose = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     rules: {
       a: { code: 'RUL-001', category: 'colours', key: 'Brand Primary', value: 7 },
       b: { code: 'RUL-002', category: 'spacing', key: 'gap', value: 'url(evil)' },
       c: { code: 'RUL-0005', scope: { level: 'galaxy', target: 'x' }, value: 'javascript: no' },
+      e: { code: 'RUL-typo', category: 'motion', key: 'fast', value: '120ms' },
       d: { category: 'negative', key: 'whatever', value: 'No dark patterns' },
     },
     groups: [{ id: 'g', name: 'G', screens: ['s1', 's1', '__proto__', 7] }, { name: 'Unnamed' }],
@@ -307,7 +309,7 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
   const rules = Object.values(p.intent.rules)
   assert.deepEqual(
     rules.map((r) => r.code),
-    ['RUL-001', 'RUL-002', 'RUL-005', 'RUL-006'],
+    ['RUL-001', 'RUL-002', 'RUL-005', 'RUL-006', 'RUL-007'],
   )
   assert.deepEqual(
     rules.map((r) => [r.category, r.key, r.value, r.scope.level]),
@@ -315,23 +317,39 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
       ['component', 'brand.primary', '7', 'project'],
       ['spacing', 'gap', '', 'project'],
       ['component', '', '', 'project'],
+      // RUL-typo reached repair and got a fresh code instead of rejecting the file.
+      ['motion', 'fast', '120ms', 'project'],
       ['negative', '', 'No dark patterns', 'project'],
     ],
   )
+  // A v3 file from before the bump gets the same repair rather than staying opaque.
+  const v3 = await readProject(new Blob([JSON.stringify(base(list, { schemaVersion: 3, rules: { e: loose.rules.e } }))]))
+  assert.equal(v3.intent.schemaVersion, 4)
+  assert.equal(v3.intent.rules.e.code, 'RUL-001')
   // Duplicate codes are still refused, as for every other record.
   assert.equal(
     validIntent({ schemaVersion: 3, rules: { a: { code: 'RUL-001' }, b: { code: 'RUL-0001' } } }, list),
     false,
   )
   assert.deepEqual(rules.filter((r) => r.valueRemoved).length, 2)
-  assert.equal(new Set(rules.map((r) => r.id)).size, 4)
+  assert.equal(new Set(rules.map((r) => r.id)).size, 5)
   assert.deepEqual(p.intent.groups[0].screens, ['s1'])
   assert.equal(p.intent.groups.length, 2)
   // Stable on re-import, and refused only when structurally hostile.
   assert.deepEqual((await readProject(new Blob([JSON.stringify(p)]))).intent, p.intent)
   assert.equal(validIntent({ schemaVersion: 3, rules: [] }, list), false)
   assert.equal(validIntent({ schemaVersion: 3, rules: { 'bad key': {} } }, list), false)
-  assert.equal(validIntent({ schemaVersion: 3, groups: [{ id: 'x' }, { id: 'x' }] }, list), false)
+  // Duplicate group IDs: refused in the current schema, kept read-only from an older one.
+  assert.equal(validIntent({ schemaVersion: 4, groups: [{ id: 'x' }, { id: 'x' }] }, list), false)
+  const older = {
+    schemaVersion: 3,
+    groups: [
+      { id: 'x', name: 'A' },
+      { id: 'x', name: 'B' },
+    ],
+  }
+  assert.equal(validIntent(older, list), true)
+  assert.deepEqual((await readProject(new Blob([JSON.stringify(base(list, older))]))).intent, older)
   assert.throws(
     () =>
       validateProject(
@@ -340,8 +358,8 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
     /Invalid/,
   )
   // Newer schemas stay opaque.
-  assert.deepEqual(canonicalProject(base(list, { schemaVersion: 4, rules: { a: { any: 1 } } })).intent, {
-    schemaVersion: 4,
+  assert.deepEqual(canonicalProject(base(list, { schemaVersion: 5, rules: { a: { any: 1 } } })).intent, {
+    schemaVersion: 5,
     rules: { a: { any: 1 } },
   })
   assert.equal(cleanRule({ value: 'x', scope: { level: 'project', target: 'ignored' } }).scope.target, '')
@@ -387,11 +405,7 @@ test('W3C tokens and CSS variables round-trip, tolerantly', () => {
   const back = importCss(css)
   assert.deepEqual(
     sorted(back.rules).map((r) => [r.category, r.key, r.value]),
-    sorted(rules.filter((r) => !/^\{/.test(r.value))).map((r) => [
-      r.category,
-      r.key,
-      r.value === '[0.2,0,0,1]' ? 'cubic-bezier(0.2, 0, 0, 1)' : r.value,
-    ]),
+    sorted(rules.filter((r) => !/^\{/.test(r.value))).map((r) => [r.category, r.key, r.value]),
   )
   const loose = importCss(
     ':root{ --brand-red: #f00; --gap: 12px; --slow: 300ms; --x: url(y); --y: expression(z) }',
@@ -413,6 +427,7 @@ test('W3C tokens and CSS variables round-trip, tolerantly', () => {
   }
   const big = importTokens(many)
   assert.equal(big.rules.length + big.skipped.length, tokenLimit)
+  assert.equal(big.omitted, 50)
   // Seeds from text styles, which write nothing.
   assert.deepEqual(
     seedTypography([{ name: 'Heading One', props: { font: 'Inter', fontSize: 32, bold: true } }]),
@@ -453,4 +468,368 @@ test('5,000 rules resolve and conflict-check in well under a second', () => {
   const ms = performance.now() - t
   assert.ok(ms < 1500, 'took ' + ms)
   assert.ok(c.length > 0 && e.length > 0)
+})
+
+// Review fixes.
+const cloudMock = () => {
+  let sealed
+  globalThis.fetch = async (_, { method, body }) =>
+    method === 'PUT'
+      ? ((sealed = body), new Response(null, { status: 204, headers: { 'X-Revision': '1' } }))
+      : new Response(sealed, { headers: { 'X-Revision': '1' } })
+}
+test('1: typed v3 links upgrade to v4 even when a frame and an annotation share an ID', () => {
+  const items = [{ id: 'a', type: 'frame', name: 'A', x: 0, y: 0, w: 400, h: 800 }]
+  const raw = {
+    schemaVersion: 3,
+    annotations: [{ id: 'a', code: 'ANN-001', screen: 'a', region: [0.1, 0.1, 0.4, 0.2] }],
+    references: [{ id: 'r', code: 'REF-001', item: 'img', kind: 'website' }],
+    links: [
+      { id: 's', ref: 'r', target: { kind: 'screen', id: 'a' } },
+      { id: 'n', ref: 'r', target: { kind: 'annotation', id: 'a' } },
+    ],
+  }
+  assert.equal(isOpaqueIntent(raw, items), false)
+  const up = normalizeIntent(raw, items)
+  assert.equal(up.schemaVersion, 4)
+  assert.deepEqual(up.links.map((l) => l.target.kind).sort(), ['annotation', 'screen'])
+})
+
+test('1: M4 files and snapshots pass through an M3 reader intact, and M3 data upgrades losslessly', async () => {
+  const m3 = await import('./fixtures/m3-reader/io.js')
+  const m3cloud = await import('./fixtures/m3-reader/cloud.js')
+  const { createCode, exchange } = await import('../src/cloud.js')
+  const { toWire } = await import('../src/safeData.js')
+  const { isOpaqueIntent, schemaVersion } = await import('../src/intent.ts')
+  assert.equal(schemaVersion, 4)
+  const { list, intent, g } = world()
+  // Codex's fixture: a benign note an old generic check would refuse.
+  let [r, i] = addRule(
+    intent,
+    { category: 'colors', key: 'brand', value: '#7c3aed', note: 'Avoid url(example) syntax in the app.' },
+    1,
+  )
+  i = setGroup(i, g.id, { name: 'Checkout javascript: flows' })
+  const project = canonicalProject(base(list, i))
+  // File: M4 writes, M3 reads and writes back, M4 reads the same intent.
+  const file = JSON.stringify(toWire(project))
+  const inM3 = await m3.readProject(new Blob([file]))
+  assert.equal(inM3.intent.schemaVersion, 4)
+  assert.deepEqual(inM3.intent, JSON.parse(file).intent)
+  const back = await readProject(new Blob([JSON.stringify(inM3)]))
+  assert.deepEqual(back.intent, project.intent)
+  assert.equal(back.intent.rules[r.id].note, 'Avoid url(example) syntax in the app.')
+  // Cloud: M4 seals, M3 opens and seals again, M4 opens.
+  cloudMock()
+  const code = createCode()
+  await exchange({ code }, 'PUT', [project])
+  const [m3copy] = (await m3cloud.exchange({ code }, 'GET')).projects
+  assert.equal(m3copy.intent.schemaVersion, 4)
+  await m3cloud.exchange({ code }, 'PUT', [m3copy])
+  const [again] = (await exchange({ code }, 'GET')).projects
+  assert.deepEqual(again.intent, project.intent)
+  // The other way: reserved v3 metadata that the typed shape would change stays as written, read-only.
+  const legacy = {
+    schemaVersion: 3,
+    rules: { r: { id: 'r', code: 'RUL-001', statement: 'Keep labels', metadata: { note: 'keep' } } },
+    groups: [{ name: 'Legacy checkout', oldMetadata: { note: 'keep' } }],
+  }
+  const opened = await readProject(new Blob([JSON.stringify(base(list, legacy))]))
+  assert.deepEqual(opened.intent, legacy)
+  assert.equal(isOpaqueIntent(opened.intent, list), true)
+  // Lossless reserved data upgrades, with deterministic group IDs on every open.
+  const clean = { schemaVersion: 3, groups: [{ name: 'Checkout', screens: ['s1'] }] }
+  const a = await readProject(new Blob([JSON.stringify(base(list, clean))]))
+  const b = await readProject(new Blob([JSON.stringify(base(list, clean))]))
+  assert.deepEqual(a.intent.groups, [{ id: 'group-1', name: 'Checkout', screens: ['s1'] }])
+  assert.deepEqual(a.intent, b.intent)
+  assert.equal(a.intent.schemaVersion, 4)
+  // A sketch saved by the M4 build before this bump (v3 with typed rules) upgrades.
+  const early = { ...project.intent, schemaVersion: 3 }
+  assert.equal(
+    (await readProject(new Blob([JSON.stringify(base(list, early))]))).intent.rules[r.id].note,
+    'Avoid url(example) syntax in the app.',
+  )
+})
+
+test('4 and 5: only live approved values resolve, and an explicit same-level override records its defeat', () => {
+  const { list, intent, g } = world()
+  let i = intent,
+    p,
+    bad,
+    prop
+  ;[p, i] = rule(i, at('project'), '#111111')
+  ;[bad, i] = rule(i, at('screen', 's1'), '#222222')
+  i = { ...i, rules: { ...i.rules, [bad.id]: { ...i.rules[bad.id], value: '', valueRemoved: true } } }
+  ;[prop, i] = rule(i, at('screen', 's1'), '#333333', { status: 'proposed' })
+  const r = resolve(list, i, { kind: 'screen', id: 's1' })[0]
+  assert.deepEqual([r.rule, r.value, r.overrides], [p.id, '#111111', []])
+  assert.deepEqual(edges(base(list, i), { type: 'overrides' }), [])
+  // Correcting the removed value clears the warning, whatever the status.
+  const fixed = setRule(i, prop.id, { value: '#444444' })
+  assert.equal(fixed.rules[prop.id].valueRemoved, undefined)
+  const healed = setRule(i, bad.id, { value: '#555555' })
+  assert.equal(healed.rules[bad.id].valueRemoved, undefined)
+  assert.equal(resolve(list, healed, { kind: 'screen', id: 's1' })[0].value, '#555555')
+  // A category change that would leave an unusable value is refused.
+  assert.throws(() => setRule(i, p.id, { category: 'colors', value: 'not a colour value' }), /does not fit/)
+  // Two groups disagree; the second is the single explicit override.
+  let h, x, y
+  ;[h, i] = addGroup(intent, 'Mobile', ['s1'])
+  ;[x, i] = rule(i, at('group', g.id), '#aa0000')
+  ;[y, i] = rule(i, at('group', h.id), '#00aa00', { overrides: true })
+  const won = resolve(list, i, { kind: 'screen', id: 's1' })[0]
+  assert.deepEqual([won.rule, won.overrides, won.conflict], [y.id, [x.id], undefined])
+  assert.deepEqual(
+    edges(base(list, i), { type: 'overrides' }).map((e) => [e.from, e.to]),
+    [[y.id, x.id]],
+  )
+})
+
+test('3: export emits the resolved project decision and reports unsettled conflicts', async () => {
+  const { projectRules } = await import('../src/intent.ts')
+  const { exportTokens: ej, exportCss: ec } = await import('../src/memory.ts')
+  const { list, intent } = world()
+  let i = intent,
+    a,
+    b
+  ;[a, i] = rule(i, at('project'), '#111111')
+  ;[b, i] = rule(i, at('project'), '#222222')
+  // Unsettled: the lowest code wins in resolution, and export says so.
+  let out = projectRules(i)
+  assert.deepEqual(
+    out.rules.map((r) => r.value),
+    ['#111111'],
+  )
+  assert.deepEqual(
+    out.conflicts.map((c) => [c.key, c.chosen, c.values]),
+    [['brand.primary', a.code, ['#111111', '#222222']]],
+  )
+  // Settled by an explicit override on the second: JSON, CSS and resolution all agree.
+  i = setRule(i, b.id, { overrides: true })
+  out = projectRules(i)
+  const eff = resolve(list, i, { kind: 'screen', id: 's2' })[0].value
+  const json = ej(out.rules, out.conflicts)
+  const css = ec(out.rules, out.conflicts)
+  assert.equal(eff, '#222222')
+  assert.equal(json.colors.brand.primary.$value, eff)
+  assert.match(css, /--colors-brand-primary: #222222;/)
+  assert.equal((css.match(/--colors-brand-primary/g) || []).length, 1)
+  assert.equal(out.conflicts.length, 0)
+  // Unsettled conflicts appear in both outputs.
+  const u = projectRules(setRule(i, b.id, { overrides: false }))
+  assert.match(ec(u.rules, u.conflicts), /Conflict: colors brand\.primary .* from RUL-\d+, RUL-\d+; exported RUL-\d+\. \*\/\n/)
+  // A value can never close the comment early.
+  const odd = ec([], [{ category: 'typography', key: 'x', chosen: 'RUL-001', values: ['a*/b'], rules: ['RUL-001'] }])
+  assert.equal(odd.split('*/').length, 2)
+  assert.equal(ej(u.rules, u.conflicts).$extensions['app.crackup'].conflicts.length, 1)
+  // Proposed rules only fill keys with no approved rule, and removed values never export.
+  ;[, i] = addRule(i, { category: 'spacing', key: 'gap', value: '8px', status: 'proposed' })
+  ;[, i] = addRule(i, { category: 'colors', key: 'brand.primary', value: '#999999', status: 'proposed' })
+  assert.deepEqual(
+    projectRules(i, { proposed: true }).rules.map((r) => r.value),
+    ['#222222', '8px'],
+  )
+  assert.deepEqual(
+    projectRules(i).rules.map((r) => r.value),
+    ['#222222'],
+  )
+})
+
+test('2: DTCG colour, dimension and duration objects, aliases, typed numbers and composites', () => {
+  const doc = {
+    colors: {
+      $type: 'color',
+      brand: { $value: { colorSpace: 'srgb', components: [0.486, 0.227, 0.929], alpha: 1, hex: '#7c3aed' } },
+      wide: { $value: { colorSpace: 'display-p3', components: [1, 0, 0] } },
+      legacy: { $value: '#111111' },
+      link: { $value: '{colors.brand}' },
+    },
+    spacing: {
+      $type: 'dimension',
+      gap: { $value: { value: 8, unit: 'px' } },
+      wide: { $value: { value: 1.5, unit: 'rem' } },
+      bare: { $value: 8 },
+    },
+    motion: {
+      fast: { $type: 'duration', $value: { value: 100, unit: 'ms' } },
+      ease: { $type: 'cubicBezier', $value: [0.4, 0, 0.2, 1] },
+    },
+    typography: {
+      weight: { $type: 'fontWeight', $value: 600 },
+      family: { $type: 'fontFamily', $value: ['Inter', 'system-ui'] },
+      body: {
+        $type: 'typography',
+        $value: {
+          fontFamily: 'Inter',
+          fontSize: { value: 16, unit: 'px' },
+          fontWeight: 400,
+          lineHeight: 1.5,
+        },
+      },
+    },
+    layout: { columns: { $type: 'number', $value: 12 } },
+    elevation: {
+      card: {
+        $type: 'shadow',
+        $value: {
+          color: '#00000033',
+          offsetX: { value: 0, unit: 'px' },
+          offsetY: { value: 2, unit: 'px' },
+          blur: { value: 8, unit: 'px' },
+          spread: { value: 0, unit: 'px' },
+        },
+      },
+    },
+    geometry: {
+      line: {
+        $type: 'border',
+        $value: { color: '#111111', width: { value: 1, unit: 'px' }, style: 'solid' },
+      },
+    },
+    deep: Array.from('abcdefghijklm').reduceRight((inner, k) => ({ [k]: inner }), {
+      $value: '1px',
+      $type: 'dimension',
+    }),
+    broken: { loop: { $value: '{broken.loop}' }, missing: { $value: '{nope.none}' } },
+  }
+  const { rules, skipped, omitted } = importTokens(doc)
+  const get = (k) => rules.find((r) => r.key === k)
+  assert.equal(get('brand').tokenType, 'color')
+  assert.ok(JSON.parse(get('brand').value).components)
+  assert.ok(get('wide') && get('wide').category === 'colors')
+  assert.deepEqual([get('link').alias, get('link').value], ['{colors.brand}', get('brand').value])
+  assert.deepEqual([get('gap').value, get('wide', 'spacing')?.value], ['8px', get('wide').value])
+  assert.equal(rules.find((r) => r.key === 'wide' && r.category === 'spacing').value, '1.5rem')
+  assert.equal(get('fast').value, '100ms')
+  assert.equal(get('ease').value, '[0.4,0,0.2,1]')
+  assert.deepEqual(
+    [get('weight').value, get('columns').value, get('columns').tokenType],
+    ['600', '12', 'number'],
+  )
+  assert.ok(get('family').value.startsWith('['))
+  assert.ok(get('body').value.includes('lineHeight'))
+  assert.ok(get('card') && get('line'))
+  // A bare number is not a dimension, aliases that loop or miss are reported, deep groups are counted.
+  assert.deepEqual(skipped.map((s) => s.path).sort(), ['broken.loop', 'broken.missing', 'spacing.bare'])
+  assert.equal(omitted, 1)
+  // Every type the exporter emits re-imports to the same rules.
+  const again = importTokens(exportTokens(rules))
+  const norm = (rs) =>
+    [...rs]
+      .map((r) => [r.category, r.key, r.value, r.tokenType, r.alias])
+      .sort((a, b) => (a.join() < b.join() ? -1 : 1))
+  assert.deepEqual(norm(again.rules), norm(rules))
+  assert.deepEqual(again.skipped, [])
+  // A token that is also a group exports under $root and survives.
+  const nested = [
+    { category: 'spacing', key: 'brand', value: '2px', tokenType: 'dimension' },
+    { category: 'spacing', key: 'brand.primary', value: '4px', tokenType: 'dimension' },
+    { category: 'spacing', key: 'constructor', value: '3px', tokenType: 'dimension' },
+  ]
+  const ex = exportTokens(nested)
+  assert.deepEqual(ex.spacing.brand.$root, { $value: { value: 2, unit: 'px' }, $type: 'dimension' })
+  assert.deepEqual(norm(importTokens(ex).rules), norm(nested))
+})
+
+test('2: round trip over every exported type, property style', () => {
+  const values = {
+    color: [
+      '#123456',
+      'rgb(1, 2, 3)',
+      JSON.stringify({ colorSpace: 'srgb', components: [0.1, 0.2, 0.3] }),
+      JSON.stringify({ colorSpace: 'oklch', components: [0.7, 0.1, 200], alpha: 0.5 }),
+    ],
+    dimension: ['0px', '8px', '-2px', '1.25rem', '50%', '2em'],
+    duration: ['0ms', '120ms', '1.5s'],
+    number: ['0', '12', '-3.5'],
+    fontWeight: ['400', '700', 'bold'],
+    fontFamily: ['Inter', JSON.stringify(['Inter', 'sans-serif'])],
+    cubicBezier: ['[0,0,1,1]', '[0.4,0,0.2,1]'],
+    shadow: [
+      JSON.stringify({
+        color: '#000',
+        offsetX: { value: 0, unit: 'px' },
+        offsetY: { value: 1, unit: 'px' },
+        blur: { value: 2, unit: 'px' },
+        spread: { value: 0, unit: 'px' },
+      }),
+    ],
+    typography: [
+      JSON.stringify({ fontFamily: 'Inter', fontSize: { value: 16, unit: 'px' }, fontWeight: 400 }),
+    ],
+    border: [JSON.stringify({ color: '#000', width: { value: 1, unit: 'px' }, style: 'solid' })],
+    transition: [
+      JSON.stringify({
+        duration: { value: 200, unit: 'ms' },
+        delay: { value: 0, unit: 'ms' },
+        timingFunction: [0, 0, 1, 1],
+      }),
+    ],
+    strokeStyle: ['dashed', JSON.stringify({ dashArray: [{ value: 2, unit: 'px' }], lineCap: 'round' })],
+    gradient: [
+      JSON.stringify([
+        { color: '#000', position: 0 },
+        { color: '#fff', position: 1 },
+      ]),
+    ],
+  }
+  const cat = {
+    color: 'colors',
+    dimension: 'spacing',
+    duration: 'motion',
+    number: 'layout',
+    fontWeight: 'typography',
+    fontFamily: 'typography',
+    cubicBezier: 'motion',
+    shadow: 'elevation',
+    typography: 'typography',
+    border: 'geometry',
+    transition: 'motion',
+    strokeStyle: 'geometry',
+    gradient: 'colors',
+  }
+  const rules = []
+  for (const [type, vs] of Object.entries(values))
+    vs.forEach((value, n) =>
+      rules.push({ category: cat[type], key: type.toLowerCase() + '.v' + n, value, tokenType: type }),
+    )
+  rules.push({
+    category: 'colors',
+    key: 'alias.one',
+    value: '#123456',
+    tokenType: 'color',
+    alias: '{colors.color.v0}',
+  })
+  rules.push({ category: 'component', key: 'untyped', value: 'plain text' })
+  const { rules: back, skipped } = importTokens(exportTokens(rules))
+  assert.deepEqual(skipped, [])
+  const norm = (rs) =>
+    rs
+      .map((r) => [r.category, r.key, r.value, r.tokenType ?? null, r.alias ?? null])
+      .sort((a, b) => (a.join() < b.join() ? -1 : 1))
+  assert.deepEqual(norm(back), norm(rules))
+})
+
+test('7: large imports apply in one pass, report what a cap leaves out and stay fast', async () => {
+  const { applyTokens } = await import('../src/intent.ts')
+  const css =
+    ':root {\n' +
+    Array.from({ length: 5001 }, (_, n) => '  --spacing-s' + n + ': ' + n + 'px;').join('\n') +
+    '\n}'
+  const t = performance.now()
+  const res = importCss(css)
+  const { intent } = world()
+  const out = applyTokens(intent, res.rules, 1)
+  const ms = performance.now() - t
+  assert.equal(res.rules.length, 5000)
+  assert.equal(res.omitted, 1)
+  assert.equal(out.added, 5000)
+  assert.equal(Object.keys(out.intent.rules).length, 5000)
+  assert.ok(ms < 1000, 'took ' + ms)
+  // Applying the same tokens again changes nothing.
+  assert.deepEqual(
+    [applyTokens(out.intent, res.rules, 2).added, applyTokens(out.intent, res.rules, 2).updated],
+    [0, 0],
+  )
 })

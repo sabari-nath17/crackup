@@ -8,7 +8,7 @@
 import { uid, clamp, inFrame } from './model.js'
 import { checkIntentData } from './safeData.js'
 
-export const schemaVersion = 3
+export const schemaVersion = 4
 export const kinds = ['SCR', 'ANN', 'REF', 'RUL', 'REV', 'CMP'] as const
 export const platforms = ['web', 'ios', 'android', 'desktop', 'other'] as const
 export const themes = ['light', 'dark'] as const
@@ -169,6 +169,8 @@ export interface Rule {
   overrides?: true
   /** The W3C design token `$type` this rule came from or exports as. */
   tokenType?: string
+  /** A token alias such as `{colors.brand}`, kept as written. `value` holds its resolution. */
+  alias?: string
   /** Set when an imported value was unsafe and removed. */
   valueRemoved?: true
   created: number
@@ -430,7 +432,8 @@ export function upgradesCleanly(raw: unknown, items?: Item[]): boolean {
     const m = migrateIntent(raw)
     for (const k of ['annotations', 'references', 'links'])
       if (Array.isArray(m[k]) && (m[k] as unknown[]).length > limits.list) ok = false
-    if (ok && Array.isArray(m.links) && m.links.length) {
+    // Links made by the 2 → 3 migration must keep their targets; v3 links are already typed.
+    if (ok && v < 3 && Array.isArray(m.links) && m.links.length) {
       const frames = frameKeys(items)
       const screens = plain(raw.screens) ? raw.screens : {}
       for (const l of m.links as Raw[]) {
@@ -442,6 +445,9 @@ export function upgradesCleanly(raw: unknown, items?: Item[]): boolean {
       const got = new Set(kept.map(linkKey))
       for (const k of want) if (!got.has(k)) ok = false
     }
+    // Rules and groups from before v4 must survive the typed shape unchanged:
+    // every field they carry must come through cleaning as it was.
+    if (ok && v < 4) ok = reservedUpgrade(m)
     if (ok) ok = intentCost(normalizeIntent(raw, items)) <= limits.total
   } catch {
     ok = false
@@ -525,6 +531,26 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
       return { ...rest, id }
     })
     out.links = links
+    return out
+  },
+  // v4 gives rules and groups their typed shape. Earlier builds kept them as
+  // loose reserved records. Groups without an ID get a deterministic one here;
+  // upgradesCleanly keeps the document read-only when a record would change.
+  3: (raw) => {
+    const out: Raw = { ...raw, schemaVersion: 4 }
+    if (Array.isArray(raw.groups)) {
+      const used = new Set<string>()
+      for (const g of raw.groups) if (plain(g) && validKey(g.id)) used.add(g.id)
+      let n = 0
+      out.groups = raw.groups.map((g) => {
+        if (!plain(g) || validKey(g.id)) return g
+        let id: string
+        do id = 'group-' + ++n
+        while (used.has(id))
+        used.add(id)
+        return { id, ...g }
+      })
+    }
     return out
   },
 }
@@ -719,6 +745,44 @@ const ruleKeyOf = (v: unknown) =>
 /** Canonical rule key: lowercase dotted path. `Brand Primary` → `brand.primary`. */
 export const ruleKey = ruleKeyOf
 const unsafeValue = (v: string) => /url\s*\(|javascript\s*:/i.test(v)
+// The editor's paint guard (io.js), shared so colour rules are always paintable.
+export const colorPattern = /^(?:#[\da-f]{3,8}|[a-z]+|(?:rgb|hsl)a?\([\d\s,.%+/-]+\))$/i
+/** A DTCG colour object, such as { colorSpace: 'srgb', components: [1, 0, 0] }, as JSON text. */
+export function colorObject(
+  v: string,
+): { colorSpace: string; components: unknown[]; alpha?: number; hex?: string } | null {
+  if (!v.startsWith('{')) return null
+  try {
+    const o = JSON.parse(v)
+    if (
+      plain(o) &&
+      typeof o.colorSpace === 'string' &&
+      Array.isArray(o.components) &&
+      o.components.length >= 3
+    )
+      return o as { colorSpace: string; components: unknown[] }
+  } catch {
+    // Not JSON.
+  }
+  return null
+}
+/** A DTCG gradient: a JSON list of stops, each with a colour and a position. */
+export function gradientStops(v: string) {
+  if (!v.startsWith('[')) return false
+  try {
+    const o = JSON.parse(v)
+    return Array.isArray(o) && o.length > 0 && o.every((x) => plain(x) && (typeof x.color === 'string' || plain(x.color)) && typeof x.position === 'number')
+  } catch {
+    return false
+  }
+}
+/** True when a rule's value can take part in resolution and export: present,
+ * safe and, for colours, paintable or a colour object. */
+export function ruleValueOk(category: RuleCategory, value: string) {
+  if (typeof value !== 'string' || !value.trim() || unsafeValue(value)) return false
+  if (category === 'colors') return colorPattern.test(value) || !!colorObject(value) || gradientStops(value)
+  return true
+}
 /** Canonical rule fields in a fixed key order. Tolerant: unknown enums fall
  * back to defaults and an unsafe value is removed and flagged. */
 export function cleanRule(o: Raw, key?: string): Rule {
@@ -760,13 +824,14 @@ export function cleanRule(o: Raw, key?: string): Rule {
   }
   if (o.overrides === true) out.overrides = true
   if (typeof o.tokenType === 'string' && /^[a-zA-Z]{1,40}$/.test(o.tokenType)) out.tokenType = o.tokenType
+  if (typeof o.alias === 'string' && /^\{[A-Za-z0-9_.$ -]{1,200}\}$/.test(o.alias)) out.alias = o.alias
   if (unsafeValue(raw) || o.valueRemoved === true) out.valueRemoved = true
   return out
 }
 /** Canonical group fields. Screen IDs are unique and valid. */
 export function cleanGroup(o: Raw): Group {
   return {
-    id: validKey(o.id) ? o.id : uid(),
+    id: validKey(o.id) ? o.id : '',
     name: text(o.name, limits.groupName) ?? '',
     screens: Array.isArray(o.screens) ? uniq(o.screens.filter(validKey)).slice(0, limits.list) : [],
   }
@@ -1021,7 +1086,9 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     const ids = new Set<string>()
     for (const o of src.groups.filter(plain).slice(0, limits.list)) {
       const g = cleanGroup(o)
-      while (ids.has(g.id)) g.id = uid()
+      // Missing or repeated IDs are repaired deterministically.
+      let n = 0
+      while (!g.id || ids.has(g.id)) g.id = 'group-' + ++n
       ids.add(g.id)
       out.groups.push(g)
     }
@@ -1165,13 +1232,21 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     if (!plain(raw.rules)) return false
     const rules = Object.entries(raw.rules)
     if (rules.length > limits.list) return false
-    for (const [key, r] of rules) if (!validKey(key) || !plain(r) || !code(r.code, 'RUL')) return false
+    // A malformed rule code (RUL-typo) is repaired, not refused. Two spellings
+    // of one valid number still collide, as for every other kind.
+    for (const [key, r] of rules) {
+      if (!validKey(key) || !plain(r)) return false
+      if (r.code != null && (typeof r.code !== 'string' || r.code.length > 32)) return false
+      if (canonicalCode(r.code, 'RUL') && !code(r.code, 'RUL')) return false
+    }
   }
   if (raw.groups != null) {
     if (!Array.isArray(raw.groups) || raw.groups.length > limits.list) return false
     const ids = new Set<unknown>()
     for (const g of raw.groups) {
-      if (!plain(g) || !str(g.id, limits.id) || (g.id != null && ids.has(g.id))) return false
+      if (!plain(g) || !str(g.id, limits.id)) return false
+      // Older documents with repeated group IDs stay readable as opaque data.
+      if (g.id != null && ids.has(g.id) && (v as number) >= 4) return false
       ids.add(g.id)
       if (g.screens != null && (!Array.isArray(g.screens) || g.screens.length > limits.list)) return false
     }
@@ -2279,7 +2354,9 @@ export function ruleIndex(p: ProjectLike, intent: Intent) {
   }
   const by = new Map<string, Rule[]>()
   for (const r of Object.values(intent.rules)) {
-    if (r.status !== 'approved' || !live(r)) continue
+    // Only live approved rules with a usable value resolve. A removed, empty or
+    // invalid value never shadows an inherited rule.
+    if (r.status !== 'approved' || r.valueRemoved || !ruleValueOk(r.category, r.value) || !live(r)) continue
     const k = scopeKey(r.scope.level, r.scope.target)
     if (!by.has(k)) by.set(k, [])
     by.get(k)!.push(r)
@@ -2356,7 +2433,15 @@ export function effectiveRules(
         codeNumber(a.code, 'RUL') - codeNumber(b.code, 'RUL')
       const pick = (forced.length === 1 ? forced : [...rs].sort(order))[0]
       const prior = won.get(k)
-      const shadow = prior ? [prior.rule, ...prior.overrides] : []
+      // An explicit override also defeats the other rules in its own tier.
+      const beaten =
+        forced.length === 1
+          ? rs
+              .filter((r) => r !== pick)
+              .map((r) => r.id)
+              .sort()
+          : []
+      const shadow = [...(prior ? [prior.rule, ...prior.overrides] : []), ...beaten]
       const res: Resolved = {
         category: pick.category,
         key: pick.key,
@@ -2477,13 +2562,17 @@ export function setRule(intent: Intent, id: string, changes: Partial<Rule>, now 
   const r = cleanRule({ ...old, ...rest, id: old.id, code: old.code })
   r.updated = old.updated
   if (equal(r, old)) return intent
+  // A new value or category must leave a usable value; a corrected value clears
+  // an import warning whatever the status.
+  if ((rest.value != null || rest.category != null) && r.value && !ruleValueOk(r.category, r.value))
+    throw new Error('That value does not fit a ' + r.category + ' rule.')
+  if (rest.value != null && ruleValueOk(r.category, r.value)) delete r.valueRemoved
   if (old.status === 'approved' && r.value !== old.value) {
     r.version = old.version + 1
     r.history = [
       ...(old.history || []),
       { version: old.version, value: old.value, updated: old.updated },
     ].slice(-limits.history)
-    delete r.valueRemoved
   }
   r.updated = now
   return withinBudget({ ...intent, rules: { ...intent.rules, [id]: r } })
@@ -2519,4 +2608,123 @@ export function setGroup(
 export function removeGroup(intent: Intent, id: string): Intent {
   const groups = intent.groups.filter((g) => g.id !== id)
   return groups.length === intent.groups.length ? intent : { ...intent, groups }
+}
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+/** True when pre-v4 rules and groups (already migrated) keep every field. */
+function reservedUpgrade(m: Raw): boolean {
+  if (m.rules != null) {
+    if (!plain(m.rules)) return false
+    for (const [k, r] of Object.entries(m.rules)) {
+      if (!plain(r)) return false
+      const c = cleanRule(r, k) as unknown as Raw
+      for (const [f, v] of Object.entries(r)) {
+        // A missing or malformed code is reissued, as in v4; only its form was ever wrong.
+        if (f === 'code') {
+          if (v != null && typeof v !== 'string') return false
+          continue
+        }
+        if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
+      }
+    }
+  }
+  if (m.groups != null) {
+    if (!Array.isArray(m.groups)) return false
+    const ids = new Set<unknown>()
+    for (const g of m.groups) {
+      if (!plain(g) || ids.has(g.id)) return false
+      ids.add(g.id)
+      const c = cleanGroup(g) as unknown as Raw
+      for (const [f, v] of Object.entries(g)) if (!Object.hasOwn(c, f) || !sameJson(c[f], v)) return false
+    }
+  }
+  return true
+}
+
+/** The project-level decision per category and key, as export should emit it:
+ * live approved rules only, with the same tie and override policy as
+ * resolution. With `proposed`, a proposed rule only fills a key that has no
+ * approved rule. Unsettled same-level conflicts are returned as warnings. */
+export function projectRules(intent: Intent, opts: { proposed?: boolean } = {}) {
+  const byKey = new Map<string, Rule[]>()
+  for (const r of Object.values(intent.rules)) {
+    if (r.scope.level !== 'project' || r.category === 'negative' || !r.key) continue
+    if (r.valueRemoved || !ruleValueOk(r.category, r.value)) continue
+    if (r.status !== 'approved' && !(opts.proposed && r.status === 'proposed')) continue
+    const k = r.category + '\n' + r.key
+    if (!byKey.has(k)) byKey.set(k, [])
+    byKey.get(k)!.push(r)
+  }
+  const rules: Rule[] = [],
+    conflicts: { category: RuleCategory; key: string; chosen: string; values: string[]; rules: string[] }[] =
+      []
+  for (const list of byKey.values()) {
+    const approved = list.filter((r) => r.status === 'approved')
+    const pool = approved.length ? approved : list
+    const forced = pool.filter((r) => r.overrides)
+    const pick =
+      forced.length === 1
+        ? forced[0]
+        : [...pool].sort((a, b) => codeNumber(a.code, 'RUL') - codeNumber(b.code, 'RUL'))[0]
+    rules.push(pick)
+    const values = [...new Set(pool.map((r) => r.value))]
+    if (values.length > 1 && forced.length !== 1)
+      conflicts.push({
+        category: pick.category,
+        key: pick.key,
+        chosen: pick.code,
+        values: values.sort(),
+        rules: pool.map((r) => r.code).sort(),
+      })
+  }
+  const cat = (c: RuleCategory) => ruleCategories.indexOf(c)
+  const order = (a: { category: RuleCategory; key: string }, b: { category: RuleCategory; key: string }) =>
+    cat(a.category) - cat(b.category) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+  return { rules: rules.sort(order), conflicts: conflicts.sort(order) }
+}
+
+/** Apply imported tokens as project rules in one pass: existing project rules
+ * with the same category and key are updated (versioned), the rest are added
+ * with consecutive codes, and the budget is checked once at the end. */
+export function applyTokens(
+  intent: Intent,
+  tokens: { category: RuleCategory; key: string; value: string; tokenType?: string; alias?: string }[],
+  now = Date.now(),
+): { intent: Intent; added: number; updated: number } {
+  const rules = { ...intent.rules }
+  const byKey = new Map<string, string>()
+  for (const r of Object.values(intent.rules))
+    if (r.scope.level === 'project' && r.category !== 'negative') byKey.set(r.category + '\n' + r.key, r.id)
+  let seq = intent.seq.RUL,
+    added = 0,
+    updated = 0
+  for (const t of tokens) {
+    const id = byKey.get(t.category + '\n' + t.key)
+    if (id) {
+      const old = rules[id]
+      const r = cleanRule({ ...old, value: t.value, tokenType: t.tokenType ?? old.tokenType, alias: t.alias })
+      if (!t.alias) delete r.alias
+      r.updated = old.updated
+      if (sameJson(r, old)) continue
+      if (old.status === 'approved' && r.value !== old.value) {
+        r.version = old.version + 1
+        r.history = [
+          ...(old.history || []),
+          { version: old.version, value: old.value, updated: old.updated },
+        ].slice(-limits.history)
+      }
+      if (ruleValueOk(r.category, r.value)) delete r.valueRemoved
+      r.updated = now
+      rules[id] = r
+      updated++
+      continue
+    }
+    if (seq + 1 > limits.seq || Object.keys(rules).length >= limits.list) throw capacity('RUL')
+    const r = cleanRule({ ...t, id: uid(), code: pad('RUL', ++seq), version: 1, created: now, updated: now })
+    rules[r.id] = r
+    byKey.set(t.category + '\n' + t.key, r.id)
+    added++
+  }
+  const next = withinBudget({ ...intent, seq: { ...intent.seq, RUL: seq }, rules })
+  return { intent: next, added, updated }
 }

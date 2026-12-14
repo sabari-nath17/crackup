@@ -192,9 +192,9 @@ test('tokens: import JSON and CSS, export both and diff, tolerantly', async ({ p
   const json = JSON.parse(await fs.readFile(await (await pending).path(), 'utf8'))
   expect(json).toEqual({
     colors: { brand: { $value: '#6d28d9', $type: 'color' }, ink: { $value: '#17151f', $type: 'color' } },
-    spacing: { gap: { $value: '8px', $type: 'dimension' } },
-    geometry: { radius: { card: { $value: '12px', $type: 'dimension' } } },
-    motion: { fast: { $value: '120ms', $type: 'duration' } },
+    spacing: { gap: { $value: { value: 8, unit: 'px' }, $type: 'dimension' } },
+    geometry: { radius: { card: { $value: { value: 12, unit: 'px' }, $type: 'dimension' } } },
+    motion: { fast: { $value: { value: 120, unit: 'ms' }, $type: 'duration' } },
   })
   pending = p.waitForEvent('download')
   await panel(p).getByRole('button', { name: 'CSS' }).click()
@@ -226,4 +226,115 @@ test('negative preferences and Escape on the add row', async ({ page: p }) => {
   await expect(v).toHaveValue('')
   await expect(panel(p)).toBeVisible()
   expect(await rules(p)).toHaveLength(1)
+})
+
+const rule = (id, code, extra) => ({
+  id,
+  code,
+  scope: { level: 'project', target: '' },
+  category: 'colors',
+  status: 'approved',
+  version: 1,
+  created: 1,
+  updated: 1,
+  ...extra,
+})
+const ruled = (rules) =>
+  sketch({ intent: { schemaVersion: 4, annotations: sketch().intent.annotations, rules } })
+
+test('review 3, 4, 5: export matches resolution, explicit overrides light, proposed rules never shadow', async ({
+  page: p,
+}) => {
+  await upload(
+    p,
+    ruled({
+      a: rule('a', 'RUL-001', { key: 'brand', value: '#111111' }),
+      b: rule('b', 'RUL-002', { key: 'brand', value: '#222222', overrides: true }),
+      // A proposed screen rule on s1 neither wins nor records an override.
+      c: rule('c', 'RUL-003', {
+        key: 'brand',
+        value: '#333333',
+        status: 'proposed',
+        scope: { level: 'screen', target: 's1' },
+      }),
+      g1: rule('g1', 'RUL-004', { category: 'spacing', key: 'gap', value: '8px' }),
+      g2: rule('g2', 'RUL-005', { category: 'spacing', key: 'gap', value: '12px' }),
+    }),
+  )
+  await openMemory(p)
+  // The explicit single override at the same level lights every screen as overriding RUL-001.
+  await panel(p).locator('.direction-card [data-rule="a"]').hover()
+  await expect(p.locator('.screen-halos [data-hl-screen="s1"]')).toHaveClass(/hl-override/)
+  await expect(p.locator('.screen-halos [data-hl-screen="s2"]')).toHaveClass(/hl-override/)
+  await panel(p).locator('.direction-card [data-rule="b"]').hover()
+  await expect(p.locator('.screen-halos [data-hl-screen="s1"]')).toHaveClass(/\bhl\b/)
+  await expect(p.locator('.screen-halos [data-hl-screen="s2"]')).toHaveClass(/\bhl\b/)
+  await p.mouse.move(5, 790)
+  // The Screen inspector resolves the same values the export will carry.
+  await pickFrame(p, 's1')
+  const sec = panel(p).locator('.rule-section')
+  await expect(sec).toContainText('brand = #222222')
+  await expect(sec).toContainText('overrides RUL-001')
+  // RUL-003 is only offered as a proposal; the screen never resolves to it.
+  await expect(sec).not.toContainText('Screen brand')
+  await expect(sec).toContainText('gap = 8px')
+  await openMemory(p)
+  let pending = p.waitForEvent('download')
+  await panel(p).getByRole('button', { name: 'JSON' }).click()
+  const json = JSON.parse(await fs.readFile(await (await pending).path(), 'utf8'))
+  await expect(p.locator('.toast')).toContainText('1 unsettled conflict was exported by rule order')
+  expect(json.colors.brand.$value).toBe('#222222')
+  expect(json.spacing.gap.$value).toEqual({ value: 8, unit: 'px' })
+  const listed = json.$extensions['app.crackup'].conflicts
+  expect(listed).toHaveLength(1)
+  expect(JSON.stringify(listed[0])).toContain('RUL-005')
+  pending = p.waitForEvent('download')
+  await panel(p).getByRole('button', { name: 'CSS' }).click()
+  const css = await fs.readFile(await (await pending).path(), 'utf8')
+  expect(css).toMatch(/^\/\* Conflict:.*RUL-005/)
+  expect(css).toContain('--colors-brand: #222222;')
+  expect(css).toContain('--spacing-gap: 8px;')
+  expect(css).not.toContain('#111111')
+  expect(css).not.toContain('12px;')
+})
+
+test('review 6: Enter on a token focuses the inspector and All rules returns focus to it', async ({ page: p }) => {
+  await upload(p, ruled({ a: rule('a', 'RUL-001', { key: 'brand', value: '#111111' }) }))
+  await openMemory(p)
+  const token = panel(p).locator('.rule-row[data-rule="a"]')
+  await token.focus()
+  await p.keyboard.press('Enter')
+  await expect(panel(p).locator('.rule-inspector h4')).toBeFocused()
+  await p.keyboard.press('Tab')
+  await expect(panel(p).getByLabel('Category')).toBeFocused()
+  await panel(p).getByRole('button', { name: 'All rules' }).focus()
+  await p.keyboard.press('Enter')
+  await expect(panel(p).locator('.rule-row[data-rule="a"]')).toBeFocused()
+})
+
+test('review 7: a 5,050-token import reports what it left out and keeps the page responsive', async ({
+  page: p,
+}) => {
+  await upload(p, sketch())
+  await openMemory(p)
+  await p.evaluate(() => {
+    window.__longest = 0
+    new PerformanceObserver((l) => {
+      for (const e of l.getEntries()) window.__longest = Math.max(window.__longest, e.duration)
+    }).observe({ type: 'longtask', buffered: false })
+  })
+  const doc = { spacing: { $type: 'dimension' } }
+  for (let i = 0; i < 5050; i++) doc.spacing['s' + i] = { $value: { value: i, unit: 'px' } }
+  const chooser = p.waitForEvent('filechooser')
+  await panel(p).getByRole('button', { name: 'Import tokens' }).click()
+  const started = Date.now()
+  await (
+    await chooser
+  ).setFiles({ name: 'big.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)) })
+  await expect(p.locator('.toast')).toContainText('Imported 5000 tokens, left out 50 over the 5000-token')
+  const elapsed = Date.now() - started
+  const longest = await p.evaluate(() => window.__longest)
+  console.log('5,050-token import', elapsed + 'ms total, longest main-thread task', Math.round(longest) + 'ms')
+  expect(longest).toBeLessThan(1000)
+  expect(await rules(p)).toHaveLength(5000)
 })

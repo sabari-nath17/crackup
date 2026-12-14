@@ -201,6 +201,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     [protoTarget, target] = useState(null)
   // The selected annotation (by ID) and a new annotation awaiting its action bar.
   const [ruleId, setRuleId] = useState(null)
+  const returnTo = useRef(null)
   const [note, setNote] = useState(null),
     [draft, setDraft] = useState(null),
     [linkDraft, setLinkDraft] = useState(null)
@@ -1127,10 +1128,20 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     inspectorFocus,
     commitIntent,
     ruleId,
+    // Opening a rule remembers where it came from; returning restores focus there.
     openRule: (id) => {
+      // Which of the rule's tokens was used, since a rule can show in the card and the list.
+      const same = [...document.querySelectorAll(`.panel [data-rule="${CSS.escape(String(id))}"]`)]
+      returnTo.current = { panel: panel || 'memory', rule: id, nth: Math.max(0, same.indexOf(document.activeElement)) }
       setRuleId(id)
       setPanel('rule')
     },
+    backToRules: () => {
+      const back = returnTo.current || { panel: 'memory', rule: ruleId }
+      returnTo.current = { ...back, focus: true }
+      setPanel(back.panel === 'rule' ? 'memory' : back.panel)
+    },
+    returnTo,
     highlightRule,
     change,
     refByItem,

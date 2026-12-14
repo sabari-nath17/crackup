@@ -233,7 +233,7 @@ test('M1 data migrates: v1 annotations keep their code and gain a screen and def
   assert.equal(migrateIntent(m1).annotations[0].screen, 'b')
   const p = canonicalProject(base(items, m1))
   const [first, second, dup, bare] = p.intent.annotations
-  assert.equal(p.intent.schemaVersion, 3)
+  assert.equal(p.intent.schemaVersion, 4)
   assert.deepEqual(
     [first.code, first.screen, first.action, first.note],
     ['ANN-003', 'b', 'Preserve', undefined],
@@ -478,9 +478,9 @@ test('budgets cover the canonical project, and near capacity frames still delete
   assert.equal(isOpaqueIntent(sparse), true)
   const kept = await readProject(new Blob([JSON.stringify(base(items, sparse))]))
   assert.deepEqual(kept.intent, sparse)
-  assert.equal(validIntent({ ...sparse, schemaVersion: 3 }, items), false)
+  assert.equal(validIntent({ ...sparse, schemaVersion: 4 }, items), false)
   await assert.rejects(
-    readProject(new Blob([JSON.stringify(base(items, { ...sparse, schemaVersion: 3 }))])),
+    readProject(new Blob([JSON.stringify(base(items, { ...sparse, schemaVersion: 4 }))])),
     /Invalid/,
   )
   // A fixture just under the canonical budget survives every boundary.
@@ -587,7 +587,7 @@ test('legacy and newer annotation payloads get the generic data checks', async (
     annotations: [{ id: 'old', code: 'ANN-019', target: 'f', text: { value: 'old' } }],
   }
   const future = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     annotations: [{ id: 'x', code: 'ANN-022', screen: 'f', text: { plain: 'Rich' } }],
   }
   assert.ok(validateProject(base(items, legacy)))
@@ -595,9 +595,9 @@ test('legacy and newer annotation payloads get the generic data checks', async (
   assert.equal(canonicalProject(base(items, legacy)).intent.annotations[0].code, 'ANN-019')
   assert.equal(canonicalProject(base(items, future)).intent, future)
   for (const bad of [
-    { schemaVersion: 4, annotations: [{ id: 'x', text: Infinity }] },
+    { schemaVersion: 5, annotations: [{ id: 'x', text: Infinity }] },
     { schemaVersion: 1, annotations: [{ code: 'ANN-001', text: NaN }] },
-    { schemaVersion: 4, annotations: [{ id: 'x', text: { css: 'url(evil)' } }] },
+    { schemaVersion: 5, annotations: [{ id: 'x', text: { css: 'url(evil)' } }] },
     { schemaVersion: 1, annotations: [{ code: 'ANN-001', style: 'url(evil)' }] },
   ])
     assert.throws(() => validateProject(base(items, bad)), /Invalid/, JSON.stringify(bad))
@@ -622,7 +622,7 @@ test('legacy and newer annotation payloads get the generic data checks', async (
     { ...base(items, future), id: 'n' },
   ])
   const [l, n] = (await exchange({ code }, 'GET')).projects
-  assert.equal(l.intent.schemaVersion, 3)
+  assert.equal(l.intent.schemaVersion, 4)
   assert.deepEqual(n.intent, future)
 })
 

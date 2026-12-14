@@ -260,13 +260,15 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 
 ## Milestone 4 contract
 
-**Schema.** M4 needs no schema bump: `schemaVersion` stays 3. `rules` and `groups` were reserved as loose records in versions 1 to 3, and canonicalization now gives them the M4 shape. An M3 build keeps both as loose data, so files stay lossless in both directions.
+**Schema.** `schemaVersion` is 4 (review fix: the first M4 build kept 3, so an M3 reader canonicalized M4 rules and groups as if they were its own loose records). Migration 3 → 4 gives each group without an ID a deterministic `group-N` ID. Before it runs, `upgradesCleanly` checks that every v3 rule and group survives the M4 cleaners unchanged, so a v3 file that holds data an M4 build would rewrite stays opaque and read-only instead. M3 builds treat v4 data as a newer, opaque schema and pass it through intact, in files and in cloud snapshots.
+
+**Wire format.** For v4 intent, `.crackup` files and cloud snapshots encode any string that matches the generic data check (`url(`, `javascript:`) as `{ $text: base64 }` (`toWire` and `fromWire` in `safeData.js`), except screen routes and notes, which already had their own rules. Older readers therefore never reject a v4 file for rule text, and the current reader decodes before validating. The rule-text exemption from the data check applies to versions 3 and 4 alike.
 
 **Rule.**
 
 ```
 { id, code: 'RUL-###', scope: { level, target }, category, key, value, note?, source?: { ref },
-  status: 'proposed' | 'approved', version, history?, overrides?, tokenType?, valueRemoved?, created, updated }
+  status: 'proposed' | 'approved', version, history?, overrides?, tokenType?, alias?, valueRemoved?, created, updated }
 ```
 
 - `rules` is keyed by rule ID and ordered by code.
@@ -280,8 +282,9 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 - Tolerant import:
   - Unknown enums fall back to defaults.
   - An unsafe value (`url(`, `javascript:`) is removed and sets `valueRemoved`.
-  - Damaged codes are reissued and duplicate IDs are repaired.
-  - Only structurally hostile input is refused, as are duplicate codes.
+  - Damaged codes such as `RUL-typo` are reissued deterministically, in v3 and v4 files alike, in rule order, after the highest valid code. Duplicate IDs are repaired.
+  - Only structurally hostile input is refused, as are two rules with the same valid code (the M2 rule).
+- `setRule` refuses a category or value change that leaves a value the category can't use.
 
 **Group.** `{ id, name, screens: frameId[] }`, in `groups` order. A screen may be in several groups.
 
@@ -294,7 +297,8 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 - Precedence runs project → groups → base screens of a variant (farthest first) → screen → region.
 - The most specific tier that has a category and key wins, and `overrides` lists what it shadows.
 - Within one tier, different values conflict. A single `overrides: true` rule wins and settles the conflict. Otherwise the earliest scope wins (groups in `groups` order, then the lowest code), and `conflict` lists the others.
-- Only approved rules resolve.
+- Only live rules resolve: approved, with a value that fits the category, and not `valueRemoved`. A proposed, removed or unusable rule never shadows an inherited rule and never records an override.
+- A single explicit `overrides: true` at one level lists the same-level rules it beats in `overrides`, so they get `overrides` edges and the overridden highlight.
 - Rules on deleted screens, removed groups, orphaned annotations or reference frames are dormant: they never resolve or conflict.
 - `ruleIndex` builds one index per call and `ruleChain` gives the tiers. Both are linear, and 5,000 rules resolve for 50 screens, with conflicts and edges, well within a second.
 
@@ -308,12 +312,18 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 - `focusSet` now includes `rules`, the rules in effect for the screen and its annotations.
 
 **Tokens** (`src/memory.ts`).
-- `importTokens` reads the W3C community-group format: nested groups, `$value`, and `$type` that inherits down groups.
-- `importCss` reads custom properties.
+- `importTokens` reads DTCG 2025.10: nested groups, `$root`, `$value`, and `$type` that inherits down groups.
+  - Colours: hex strings and colour objects (`colorSpace`, `components`, `alpha`, `hex`). Objects are kept as JSON, so they export unchanged. Swatches and CSS show them by `hex`, or as `rgb()` for sRGB.
+  - Dimensions and durations: `{ value, unit }` objects and unit strings. A bare number is skipped.
+  - Numbers, font weights and cubic-bezier arrays keep their type. Composite tokens (shadow, border, typography, gradient and so on) keep their raw value as JSON, never dropped.
+  - Aliases such as `{color.primary}` resolve through up to 10 hops. The rule keeps the resolved value and the `alias`. Cycles and missing targets are skipped with a reason.
+- `importCss` reads custom properties and turns `cubic-bezier()` into an array.
 - The category comes from the first path segment, else `$type`, else the value.
-- Colours must pass the editor's paint guard. Dimensions and durations need a unit.
-- Imports are tolerant: bad tokens go into `skipped` with a reason, never fail the import, and are capped at 5,000.
-- `exportTokens` and `exportCss` write the approved project rules (proposed on request). CSS writes cubic-bezier arrays as `cubic-bezier()` and leaves other structured values to JSON.
+- Colours must pass the editor's paint guard.
+- Imports are tolerant: bad tokens go into `skipped` with a reason and never fail the import. Past 5,000 tokens or 12 levels of nesting, the rest go into `omitted`, and the panel reports the count.
+- The panel parses after a yield and applies the import in one pass (`applyTokens`) and one guarded commit. 5,050 tokens import in under a second, with no main-thread task over a second.
+- `projectRules(intent, { proposed })` gives the effective project decision per key, the same winner as resolution, plus the same-level conflicts it had to settle by rule order.
+- `exportTokens(rules, conflicts)` and `exportCss(rules, conflicts)` write one value per key. JSON writes DTCG objects for dimensions and durations, keeps aliases, and lists conflicts under `$extensions['app.crackup'].conflicts`. CSS lists them in a header comment, writes cubic-bezier arrays as `cubic-bezier()` and leaves other structured values to JSON. The panel also warns about them. Every exported type re-imports to the same rules.
 - `seedTypography(textStyles)` proposes rules and writes nothing.
 
 **For M5.**
@@ -333,7 +343,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
-| 4 | Done, awaiting review | a814cc5 |
+| 4 | Review fixes, awaiting review | a814cc5, M4REVIEW |
 | 5 | Planned | |
 | 6 | Planned | |
 | 7 | Planned | |
