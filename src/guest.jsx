@@ -6,6 +6,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Scene } from './art'
+import { MaskExport } from './redactions'
 import { inScreen, screenRole, isOpaqueIntent, normalizeIntent, isCanonical, fromNormalized } from './intent.ts'
 import { label, noteColor, noteNumber } from './annotations'
 import { addReview, decisionOf, reviewHistory, threadOf } from './reviews.ts'
@@ -190,6 +191,8 @@ const Stage = memo(function Stage({ project, screen, notes, intent, picked, pick
     <div className="review-stage">
       <svg viewBox={`${screen.x} ${screen.y} ${screen.w} ${screen.h}`} role="img" aria-label={'Screen ' + (screen.name || '')} preserveAspectRatio="xMidYMid meet">
         <Scene items={items} scope="review" />
+        {/* A guest is outside the team: masks are baked as they are in exports. */}
+        <MaskExport items={items} intent={intent} />
         {notes.map((a) => {
           const r = box(a),
             c = noteColor(a.action),

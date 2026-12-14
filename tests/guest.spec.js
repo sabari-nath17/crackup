@@ -187,3 +187,17 @@ test('review mode on a project that cannot be reviewed says so', async ({ page: 
   await expect(review(p)).toContainText('cannot be reviewed')
   await expect(p.getByRole('button', { name: /Approve|Request changes/ })).toHaveCount(0)
 })
+
+// Integrator (M6 × M12): a guest is outside the team, so masks are baked into
+// the review stage exactly as in exports, whatever the canvas overlay shows.
+test('review mode draws redactions over the screen for the guest', async ({ page: p }) => {
+  const s = sketch()
+  s.intent.redactions = [{ id: 'm1', code: 'RED-001', screen: 'home', region: [0.1, 0.1, 0.8, 0.15], style: 'solid', created: 1, updated: 1 }]
+  await upload(p, s)
+  await present(p)
+  const mask = review(p).locator('.review-stage [data-redactions] rect[fill="#000"]')
+  await expect(mask).toHaveCount(1)
+  // 0.8 × 400 by 0.15 × 800 in screen units, whatever the stage's letterboxing.
+  const box = await mask.boundingBox()
+  expect(box.width / box.height).toBeCloseTo(320 / 120, 1)
+})

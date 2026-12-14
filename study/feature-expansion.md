@@ -545,6 +545,8 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **Cut or deferred.** DOM-metadata spacing and radius (needs M10). The M3 deferred items (canvas Tab stops for annotations and references, Focus dimming, the phone link popover layout) did not fit. The compiler does not read `reviews`: an approval is not yet part of the handover files, so M6 and M8 should decide whether to include it. Review mode draws a frame without applying its rotation.
 
+**Integration** (integrator). `reviews` joins `isCanonical`'s list checks. Guest decisions (M12 `intent.reviews`) and implementation verdicts (M7 `intent.verifications`) stay separate: a guest approval never writes `annotation.status`, and a verdict never touches the guest thread (`tests/integration.test.mjs`). The review stage bakes masks with `MaskExport`, as exports do, since a guest is outside the team. Review mode is local only, so it is not an export: a stale mask (M6) does not block it, but it is drawn where it is. The M7 panel and the guest view share the `.review-text` class, which styles the same annotation text in both.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.

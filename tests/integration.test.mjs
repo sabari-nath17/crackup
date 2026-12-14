@@ -91,3 +91,27 @@ test('review artifacts become revisions of their screen once, through the guard'
   const bad = addArtifactRevisions(p.intent, [{ screen: 'SCR-001', mime: 'image/png', data: btoa('<svg/>'), note: '', at: '' }], 9)
   assert.deepEqual(bad.added, [])
 })
+
+test('a guest decision (M12) and an implementation verdict (M7) never write each other', async () => {
+  const { addReview, decisionOf } = await import('../src/reviews.ts')
+  const { addRevision, verify } = await import('../src/review.ts')
+  const p = sketch()
+  const a1 = p.intent.annotations[0]
+  // A guest approval appends a review only: the annotation stays open, no verification appears.
+  const g = addReview(p, { annotation: a1.id, guest: 'Client', status: 'approved' }, 3)
+  assert.ok(g.ok, g.message)
+  assert.equal(g.intent.annotations[0].status, 'open')
+  assert.deepEqual(g.intent.verifications, [])
+  assert.equal(decisionOf(g.intent, a1.id), 'approved')
+  // An M7 verdict sets the annotation's status and leaves the guest thread alone.
+  const q = { ...p, intent: g.intent }
+  const png = 'data:image/png;base64,' + pngData
+  const out = applyIntent(q, (i) => {
+    const [r, next] = addRevision(i, { screen: 'home', image: png }, 4)
+    return verify(next, { annotation: a1.id, revision: r.id, result: 'needs_adjustment' }, 5)[1]
+  })
+  assert.ok(out.ok, out.message)
+  assert.equal(out.intent.annotations[0].status, 'needs_adjustment')
+  assert.deepEqual(out.intent.reviews, g.intent.reviews)
+  assert.equal(decisionOf(out.intent, a1.id), 'approved')
+})

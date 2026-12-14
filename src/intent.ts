@@ -1780,7 +1780,7 @@ export const isCanonical = (i: unknown): i is Intent =>
   kinds.every((k) => Number.isSafeInteger((i.seq as Raw)[k])) &&
   plain(i.screens) &&
   plain(i.rules) &&
-  ['annotations', 'references', 'links', 'groups', 'verifications', 'redactions', ...Object.keys(entityLists), ...plainLists].every((k) =>
+  ['annotations', 'references', 'links', 'groups', 'verifications', 'redactions', 'reviews', ...Object.keys(entityLists), ...plainLists].every((k) =>
     Array.isArray(i[k]),
   )
 
