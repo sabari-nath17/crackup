@@ -466,39 +466,24 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 ## Milestone 12 contract
 
-**Schema.** `intent.reviews` is an array of review records. Each review has an `id`, `annotation` (annotation ID), `guest` (display name), `status` ('approved' | 'request_changes'), optional `comment`, and `created`/`updated` timestamps. Reviews are stored separately from annotations and are the only intent field guests can mutate.
+**Schema.** One new top-level intent field, `intent.reviews`, with no `schemaVersion` bump. Each entry is one line of an annotation's review thread: `{ id, annotation, guest, status?, comment?, created, updated }`. `annotation` is an annotation ID, `guest` is a display name (at most 200 characters), `status` is `approved` or `request_changes` and may be absent for a plain comment, and `comment` is at most 4000 characters. The list is append-only history. A missing or unknown `status` is never defaulted: it stays a plain comment, so damaged data cannot become an approval. Validation (`reviewOk`), canonicalization (`cleanReview`, `assignIds` reserving existing IDs first) and `preserves` all cover it: a dropped, reordered or re-pointed review makes a sketch opaque. A removed annotation leaves its reviews in place as history, shown as removed. Legacy intent without the field gets `[]`.
 
-**Analyzers** (deterministic core):
-- `extractPalette(imageData, k, seed)`: k-means clustering with fixed seed for deterministic palette extraction
-- `checkContrast(fg, bg)`: WCAG AA/AAA contrast ratios between color pairs
-- `analyzeRuleContrast(intent)`: finds contrast issues in design memory color rules
-- `computeDHash(imageData)`: perceptual hashing for duplicate detection
-- `findDuplicateScreens(screens, threshold)`: identifies visually similar screens
-- `analyzePaletteDrift(project, screenImages)`: detects screens straying from approved palette
-- `analyzeRuleConflicts(project)`: reuses existing ruleConflicts function
+**Review logic** is `src/reviews.ts`, pure. `addReview(project, entry)` refuses anything but a comment or decision on a live annotation, runs `applyIntent`, then checks with `onlyReviewsGrew` that nothing but the review list changed. It compares against the intent as the guard would store it unchanged, so reconciling a never-edited sketch is not mistaken for a guest edit. `decisionOf` takes each guest's latest decision, and any request for changes wins over approvals. `reviewHistory` gives the owner's audit trail.
 
-All analyzers are pure, deterministic (same input = same output), and Web Worker compatible.
+**Review mode** is `src/guest.jsx` (`ReviewMode`). The owner enters it with Sketch menu, Present for review. `?review` in the URL opens the active project as a guest, locally, and the editor is not rendered at all. Both give a screen-by-screen read-only walkthrough with annotations visible, a required guest name, inline comment threads, and Approve or Request changes on each annotation. Only the owner's view has Approval history and Exit review. Reviews are saved outside the undo history, and undo and redo restore everything except `reviews`. While the owner view is open, the editor's shortcuts are off. Real remote sharing needs a hosted backend and is out of scope. M7 sync would carry `reviews` like any intent field.
 
-**Suggestions panel.** Displays analyzer output as editable suggestions. Every suggestion requires explicit **Accept** to commit through `applyIntent`, ensuring the survival invariant is checked. **Dismiss** marks a suggestion as hidden for the session. Nothing commits without user acceptance.
+**Analyzers** are `src/analyze/`, all pure and deterministic, and run through `analyze({ items, intent, images })` in `src/analyze/index.js`:
+- `palette.js`: median-cut dominant colours from pixels (no random seed). `color.js` has the shared colour maths.
+- `contrast.js`: WCAG AA on rule colour pairs (text-like keys against surface-like keys at the same scope) and on text layers against the filled shape beneath, else the frame fill, else white. Large text needs 3:1. Layers over an image are skipped.
+- `duplicates.js`: 64-bit dHash plus a mean-colour check, over screens and references separately.
+- `drift.js`: screens whose dominant non-grey colours sit farther than 48 RGB from every approved colour, when they cover at least 15% of the screen. Proposed rules do not count as a palette.
+- `spacing.js`: spacing and radius candidates from recurring gaps and corner radii in the drawing. There is no M10 DOM metadata in this tree, so when nothing recurs the panel says so rather than guessing.
+- Rule conflicts reuse `ruleConflicts`.
+- `client.js` rasterizes each screenshot to at most 96px with `createImageBitmap` and sends the pixels to `worker.js`. If no worker can start, it runs `analyze()` on the main thread. The panel shows which one ran.
 
-**Guest review mode.** Read-only presentation view activated via `?review` URL parameter. Provides:
-- Screen-by-screen walkthrough with Previous/Next navigation
-- Inline comment threads on annotations
-- Approve/Request Changes actions per annotation
-- Review history and summary statistics
-- Guests can ONLY mutate `intent.reviews`, enforced by component design
+**Suggestions panel** (`src/suggestions.jsx`, Sketch menu, Suggestions). Every output is a suggestion with a stable key. A suggestion carries either a `draft` that Accept commits through `E.change`, so `applyIntent` and the survival invariant run and it lands as one undo step, or an `action` that only navigates. Drafts are editable first: colours, radii and spacing become **proposed** rules (never approved), a contrast problem becomes a proposed accessibility rule, and duplicate screens become a group. Nothing commits without Accept, and analysis never edits intent. Dismiss is remembered per project in `localStorage`, not in the project, so it does not travel in `.crackup` files. Accepted suggestions stop appearing, because the analyzers skip what a rule or group already covers.
 
-**Validation and survival.** Reviews are validated in `validIntent` via `reviewOk` helper. Canonicalization uses `cleanReview` and `assignIds` for deterministic ID assignment. The survival invariant (`preserves`) checks that every review record and its `annotation` relationship is preserved through canonicalization.
-
-**Deferred items:**
-- Full UI integration of Suggestions panel into main menu (panel registration in `panels.jsx`)
-- ImageData extraction from canvas frames for real screen analysis
-- Web Worker execution for large-project analysis
-- M3 deferred items (canvas Tab stops, Focus dimming, phone popover layout)
-
-**For M6 (Handover).** Reviews should be included in ZIP export alongside other intent data.
-
-**For M8 (MCP).** The MCP server should expose review data in read-only queries and accept review submissions from authorized agents.
+**Cut or deferred.** DOM-metadata spacing and radius (needs M10). The M3 deferred items (canvas Tab stops for annotations and references, Focus dimming, the phone link popover layout) did not fit. The compiler does not read `reviews`: an approval is not yet part of the handover files, so M6 and M8 should decide whether to include it. Review mode draws a frame without applying its rotation.
 
 ## Working method
 
@@ -519,4 +504,4 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 9 | Planned. Component and state link-target editing deferred from M3. | |
 | 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
 | 11 | Planned | |
-| 12 | Planned. Canvas Tab stops, optional Focus dimming and the phone link-popover layout deferred from M3. | |
+| 12 | Done. Canvas Tab stops, optional Focus dimming and the phone link-popover layout still deferred from M3. | see the M12 report |

@@ -79,30 +79,24 @@ If a sketch from an earlier version stored a source address that is no longer ac
 
 Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If a sketch's design intent can't be fully kept (for example, it has used every rule code), it opens read-only with nothing removed. A copy of Crackup from before design intent can't open a sketch whose notes or rules mention `url(` or `javascript:`; it updates itself on the next release.
 
-## Analyze design consistency (preview)
+## Suggestions (preview)
 
-1. Open **Sketch menu → Suggestions** to run deterministic design analysis.
-2. The analyzer checks for:
-   - **Palette extraction**: Dominant colors from screenshots using k-means clustering
-   - **Contrast issues**: WCAG AA compliance between text and background colors in rules
-   - **Duplicate screens**: Perceptual hashing (dHash) finds visually similar screens
-   - **Palette drift**: Screens whose colors stray from approved design memory rules
-   - **Rule conflicts**: Multiple rules with the same key but different values
+Open **Sketch menu → Suggestions**. Crackup reads your screenshots and rules, without any AI, and proposes:
 
-3. Every suggestion requires explicit **Accept** to commit changes. **Dismiss** hides a suggestion for the session.
-4. Analyzers are deterministic (same input = same output) and run in Web Workers for large projects.
+- **Colours** that dominate your screens, as proposed colour rules.
+- **Corner radii and spacing** that recur in your drawing.
+- **Contrast** below WCAG AA (4.5:1) between text and background rules, and between text layers and what they sit on.
+- **Duplicates** among screens and references.
+- **Drift**: screens whose colours stray from your approved palette.
+- **Rule conflicts**, which open Design memory.
 
-## Guest review mode (preview)
+Nothing is added until you press **Accept**. You can edit a suggestion's key and value first, and Accept is one undo step. **Dismiss** hides a suggestion on this device, and **Show dismissed** brings them back. The analysis runs in a background worker on shrunken copies of your screenshots.
 
-1. Share a project with **?review** in the URL to open read-only review mode.
-2. Guests can:
-   - Walk through screens one by one with Previous/Next navigation
-   - View all annotations per screen
-   - Add comments and approval status (**Approve** or **Request Changes**) on each annotation
-   - View review history and summary statistics
+## Present for review (preview)
 
-3. Guest review mode is read-only: guests can ONLY add review comments and approvals, nothing else.
-4. Reviews are stored in `intent.reviews` and survive `.crackup` export and import.
+**Sketch menu → Present for review** shows your screens one at a time with their annotations, with no editing tools, so a client can step through them. A reviewer enters a name, then comments on an annotation, **Approves** it or asks for **Request changes**. As the owner you also get **Approval history**, a list of who decided what and when. Reviews save with the sketch, outside undo, and travel in `.crackup` files.
+
+Opening Crackup with `?review` on the address (for example `http://localhost:5173/?review`) opens the current sketch the same way for a guest, with no editor at all. A guest can only add comments and decisions. This works on one device. Sharing a link with a client elsewhere needs a hosted backend, which Crackup does not have yet.
 
 ## Hand off to an AI agent (preview)
 

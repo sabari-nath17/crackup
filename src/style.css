@@ -1853,8 +1853,13 @@ g[data-note].hl-override {
 }
 .suggest-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
+}
+.suggest-bar .row {
+  width: auto;
+  padding: 0 12px;
 }
 .suggest-via {
   font-size: 11.5px;
@@ -1930,6 +1935,11 @@ g[data-note].hl-override {
   background: #fff;
   border: 1px solid #d9d6e6;
   min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.review-name input {
+  width: auto;
 }
 .suggest-actions,
 .review-buttons {
@@ -1963,7 +1973,9 @@ g[data-note].hl-override {
 @media (pointer: coarse) {
   .suggest-actions .row,
   .review-buttons .row,
-  .review-head .row {
+  .review-head .row,
+  .suggest-bar .row,
+  .review-card-head {
     min-height: 44px;
   }
   .suggest-edit input,
@@ -2076,7 +2088,7 @@ g[data-note].hl-override {
   gap: 8px;
   text-align: left;
   cursor: pointer;
-  min-height: 32px;
+  min-height: 44px;
 }
 .review-badge {
   display: grid;
