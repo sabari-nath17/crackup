@@ -256,6 +256,124 @@ export interface Annotation {
   created: number
   updated: number
 }
+
+// M9: Component library, states and motion
+export const componentCategories = [
+  'navigation',
+  'inputs',
+  'display',
+  'feedback',
+  'overlays',
+  'motion',
+  'commerce',
+  'layout',
+] as const
+export const componentStates = [
+  'default',
+  'hover',
+  'pressed',
+  'focused',
+  'enabled',
+  'disabled',
+  'loading',
+  'populated',
+  'empty',
+  'error',
+  'selected',
+  'unselected',
+  'indeterminate',
+  'collapsed',
+  'expanded',
+  'valid',
+  'invalid',
+  'submitting',
+  'completed',
+  'active',
+  'inactive',
+  'hidden',
+  'entering',
+  'visible',
+  'exiting',
+  'light',
+  'dark',
+  'desktop',
+  'tablet',
+  'mobile',
+] as const
+export const motionTriggers = ['click', 'hover', 'focus', 'scroll', 'swipe'] as const
+export const easingCurves = ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'spring'] as const
+export const interruptionBehaviors = ['jump', 'reverse', 'complete'] as const
+export type ComponentCategory = (typeof componentCategories)[number]
+export type ComponentState = (typeof componentStates)[number]
+export type MotionTrigger = (typeof motionTriggers)[number]
+export type EasingCurve = (typeof easingCurves)[number]
+export type InterruptionBehavior = (typeof interruptionBehaviors)[number]
+
+/** A state of a component: distinct appearance, behavior or instruction. */
+export interface StateSpec {
+  /** Free-form instruction for this state. */
+  instruction?: string
+  /** Reference codes linked to this state. */
+  refs?: string[]
+  /** Property overrides in this state. JSON-serialized prop diff. */
+  props?: string
+}
+/** Motion transition between component states. */
+export interface MotionSpec {
+  /** What triggers the transition. */
+  trigger: MotionTrigger
+  /** Starting state. */
+  from: ComponentState
+  /** Ending state. */
+  to: ComponentState
+  /** Animation style (expand, slide, fade, etc.). Free text. */
+  animation: string
+  /** Duration in milliseconds. */
+  durationMs: number
+  /** Timing function. */
+  easing: EasingCurve
+  /** How to handle interruption mid-transition. */
+  interruption: InterruptionBehavior
+  /** Keyboard trigger, if any (e.g., 'Enter', 'Space'). */
+  keyboard?: string
+  /** Whether to honor prefers-reduced-motion. */
+  reducedMotion: boolean
+  /** Screen code to navigate to, if any. */
+  navigatesTo?: string
+}
+/** One placement of a component on a screen. */
+export interface ComponentInstance {
+  /** Frame ID of the screen. */
+  screen: string
+  /** Normalized [x, y, w, h] region on the screen. */
+  region: NRect
+}
+/** A live interactive component reference. Stored in intent.components. */
+export interface Component {
+  id: string
+  code: string
+  /** Registry ID or external URL. */
+  source: string
+  /** Component category. */
+  category: ComponentCategory
+  /** Display name. */
+  name: string
+  /** Original upstream props. JSON-serialized. */
+  props: string
+  /** User's modified props. JSON-serialized, only the diff. */
+  overrides: string
+  /** Per-state specifications. */
+  states: Record<ComponentState, StateSpec>
+  /** Motion transitions. */
+  motion: MotionSpec[]
+  /** Where this component is used. */
+  instances: ComponentInstance[]
+  /** Per-instance overrides. Keyed by screen:region hash. JSON-serialized. */
+  instanceOverrides: Record<string, string>
+  created: number
+  updated: number
+}
+
 export interface Entity {
   id?: string
   code?: string
