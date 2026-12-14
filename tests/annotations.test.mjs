@@ -548,11 +548,17 @@ test('annotation IDs are unique and code spellings cannot alias', () => {
     ],
   }
   assert.equal(validIntent(alias, items), false)
+  // A unique legacy spelling imports and is re-spelled at the file boundary.
+  const legacy = { schemaVersion: 2, annotations: [{ id: 'b', code: 'ANN-0007', screen: 'f' }] }
+  assert.equal(validIntent(legacy, items), true)
+  assert.equal(validIntent({ schemaVersion: 2, screens: { f: { code: 'SCR-0001' } } }, items), true)
   assert.equal(
-    validIntent({ schemaVersion: 2, annotations: [{ id: 'b', code: 'ANN-0001', screen: 'f' }] }, items),
+    validIntent(
+      { schemaVersion: 2, screens: { f: { code: 'SCR-0001' }, g: { code: 'SCR-001', deleted: true } } },
+      items,
+    ),
     false,
   )
-  assert.equal(validIntent({ schemaVersion: 2, screens: { f: { code: 'SCR-0001' } } }, items), false)
   const repaired = canonicalProject(base(items, alias)).intent
   assert.deepEqual(
     repaired.annotations.map((a) => a.code),
@@ -693,4 +699,146 @@ test('undo history holds a bounded amount of replaced screenshots', async () => 
   const big = 'x'.repeat(50)
   assert.equal(shareSource('x'.repeat(50), [shot(big)]), big)
   assert.equal(shareSource('y', [shot(big)]), 'y')
+})
+
+// Round 2 of the review.
+test('A: lifecycle edits at capacity are refused, ratios keep full precision and thin rasters are refused', async () => {
+  const { intentProblem, usableAspect } = await import('../src/intent.ts')
+  const { readProject } = await import('../src/io.js')
+  const { createCode, exchange } = await import('../src/cloud.js')
+  const items = [frame('f'), { id: 'r', type: 'rect', x: 1, y: 1, w: 20, h: 20 }]
+  const [, bare] = addAnnotation(coded(items), { screen: 'f' })
+  const full = { ...bare, groups: [{ fill: new Array(limits.total - intentCost(bare) - 2).fill(0) }] }
+  assert.equal(intentCost(full), limits.total)
+  assert.equal(intentProblem(full, items), '')
+  // Replacing the screenshot adds aspect and alignment, which would not re-import.
+  const replaced = replaceShot(full, 'f', 0.5, 500 / 800)
+  assert.ok(intentCost(replaced) > limits.total)
+  assert.match(intentProblem(replaced, items), /as much intent/)
+  assert.equal(validIntent(replaced, items), false)
+  // Room for the replacement but not its dismissal.
+  const roomy = { ...bare, groups: [{ fill: new Array(limits.total - intentCost(bare) - 2 - 4).fill(0) }] }
+  const once = replaceShot(roomy, 'f', 0.5, 500 / 800)
+  assert.equal(intentProblem(once, items), '')
+  assert.match(intentProblem(dismissAlignment(once, 'f'), items), /as much intent/)
+  // Every accepted lifecycle result exports, re-imports and seals.
+  const file = { ...base(items, once) }
+  const back = await readProject(new Blob([JSON.stringify(file)]))
+  assert.deepEqual(back.intent.screens.f, once.screens.f)
+  let sealed
+  globalThis.fetch = async (_, { method, body }) =>
+    method === 'PUT'
+      ? ((sealed = body), new Response(null, { status: 204, headers: { 'X-Revision': '1' } }))
+      : new Response(sealed, { headers: { 'X-Revision': '1' } })
+  const code = createCode()
+  await exchange({ code }, 'PUT', [back])
+  assert.deepEqual((await exchange({ code }, 'GET')).projects[0].intent, back.intent)
+  // Extreme but usable ratios are stored exactly and round-trip.
+  const [, small] = addAnnotation(coded(items), { screen: 'f' })
+  // An unannotated screen adopts the exact ratio, not a rounded one.
+  assert.equal(replaceShot(coded(items), 'f', 0.5, 401 / 799).screens.f.aspect, 401 / 799)
+  for (const r of [1 / 999, 999]) {
+    const i = replaceShot(small, 'f', 0.5, r)
+    assert.equal(i.screens.f.alignment.next, r)
+    assert.equal(intentProblem(i, items), '')
+    const again = await readProject(new Blob([JSON.stringify(base(items, i))]))
+    assert.equal(again.intent.screens.f.alignment.next, r)
+  }
+  // A 1 x 25,000 raster is refused before it can store a degenerate ratio.
+  assert.equal(usableAspect(1 / 25000), false)
+  assert.equal(usableAspect(0), false)
+  assert.equal(usableAspect(1 / 1000), true)
+  assert.equal(replaceShot(small, 'f', 0.5, 0), small)
+  assert.equal(validIntent({ ...small, screens: { f: { ...small.screens.f, aspect: 4e-5 } } }, items), false)
+})
+
+test('B: the newest undo and redo steps survive the screenshot cap', async () => {
+  const { trimHistory, heldBytes } = await import('../src/history.js')
+  const shot = (c, n = 100) => ({ items: [{ id: 'i', type: 'image', src: c.repeat(n) }] })
+  // A replacement whose outgoing source alone is over the cap stays undoable.
+  const history = { past: [shot('a'), shot('b', 1000)], future: [] }
+  assert.equal(trimHistory(history, shot('c').items, 500), 1)
+  assert.equal(history.past.length, 1)
+  assert.equal(history.past[0].items[0].src[0], 'b')
+  // The cap counts redo too, and keeps the next redo step.
+  const travel = { past: [shot('a'), shot('b')], future: [shot('x'), shot('y', 1000)] }
+  assert.equal(heldBytes([...travel.past, ...travel.future], shot('c').items), 1300)
+  trimHistory(travel, shot('c').items, 500)
+  assert.deepEqual(
+    [travel.past.map((p) => p.items[0].src[0]), travel.future.map((p) => p.items[0].src[0])],
+    [['b'], ['y']],
+  )
+})
+
+test('C: rotated frames pick by the clipped drag polygon, with edge tolerance', () => {
+  const d = { id: 'a', type: 'frame', x: 0, y: 0, w: 100, h: 100, rotation: 45 }
+  // Entirely right of the turned frame, whose rightmost point is x = 120.71.
+  const outside = { x: 122, y: 40, w: 20, h: 20 }
+  assert.equal(pickScreen([d], outside, outside), null)
+  // Every exact corner pin picks the frame despite floating-point drift.
+  for (const [x, y] of [
+    [0, 0],
+    [100, 0],
+    [0, 100],
+    [100, 100],
+  ]) {
+    const p = toWorld({ x, y }, d)
+    assert.equal(pickScreen([d], p, { ...p, w: 0, h: 0 }), d, JSON.stringify([x, y]))
+  }
+  // A drag over the right corner only keeps the part inside the frame.
+  const over = { x: 100, y: 40, w: 30, h: 20 }
+  assert.equal(pickScreen([d], over, over), d)
+  const r = regionIn(over, d)
+  assert.ok(r[0] + r[2] <= 1 && r[1] >= 0 && r[2] > 0 && r[3] > 0)
+  // A rotated crop's visible box turns about the image centre.
+  const img = { type: 'image', x: 0, y: 0, w: 600, h: 150, rotation: 90, crop: [0, 0, 0.5, 1] }
+  const v = visibleBox(img)
+  assert.deepEqual(
+    [Math.round(v.x), Math.round(v.y), Math.round(v.w), Math.round(v.h)],
+    [225, -225, 150, 300],
+  )
+})
+
+test('D: rotated frames own the screenshots drawn inside them', async () => {
+  const { inScreen } = await import('../src/intent.ts')
+  const f = { id: 'a', type: 'frame', x: 0, y: 0, w: 400, h: 800, rotation: 90 }
+  const shot = { id: 's', type: 'image', x: 325, y: 165, w: 350, h: 470 }
+  // Centre (500, 400) lies outside the unrotated box but inside the frame as drawn.
+  assert.equal(inScreen(shot, f), true)
+  assert.equal(inScreen(shot, { ...f, rotation: 0 }), false)
+  assert.equal(inScreen({ ...shot, type: 'frame' }, f), false)
+})
+
+test('E: a duplicated screen keeps its screenshot baseline and warning', () => {
+  const items = [frame('f')]
+  let [, i] = addAnnotation(coded(items), { screen: 'f' })
+  i = dismissAlignment(replaceShot(i, 'f', 0.5, 0.75), 'f')
+  const next = cloneAnnotations(i, new Map([['f', 'f2']]), new Map([['f', 'f2']]))
+  assert.deepEqual(next.screens.f2, {
+    aspect: 0.5,
+    alignment: { previous: 0.5, next: 0.75, dismissed: true },
+  })
+  const coded2 = ensureScreens(base([frame('f'), frame('f2', 500)], next))
+  assert.equal(coded2.screens.f2.code, 'SCR-002')
+  assert.equal(coded2.screens.f2.aspect, 0.5)
+  // Its next replacement measures from the original baseline.
+  assert.deepEqual(replaceShot(coded2, 'f2', 0.75, 0.5).screens.f2.alignment, undefined)
+})
+
+test('F: unique legacy code spellings import and are re-spelled, collisions are refused', async () => {
+  const { readProject } = await import('../src/io.js')
+  const items = [frame('f')]
+  const file = (annotations) =>
+    new Blob([JSON.stringify(base(items, { schemaVersion: 2, seq: { ANN: 7 }, annotations }))])
+  const p = await readProject(file([{ id: 'x', code: 'ANN-0007', screen: 'f' }]))
+  assert.deepEqual([p.intent.annotations[0].code, p.intent.seq.ANN], ['ANN-007', 7])
+  await assert.rejects(
+    readProject(
+      file([
+        { id: 'x', code: 'ANN-0007', screen: 'f' },
+        { id: 'y', code: 'ANN-007', screen: 'f' },
+      ]),
+    ),
+    /Invalid/,
+  )
 })

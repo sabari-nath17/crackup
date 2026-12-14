@@ -359,3 +359,168 @@ test('Preserve shows the effective protection and records protected properties',
   })
   void setField
 })
+
+// Round 2 of the review.
+const choose = async (p, src, frameId = 'a') => {
+  await pickFrame(p, frameId)
+  const chooser = p.waitForEvent('filechooser')
+  await p.locator('.screen-meta').getByRole('button', { name: 'Replace screenshot' }).click()
+  await (
+    await chooser
+  ).setFiles({
+    name: 'r.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(src.split(',')[1], 'base64'),
+  })
+}
+const shotSrc = async (p) => (await download(p)).items.find((o) => o.id === 'shot').src
+
+test('A: a thin raster and a replacement past capacity are refused, and accepted ones re-import', async ({
+  page: p,
+}) => {
+  const src = await png(p, 400, 800)
+  const shot = { id: 'shot', type: 'image', name: 'Shot', src, x: 0, y: 0, w: 400, h: 800 }
+  await upload(p, sketch([frame('a', 0), shot], [ann(1)]))
+  // 1 x 25,000 decodes, but its ratio is unusable as a screenshot.
+  await choose(p, await png(p, 1, 25000))
+  await expect(p.locator('.toast')).toContainText('too narrow or too wide')
+  expect(await shotSrc(p)).toBe(src)
+  // An extreme but usable shape is stored at full precision and re-imports.
+  const thin = await png(p, 1, 999)
+  await choose(p, thin)
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', thin)
+  let data = await download(p)
+  expect(data.intent.screens.a.alignment).toEqual({ previous: 0.5, next: 1 / 999 })
+  await upload(p, { ...data, name: 'Again' })
+  expect((await download(p)).intent.screens.a.alignment.next).toBe(1 / 999)
+
+  // At capacity: the replacement would not re-import, so nothing changes.
+  const filler = (n) => [{ fill: new Array(n).fill(0) }]
+  const base = { ...sketch([frame('a', 0), { ...shot, src }], [ann(1)]), id: 'full', name: 'Full' }
+  await upload(p, base)
+  data = await download(p)
+  const { intentCost, limits, ensureScreens } = await import('../src/intent.ts')
+  // Opening never writes, so count the screen record the first edit adds.
+  const room = limits.total - intentCost(ensureScreens(data)) - 2
+  await upload(p, { ...data, intent: { ...data.intent, groups: filler(room) } })
+  expect(intentCost(ensureScreens(await download(p)))).toBe(limits.total)
+  await choose(p, await png(p, 500, 800))
+  await expect(p.locator('.toast')).toContainText('as much intent')
+  data = await download(p)
+  expect(data.items.find((o) => o.id === 'shot').src).toBe(src)
+  expect(data.intent.screens?.a?.alignment).toBeUndefined()
+  // What is saved still imports.
+  await upload(p, { ...data, name: 'Full again' })
+  await expect(btn(p, 'Preview')).toBeVisible()
+})
+
+test('B: a replacement after a huge screenshot stays undoable', async ({ page: p }) => {
+  test.setTimeout(120000)
+  const small = await png(p, 400, 800)
+  const shot = { id: 'shot', type: 'image', name: 'Shot', src: small, x: 0, y: 0, w: 400, h: 800 }
+  await upload(p, sketch([frame('a', 0), shot], [ann(1)]))
+  // A noisy 3700 x 2100 PNG is about 41 MB of base64, over the 32 MiB cap alone.
+  const huge = await p.evaluate(() => {
+    const c = document.createElement('canvas')
+    c.width = 3700
+    c.height = 2100
+    const x = c.getContext('2d')
+    const d = x.createImageData(3700, 2100)
+    let s = 7
+    for (let i = 0; i < d.data.length; i++) {
+      s ^= s << 13
+      s ^= s >>> 17
+      s ^= s << 5
+      d.data[i] = i % 4 === 3 ? 255 : s & 255
+    }
+    x.putImageData(d, 0, 0)
+    return c.toDataURL('image/png')
+  })
+  expect(huge.length).toBeGreaterThan(32 * 1024 * 1024)
+  await choose(p, huge)
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', huge, {
+    timeout: 30000,
+  })
+  await btn(p, 'Undo').click()
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', small)
+  await expect(btn(p, 'Redo')).toBeEnabled()
+  await btn(p, 'Redo').click()
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', huge)
+  const next = await png(p, 400, 800, '#22c55e')
+  await choose(p, next)
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', next)
+  await expect(p.locator('.toast')).toContainText('This replacement can still be undone')
+  await expect(btn(p, 'Undo')).toBeEnabled()
+  await btn(p, 'Undo').click()
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', huge)
+  await btn(p, 'Redo').click()
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', next)
+})
+
+test('C and D: rotated screens own their screenshots and rotated crops select what is visible', async ({
+  page: p,
+}) => {
+  const src = await png(p, 350, 470)
+  const shot = { id: 'shot', type: 'image', name: 'Shot', src, x: 325, y: 165, w: 350, h: 470 }
+  await upload(p, sketch([frame('a', 0, { rotation: 90 }), shot], [ann(1)]))
+  // The screenshot's centre is inside the rotated frame, so the Screen offers it.
+  await pickFrame(p, 'a')
+  await expect(p.locator('.screen-meta').getByRole('button', { name: 'Replace screenshot' })).toBeVisible()
+  // Replacing through the image's own Style reports to the rotated screen.
+  await btn(p, 'Close panel').click()
+  await p.keyboard.press('v')
+  const b = await p.locator('.board g[data-id="shot"]').first().boundingBox()
+  await p.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+  await btn(p, 'Style').click()
+  const chooser = p.waitForEvent('filechooser')
+  await p.locator('.image-tools').getByRole('button', { name: 'Replace screenshot' }).click()
+  const wide = await png(p, 800, 470)
+  await (
+    await chooser
+  ).setFiles({
+    name: 'w.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(wide.split(',')[1], 'base64'),
+  })
+  await expect(p.locator('.board g[data-id="shot"] image').first()).toHaveAttribute('href', wide)
+  const data = await download(p)
+  expect(data.intent.screens.a.alignment).toEqual({ previous: 350 / 470, next: 800 / 470 })
+
+  // A rotated, cropped image is selected by its visible, turned part.
+  const img = {
+    id: 'turned',
+    type: 'image',
+    name: 'Turned',
+    src,
+    x: 600,
+    y: 300,
+    w: 600,
+    h: 150,
+    rotation: 90,
+    crop: [0, 0, 0.5, 1],
+  }
+  await upload(p, sketch([frame('b', 1300), img]))
+  await p.keyboard.press('v')
+  const drawn = await p.locator('.board g[data-id="turned"] image').first().boundingBox()
+  await p.mouse.click(drawn.x + drawn.width / 2, drawn.y + drawn.height * 0.3)
+  const sel = await p.locator('[data-selection] > rect').first().boundingBox()
+  // Turned 90 degrees, the visible half is tall and narrow on screen.
+  expect(sel.height).toBeGreaterThan(sel.width * 1.5)
+})
+
+test('E: duplicating a screen keeps its screenshot baseline', async ({ page: p }) => {
+  const src = await png(p, 400, 800)
+  const shot = { id: 'shot', type: 'image', name: 'Shot', src, x: 0, y: 0, w: 400, h: 800 }
+  await upload(p, sketch([frame('a', 0), shot], [ann(1)]))
+  await choose(p, await png(p, 600, 800))
+  await expect(p.locator('.alignment-warning')).toBeVisible()
+  await p.locator('.panel').getByRole('button', { name: 'Duplicate', exact: true }).click()
+  const data = await download(p)
+  const copy = data.items.find((o) => o.type === 'frame' && o.id !== 'a')
+  expect(data.intent.screens[copy.id]).toMatchObject({
+    aspect: 0.5,
+    alignment: { previous: 0.5, next: 0.75 },
+  })
+  await btn(p, 'Style').click()
+  await expect(p.locator('.alignment-warning')).toBeVisible()
+})

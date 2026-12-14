@@ -63,23 +63,81 @@ A worker may not report a milestone done until all of these hold:
 4. A UI audit with screenshots at desktop, tablet and phone sizes covers clipping, overflow, keyboard access and focus order, Esc behaviour and consistency with the existing design language.
 5. README and this file are updated. One clean commit (or a short series) lands on `feature-expansion`. Nothing is pushed or deployed.
 
-## Milestone 2 notes for later milestones
+## Milestone 2 contract
 
-- `schemaVersion` is 2. Migration 1 → 2 turns v1 annotation records aimed by `target` or `targets` into `screen` annotations. v2 data is read-only to an M1 build, as designed.
-- Annotation shape: `{ id, code, screen, region, action, text, strict, priority, status, affects, protects, ink, orphaned?, created, updated }`. Unknown fields are dropped at the boundary. An empty `protects` on a Preserve means every scope, and the `protects` edge reports the resolved list.
-- `orphaned` is derived in `ensureScreens` on every commit and history step: it is set exactly while the annotation's frame is absent. Hidden frames do not orphan.
-- A screen's `alignment: { previous, next }` stores aspect ratios (width / height). It is compared with the shape the annotations were placed on, so a second replacement does not reset it. The compiler (M5) should report it as alignment drift.
-- Image crops are `item.crop = [x, y, w, h]` of the image box. Selection bounds and the eraser still use the full image box.
-- Duplicating a frame copies its attached annotations with new IDs and ANN codes and remaps their `ink`. Pasting artwork does not. The pad never receives intent, and the pad Studio hides the Annotate tool.
-- Review fixes. `intentCost(intent)` counts every annotation as orphaned and every screen as deleted. Imports, cloud and edits all check this cost on the canonical result after defaults and reconciliation, so deleting and restoring frames never changes it. Codes have one spelling (`canonicalCode`): at least three digits and no extra leading zeros. Aliases and duplicate annotation IDs are refused at import and repaired at storage boundaries.
-- A screen has `aspect`, the baseline ratio the annotations were placed on, and `alignment: { previous, next, dismissed? }` while drift from it exceeds 5%. `replaceShot` measures from the baseline. A screen without annotations adopts the new ratio. The replacement records its warning on the screen it was invoked from, or else the innermost frame holding the image.
-- Preserve has `protectedProperties` (empty means every property), and the `protects` edge reports `{ scopes, properties, region }`. An empty `protects` still means every scope.
-- Frame rotation: `toLocal`, `toWorld`, `localDelta`, `localBounds` and `worldBounds` in `intent.ts` are the one transform for hit-testing, region projection, drag deltas, promotion and rendering.
-- Cropped images: `visibleBox` drives selection bounds, lasso and box centres and the eraser outline. Crop editing and frame anchors use the full box.
-- The overlay draws below the frame labels, memoizes each annotation and skips annotations that are off screen. It is inert through one CSS rule whenever annotations are not the active target.
-- Legacy (pre-migration) and newer-schema annotation records get the generic bounded data checks. The plain-text exception for `text` applies only to the supported schema.
-- Undo history keeps at most 32 MiB of replaced screenshots (`src/history.js`), and identical bytes share one string.
-- Playwright writes to `test-results/playwright/`. Every spec uses the central `PORT` base URL unless `STRESS_URL` is set.
+This is the single description of what Milestone 2 stores and guarantees. Later milestones build on it.
+
+**Schema.** `schemaVersion` is 2. Migration 1 → 2 turns v1 annotation records aimed by `target` or `targets` into `screen` annotations. An M1 build treats v2 data as newer and read-only.
+
+**Annotation shape.**
+
+```
+{ id, code, screen, region, action, text, strict, priority, status,
+  affects, protects, protectedProperties, ink, orphaned?, created, updated }
+```
+
+- `region` is `[x, y, w, h]` in 0..1 of the frame's unrotated box. A pin has `w = h = 0`. Values are clamped and rounded to six decimals.
+- `action` is one of the 12 actions. The defaults are Change, `open`, `normal` and `strict: false`.
+- `affects` lists the changed properties for any action other than Preserve.
+- `protects` is the scope list for Preserve. An empty list means every scope.
+- `protectedProperties` lists the properties for Preserve that must not change. An empty list means every property.
+- `ink` lists promoted strokes that stay in the artwork.
+- `orphaned` is set exactly while the frame is missing. `ensureScreens` derives it on every commit and history step, and hidden frames do not orphan.
+- Unknown fields are dropped at the boundary.
+
+**Identity.**
+- Annotation IDs are unique.
+- A code's identity is its canonical number (`canonicalCode`). A unique legacy spelling such as `ANN-0007` imports and is re-spelled `ANN-007`. Two spellings of one number collide, and import refuses them.
+- Storage boundaries repair duplicate IDs and collisions, keeping valid codes.
+- Codes are never reused.
+
+**Graph.** `targets` runs annotation → screen with `{ action, region, strict }`. `protects` covers Preserve only, with `{ scopes, properties, region }`. Empty lists in the record are resolved here: `scopes` lists every scope and `properties` is `[]`, which means all properties.
+
+**Budget.**
+- `intentCost(intent)` counts every annotation as orphaned and every screen as deleted, so deleting and restoring frames never changes it.
+- Import and cloud check the cost on the canonical result, after defaults and reconciliation.
+- Every editor commit refuses growth past `limits.total`.
+- Lifecycle edits (screenshot replacement, dismissal) also check `intentProblem` on the final canonical intent before committing. They refuse with a message if the project would not re-import.
+- `replaceShot` and `dismissAlignment` are pure and do not check the budget themselves.
+
+**Screenshot lifecycle.**
+- A screen's `aspect` is the baseline ratio (width / height) its annotations were placed on. It is stored at full precision. Stored ratios must lie in 1e-4..1e4. Replacements must lie between 1:1000 and 1000:1, otherwise they are refused.
+- `alignment: { previous, next, dismissed? }` is present while a replacement drifts more than 5% from the baseline. Drift is cumulative. Returning to the baseline clears it. A screen without annotations adopts the new ratio.
+- Dismissal sets `dismissed: true` and keeps the baseline. A new drift shows the warning again. M5 should still report a dismissed drift as alignment drift.
+- A replacement reports to the screen it was invoked from, as long as that screen still holds the image after decoding. Otherwise it reports to the innermost frame holding the image (`inScreen`, rotation included).
+- Duplicating a screen copies `aspect` and `alignment`, including `dismissed`, because the copy shows the same pixels.
+- An unreadable or undecodable file is refused, and the screenshot and history are untouched.
+
+**Undo memory.**
+- Undo and redo together hold at most 32 MiB of replaced screenshots (`src/history.js`).
+- Past the cap, the oldest undo steps are dropped first, then the furthest redo steps.
+- The newest undo step and the next redo step are always kept, even if either alone exceeds the cap, so the latest operation can always be undone and redone.
+- Identical bytes share one string.
+
+**Crops.**
+- `item.crop = [x, y, w, h]` is a non-destructive crop of an image's own box, drawn with a clip.
+- The visible part (`visibleBox`) drives selection bounds, resize handles, lasso and box centres, and the eraser outline, in both stroke and objects mode.
+- On a rotated image, the crop turns about the image's own centre.
+- The Crop fields and normalized frame anchors use the full box.
+
+**Geometry.**
+- Frame rotation goes through one transform for hit-testing, region projection, drag deltas, promotion and rendering: `toLocal`, `toWorld`, `localDelta`, `localBounds`, `worldBounds` and `inScreen`.
+- `pickScreen` scores frames by the drag polygon clipped to the frame's own rectangle (`localOverlap`), with a 1e-6 relative edge tolerance. `regionIn` returns the bounds of that clipped part.
+
+**Overlay.**
+- The overlay draws below frame labels.
+- Each annotation is memoized, and annotations off screen are not rendered.
+- One CSS rule makes the whole overlay inert whenever annotations are not the active target. Annotations are active only in Design with Select or Annotate.
+- Annotations never appear in Preview or exports.
+
+**Data checks.** Legacy (pre-migration) and newer-schema annotation records get the generic bounded data checks. The plain-text exception for `text` applies only to the supported schema.
+
+**Not yet.**
+- Duplicating a frame copies its annotations, but pasting artwork does not.
+- The pad never receives intent, and the pad Studio hides the Annotate tool (M11).
+- Canvas annotations are not Tab stops.
+
+**Tests.** Playwright writes to `test-results/playwright/`. Every spec uses the central `PORT` base URL unless `STRESS_URL` is set.
 
 ## Working method
 
@@ -90,7 +148,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | # | Status | Commit |
 | --- | --- | --- |
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
-| 2 | Done (review fixes) | 134f372, 22bc763 |
+| 2 | Done (second review fixes) | 134f372, 22bc763, see `git log` for round 2 |
 | 3 | Planned | |
 | 4 | Planned | |
 | 5 | Planned | |

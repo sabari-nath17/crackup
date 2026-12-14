@@ -358,7 +358,12 @@ function cleanScreen(s: Raw): Screen {
   return out
 }
 
-const ratio = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1e4
+// Stored aspect ratios are positive, finite and kept at full precision.
+const ratio = (n: unknown): n is number =>
+  typeof n === 'number' && Number.isFinite(n) && n >= 1e-4 && n <= 1e4
+/** Screenshots must be between 1:1000 and 1000:1. Thinner rasters are refused. */
+export const aspectLimit = 1000
+export const usableAspect = (n: number) => Number.isFinite(n) && n >= 1 / aspectLimit && n <= aspectLimit
 const validAlignment = (a: unknown): a is Alignment =>
   plain(a) && ratio(a.previous) && ratio(a.next) && (a.dismissed == null || typeof a.dismissed === 'boolean')
 const propertyList = (v: unknown) =>
@@ -589,8 +594,11 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   const used = new Set<unknown>()
   const code = (v: unknown, kind: Kind) => {
     if (v == null) return true
-    if (canonicalCode(v, kind) !== v || used.has(v)) return false
-    used.add(v)
+    // Identity is the canonical number. A unique legacy spelling such as ANN-0007
+    // is accepted and re-spelled at the boundary. Two spellings of one number collide.
+    const c = canonicalCode(v, kind)
+    if (!c || used.has(c)) return false
+    used.add(c)
     return true
   }
   if (raw.version != null && !(Number.isInteger(raw.version) && (raw.version as number) <= 1)) return false
@@ -1074,9 +1082,6 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
 
 // Annotation editing. Every helper returns a new intent and never mutates.
 
-/** Frame for a region drawn from `start`. Frames overlapping the region win by
- * overlap area, then by containing `start`, then by paint order (topmost). A pin
- * (zero area) takes the topmost frame under `start`. Returns null outside frames. */
 // Frame-local geometry. A frame may be rotated about its centre, and its
 // annotations live in its unrotated box. These helpers are the one transform
 // used for hit-testing, region projection, drag deltas and rendering.
@@ -1119,21 +1124,73 @@ export const worldBounds = (o: Turned): Rect =>
 export const localBounds = (r: Rect, f: Turned): Rect =>
   turn(f) ? bounds(corners(r).map((p) => toLocal(p, f))) : { x: r.x, y: r.y, w: r.w, h: r.h }
 
+// Clip a polygon to an axis-aligned rect (Sutherland-Hodgman).
+function clipTo(ps: Point[], r: Rect): Point[] {
+  const edges: [(p: Point) => number, (a: Point, b: Point) => Point][] = []
+  const at = (k: 'x' | 'y', v: number) => (a: Point, b: Point) => {
+    const t = (v - a[k]) / (b[k] - a[k])
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+  }
+  edges.push([(p) => p.x - r.x, at('x', r.x)])
+  edges.push([(p) => r.x + r.w - p.x, at('x', r.x + r.w)])
+  edges.push([(p) => p.y - r.y, at('y', r.y)])
+  edges.push([(p) => r.y + r.h - p.y, at('y', r.y + r.h)])
+  let out = ps
+  for (const [side, cross] of edges) {
+    const input = out
+    out = []
+    for (let i = 0; i < input.length; i++) {
+      const a = input[i],
+        b = input[(i + 1) % input.length]
+      const ia = side(a) >= 0,
+        ib = side(b) >= 0
+      if (ia) out.push(a)
+      if (ia !== ib) out.push(cross(a, b))
+    }
+    if (!out.length) break
+  }
+  return out
+}
+const areaOf = (ps: Point[]) => {
+  let n = 0
+  for (let i = 0; i < ps.length; i++) {
+    const a = ps[i],
+      b = ps[(i + 1) % ps.length]
+    n += a.x * b.y - b.x * a.y
+  }
+  return Math.abs(n) / 2
+}
+// Points within this fraction of a frame's size of its edge count as inside, so
+// floating-point drift at rotated corners never misses.
+const edgeTolerance = 1e-6
+/** The part of world rect `r` inside frame `f`, in the frame's own coordinates:
+ * the drag polygon rotated into the frame and clipped to its box. */
+export function localOverlap(r: Rect, f: Turned): Point[] {
+  return clipTo(
+    corners(r).map((p) => toLocal(p, f)),
+    { x: f.x, y: f.y, w: f.w, h: f.h },
+  )
+}
+const insideLocal = (p: Point, f: Rect) => {
+  const e = edgeTolerance * Math.max(f.w, f.h, 1)
+  return p.x >= f.x - e && p.x <= f.x + f.w + e && p.y >= f.y - e && p.y <= f.y + f.h + e
+}
+/** True when a layer's centre lies in the frame as drawn, rotation included. */
+export const inScreen = (o: Rect & { type?: unknown }, f: Turned) =>
+  o.type !== 'frame' && insideLocal(toLocal(middle(o), f), f)
+
 /** Frame for a region drawn from `start`. Frames overlapping the region win by
- * overlap area, then by containing `start`, then by paint order (topmost). A pin
- * (zero area) takes the topmost frame under `start`. Returns null outside frames.
- * Rotated frames are tested in their own coordinates. */
+ * overlap area (the drag polygon clipped to the frame in its own coordinates),
+ * then by containing `start`, then by paint order (topmost). A pin (zero area)
+ * takes the topmost frame under `start`. Returns null outside frames. */
 export function pickScreen<F extends Turned>(frames: F[], start: Point, r: Rect): F | null {
   let best: F | null = null,
     score = -1,
     under = false
   for (const f of frames) {
-    const q = localBounds(r, f),
-      p = toLocal(start, f)
-    const w = Math.min(q.x + q.w, f.x + f.w) - Math.max(q.x, f.x),
-      h = Math.min(q.y + q.h, f.y + f.h) - Math.max(q.y, f.y)
-    const area = w > 0 && h > 0 ? w * h : -1
-    const inside = p.x >= f.x && p.x <= f.x + f.w && p.y >= f.y && p.y <= f.y + f.h
+    const overlap = r.w > 0 && r.h > 0 ? areaOf(localOverlap(r, f)) : 0
+    const area = overlap > 0 ? overlap : -1
+    const inside = insideLocal(toLocal(start, f), f)
     if (area < 0 && !inside) continue
     const s = Math.max(area, 0)
     if (s > score || (s === score && (inside || !under))) {
@@ -1145,8 +1202,13 @@ export function pickScreen<F extends Turned>(frames: F[], start: Point, r: Rect)
   return best
 }
 
-/** Region of world rect `r` relative to frame `f`, clamped to the frame. */
-export const regionIn = (r: Rect, f: Turned): NRect => clampRegion(toNormalized(localBounds(r, f), f))
+/** Region of world rect `r` relative to frame `f`: the bounds of the part that
+ * lies inside the frame, clamped. A pin keeps its point, clamped to the edge. */
+export function regionIn(r: Rect, f: Turned): NRect {
+  if (!(r.w > 0 && r.h > 0)) return clampRegion(toNormalized(localBounds(r, f), f))
+  const ps = localOverlap(r, f)
+  return clampRegion(toNormalized(ps.length ? bounds(ps) : localBounds(r, f), f))
+}
 
 /** New annotation with defaults. Allocates the next ANN code. */
 export function addAnnotation(
@@ -1207,9 +1269,7 @@ export const annotationRect = (a: Annotation, f: Rect): Rect => fromNormalized(c
  * (width / height) differ by at most the threshold. */
 export function alignmentWarning(previous: number, next: number, threshold = alignmentThreshold) {
   if (!ratio(previous) || !ratio(next)) return null
-  return Math.abs(next / previous - 1) > threshold + 1e-9
-    ? { previous: Math.round(previous * 1e4) / 1e4, next: Math.round(next * 1e4) / 1e4 }
-    : null
+  return Math.abs(next / previous - 1) > threshold + 1e-9 ? { previous, next } : null
 }
 
 /** Record a replacement screenshot on a screen. `aspect` keeps the ratio the
@@ -1220,13 +1280,12 @@ export function replaceShot(intent: Intent, frameId: Id, previous: number, next:
   const key = String(frameId)
   const s = intent.screens[key]
   if (!s || !ratio(next)) return intent
-  const r4 = (n: number) => Math.round(n * 1e4) / 1e4
   const annotated = intent.annotations.some((a) => a.screen === key && !a.orphaned)
   const { alignment, aspect, ...rest } = s
-  const base = annotated ? (aspect ?? (ratio(previous) ? r4(previous) : r4(next))) : r4(next)
+  const base = annotated ? (aspect ?? (ratio(previous) ? previous : next)) : next
   const warning = alignmentWarning(base, next)
   const out: Screen = { ...rest, aspect: base }
-  if (warning) out.alignment = { previous: base, next: warning.next }
+  if (warning) out.alignment = { previous: base, next }
   return { ...intent, screens: { ...intent.screens, [key]: out } }
 }
 
@@ -1243,9 +1302,14 @@ export function dismissAlignment(intent: Intent, frameId: Id): Intent {
 
 /** Visible part of a layer: the crop rect of a cropped image, else its box.
  * Crop editing and frame anchors keep using the full box. */
-export function visibleBox<O extends Rect & { type?: unknown; crop?: unknown }>(o: O): Rect {
+export function visibleBox<O extends Rect & { type?: unknown; crop?: unknown; rotation?: unknown }>(
+  o: O,
+): Rect {
   const c = o.type === 'image' ? cropOf(o) : null
-  return c ? { x: o.x + c[0] * o.w, y: o.y + c[1] * o.h, w: c[2] * o.w, h: c[3] * o.h } : o
+  if (!c) return o
+  const r = { x: o.x + c[0] * o.w, y: o.y + c[1] * o.h, w: c[2] * o.w, h: c[3] * o.h }
+  // A rotated crop turns about the image's own centre, as it is drawn.
+  return turn(o) ? bounds(corners(r).map((p) => spin(p, middle(o), turn(o)))) : r
 }
 
 /** Crop of an image item, [x, y, w, h] of its box. Null when absent or empty. */
@@ -1265,6 +1329,15 @@ export function cloneAnnotations(
   now = Date.now(),
 ): Intent {
   let next = intent
+  // The copy shows the same screenshot, so it inherits the baseline and any
+  // warning, including a dismissal: the decision applies to the same pixels.
+  for (const [from, to] of screens) {
+    const s = intent.screens[from]
+    if (!s?.aspect) continue
+    const copy: Screen = { ...next.screens[to], aspect: s.aspect }
+    if (s.alignment) copy.alignment = { ...s.alignment }
+    next = { ...next, screens: { ...next.screens, [to]: copy } }
+  }
   for (const a of intent.annotations) {
     const to = screens.get(a.screen)
     if (to == null || a.orphaned) continue
@@ -1276,4 +1349,14 @@ export function cloneAnnotations(
     )
   }
   return next
+}
+
+/** Why an edited intent could not be saved and re-imported, or ''. Lifecycle
+ * edits run this on the final canonical result before they commit. */
+export function intentProblem(intent: Intent, items: Item[]): string {
+  if (intentCost(intent) > limits.total)
+    return 'This sketch holds as much intent as it can. Remove some annotations first.'
+  if (!validIntent(intent, items))
+    return 'This change would make the sketch unreadable, so it was not applied.'
+  return ''
 }

@@ -35,6 +35,10 @@ import {
   regionIn,
   replaceShot,
   worldBounds,
+  inScreen,
+  intentProblem,
+  intentCost,
+  usableAspect,
   cloneAnnotations,
   limits,
 } from './intent.ts'
@@ -318,12 +322,23 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       try {
         next.intent = ensureScreens({ ...next, intent: changes.intent || intent })
       } catch (error) {
-        return notify(error.message)
+        notify(error.message)
+        return false
       }
+    // Never save intent the importer would refuse. Only growth is checked, so a
+    // project at capacity can still shrink, delete and restore.
+    if (next.intent && next.intent !== project.intent && intentCost(next.intent) > limits.total) {
+      const before = isCanonical(project.intent) ? intentCost(project.intent) : 0
+      if (intentCost(next.intent) > before) {
+        notify('This sketch holds as much intent as it can. Remove some annotations first.')
+        return false
+      }
+    }
     history.past.push(project)
     if (history.past.length > 100) history.past.shift()
     history.future = []
     save(next)
+    return true
   }
   function travel(from, to) {
     if (guest) {
@@ -342,6 +357,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           // A state that cannot be coded is restored as it was.
         }
       save(next)
+      // Moving through history can put a large screenshot on the other stack.
+      trimHistory(history, next.items)
     }
     select([])
     setNote(null)
@@ -455,7 +472,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       if (
         o.type === 'image' &&
         !o.hidden &&
-        inFrame(o, f) &&
+        inScreen(o, f) &&
         o.w * o.h >= (f.w * f.h) / 2 &&
         (!best || o.w * o.h > best.w * best.h)
       )
@@ -465,7 +482,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   // The screen a replacement reports to: the one it was invoked from, else the
   // innermost frame holding the image.
   const homeFrame = (o) =>
-    frames.filter((f) => inFrame(o, f)).sort((a, b) => a.w * a.h - b.w * b.h)[0] || null
+    frames.filter((f) => inScreen(o, f)).sort((a, b) => a.w * a.h - b.w * b.h)[0] || null
   // A detached file input, so the page keeps a single image picker for inserts.
   function replaceImage(o, frame = homeFrame(o)) {
     replacing.current = { id: o.id, src: o.src, frame: frame && String(frame.id) }
@@ -499,16 +516,31 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       return notify('This image would exceed the project size limit.')
     // Identical bytes already in the sketch or its history are stored once.
     src = shareSource(src, [project, ...history.past, ...history.future])
-    const f = job.frame != null && frames.find((f) => String(f.id) === job.frame)
-    const nextIntent = intent && f ? replaceShot(intent, f.id, previous, next) : null
+    // The owner is checked again after decoding: the image or frame may have
+    // moved, rotated or gone. The named screen wins while it still holds the image.
+    const named = job.frame != null && frames.find((f) => String(f.id) === job.frame)
+    const f = named && inScreen(o, named) ? named : homeFrame(o)
     const nextItems = items.map((i) => (i === o ? { ...o, src } : i))
-    commit({ items: nextItems, ...(nextIntent ? { intent: nextIntent } : {}) })
-    const drift = nextIntent?.screens[job.frame]?.alignment
+    let nextIntent = intent && f && intent.screens[String(f.id)] ? replaceShot(intent, f.id, previous, next) : null
+    if (nextIntent) {
+      const problem = intentProblem(ensureScreens({ ...project, items: nextItems, intent: nextIntent }), nextItems)
+      if (problem) return notify(problem + ' The screenshot was not replaced.')
+    }
+    if (!commit({ items: nextItems, ...(nextIntent ? { intent: nextIntent } : {}) })) return
+    const drift = nextIntent?.screens[String(f.id)]?.alignment
     const dropped = trimHistory(history, nextItems)
     notify(
-      (drift ? 'Screenshot replaced. Its shape changed, so check the annotations.' : 'Screenshot replaced') +
-        (dropped ? ' Older undo steps were cleared to save memory.' : ''),
+      (drift ? 'Screenshot replaced. Its shape changed, so check the annotations.' : 'Screenshot replaced.') +
+        (dropped ? ' Earlier undo steps were cleared to save memory. This replacement can still be undone.' : ''),
     )
+  }
+  // Commit an intent-only lifecycle change, such as a dismissal, only if the
+  // result would still save and re-import.
+  function commitIntent(next) {
+    if (!intent || next === intent) return
+    const problem = intentProblem(ensureScreens({ ...project, intent: next }), items)
+    if (problem) return notify(problem)
+    commit({ intent: next })
   }
   const replacer = useRef()
   replacer.current = replaceWith
@@ -529,6 +561,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     if (!isRaster(src)) return notify('Choose a PNG, JPEG, GIF, WebP, BMP or AVIF image.')
     const [previous, next] = await Promise.all([aspect(job.src), aspect(src)])
     if (!next) return notify('This image could not be read, so the screenshot was not replaced.')
+    if (!usableAspect(next))
+      return notify('This image is too narrow or too wide for a screenshot. Use a shape between 1:1000 and 1000:1.')
     applyReplacement.current(job, src, previous, next)
   }
   function related(o) {
@@ -905,6 +939,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     keepDraft,
     cancelDraft: () => setDraft(null),
     inspectorFocus,
+    commitIntent,
     showNotes: settings.notes !== false,
     promotable: !!promotable,
     promoteInk,

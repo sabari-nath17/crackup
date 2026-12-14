@@ -756,6 +756,8 @@ function LayerList({ E: e }) {
     </>
   )
 }
+// Stored ratios keep full precision. Only the display rounds.
+const shape = (n) => String(Math.round(n * 1000) / 1000)
 const platformNames = { web: 'Web', ios: 'iOS', android: 'Android', desktop: 'Desktop', other: 'Other' }
 // Screen metadata lives in project.intent, keyed by frame ID. Each field commit is one undo entry.
 function Screen({ E: e, frame }) {
@@ -846,12 +848,12 @@ function Screen({ E: e, frame }) {
       {screens[String(frame.id)]?.alignment && !screens[String(frame.id)].alignment.dismissed && (
         <div className="alignment-warning" role="status">
           <p>
-            The screenshot changed shape (aspect {screens[String(frame.id)].alignment.previous} →{' '}
-            {screens[String(frame.id)].alignment.next}). Check that annotations still line up.
+            The screenshot changed shape (aspect {shape(screens[String(frame.id)].alignment.previous)} →{' '}
+            {shape(screens[String(frame.id)].alignment.next)}). Check that annotations still line up.
           </p>
           <Button
             className="row"
-            onClick={() => e.commit({ intent: dismissAlignment(e.intent, frame.id) })}
+            onClick={() => e.commitIntent(dismissAlignment(e.intent, frame.id))}
           >
             Dismiss
           </Button>
