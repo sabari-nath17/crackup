@@ -209,11 +209,11 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   // The selected annotation (by ID) and a new annotation awaiting its action bar.
   const [ruleId, setRuleId] = useState(null)
   const returnTo = useRef(null)
-  const live = useRef({ alive: true, E: null })
+  const editorLive = useRef({ alive: true, E: null })
   useEffect(() => {
-    live.current.alive = true
+    editorLive.current.alive = true
     return () => {
-      live.current.alive = false
+      editorLive.current.alive = false
     }
   }, [])
   const [note, setNote] = useState(null),
@@ -1066,7 +1066,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   const E = {
     // The editor as of the latest render, or null once this project's editor
     // has gone. Asynchronous work commits through it, never a captured snapshot.
-    latest: () => (live.current.alive ? live.current.E : null),
+    latest: () => (editorLive.current.alive ? editorLive.current.E : null),
     readOnly,
     guest,
     stream: guest?.stream,
@@ -1180,7 +1180,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     screenImage,
     replaceImage,
   }
-  live.current.E = E
+  editorLive.current.E = E
   E.pad = usePadHost(E)
   const { state, ghost, events, hoverDot } = useCanvas(E)
   camera.live.dragging = () => state.drag != null || state.touch.size > 0
