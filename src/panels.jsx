@@ -55,6 +55,7 @@ import {
   MapPin,
   ArrowLeft,
   FileCode,
+  CheckCircle,
 } from 'lucide-react'
 import { B } from './ui'
 import { Scene } from './art'
@@ -86,6 +87,8 @@ import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from '.
 import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryPanel'
 // The compiler loads with its panel, so it stays out of the main bundle.
 const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default: m.CompilePanel })))
+// M7: Review panel loads lazily
+const ReviewPanel = lazy(() => import('./reviewPanel.jsx').then((m) => ({ default: m.ReviewPanel })))
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -1661,6 +1664,7 @@ export function Panel({ E: e }) {
     memory: 'Design memory',
     rule: 'Rule',
     compile: 'Compile',
+    review: 'Implementation Review',
   }
   return (
     <aside
@@ -1727,6 +1731,9 @@ export function Panel({ E: e }) {
                 </Row>
                 <Row icon={FileCode} onClick={() => go('compile')}>
                   Compile
+                </Row>
+                <Row icon={CheckCircle} onClick={() => go('review')}>
+                  Implementation Review
                 </Row>
                 <Toggle
                   label="Show annotations"
@@ -1921,6 +1928,11 @@ export function Panel({ E: e }) {
           </Suspense>
         )}
         {k === 'rule' && <RuleInspector E={e} />}
+        {k === 'review' && (
+          <Suspense fallback={<p className="review-note">Loading review…</p>}>
+            <ReviewPanel E={e} project={e.project} commit={e.commit} intent={e.intent} />
+          </Suspense>
+        )}
         {k === 'references' && (
           <>
             <ListTabs E={e} />
@@ -1985,4 +1997,4 @@ export function Panel({ E: e }) {
   )
 }
 
-export { Field, Pick, Row, Toggle, Chips }
+export { Field, Pick, Row, Toggle, Chips, ReviewPanel }
