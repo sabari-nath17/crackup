@@ -66,7 +66,9 @@ export function ReviewMode({ project, onSave, owner = false, onExit }) {
   }
   useEffect(() => {
     const key = (e) => {
-      if (e.target.matches?.('input,textarea,select') || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.target.matches?.('input,textarea,select,[contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return
+      // Backspace never navigates away from the review (WebKit goes back on it).
+      if (e.key === 'Backspace') e.preventDefault()
       if (e.key === 'ArrowRight' || e.key === 'PageDown') go(1)
       else if (e.key === 'ArrowLeft' || e.key === 'PageUp') go(-1)
     }
