@@ -55,6 +55,7 @@ import { MaskLayer, MaskExport } from './redactions' // M6
 import { addRedaction, setRedaction, removeRedaction, redactionBasis, staleRedactions, confirmRedactions } from './redact.ts' // M6
 import { RefLayer, LinkBar, ScreenHalos } from './refs'
 import { linkIndex, focusSet } from './references.ts'
+import { initBridge } from './bridge.js'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
@@ -364,6 +365,18 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     window.addEventListener('resize', match)
     return () => window.removeEventListener('resize', match)
   }, [remoteView])
+  // M10: extension bridge receiver. It reads the latest commit/notify through a ref,
+  // so a capture that arrives late still commits against the latest state.
+  const bridgeApi = useRef()
+  bridgeApi.current = { commit, notify, getState: latest }
+  useEffect(() => {
+    if (guest) return
+    return initBridge({
+      commit: (fn) => bridgeApi.current.commit(fn),
+      notify: (m) => bridgeApi.current.notify(m),
+      getState: () => bridgeApi.current.getState(),
+    })
+  }, [guest])
   useEffect(() => {
     if (guest) return
     let width = canvas.current.clientWidth

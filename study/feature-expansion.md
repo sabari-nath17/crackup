@@ -547,6 +547,32 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **Integration** (integrator). `reviews` joins `isCanonical`'s list checks. Guest decisions (M12 `intent.reviews`) and implementation verdicts (M7 `intent.verifications`) stay separate: a guest approval never writes `annotation.status`, and a verdict never touches the guest thread (`tests/integration.test.mjs`). The review stage bakes masks with `MaskExport`, as exports do, since a guest is outside the team. Review mode is local only, so it is not an export: a stale mask (M6) does not block it, but it is drawn where it is. The M7 panel and the guest view share the `.review-text` class, which styles the same annotation text in both.
 
+## Milestone 10 contract
+
+**Package.** `extension/` is Manifest V3. Permissions: `activeTab`, `scripting`, `storage`. Required hosts: `http://localhost/*`, `http://127.0.0.1/*`. Optional hosts: `https://*/*`, `http://*/*`, requested on demand (responsive capture). One static content script, `content/relay.js`, on localhost, 127.0.0.1 and the hosted app. Page helpers (`content/page.js`, `lib/meta.js`) are injected on demand with `chrome.scripting`. No `tabs`, `history`, `cookies`, `debugger` or `<all_urls>`.
+
+**Flow.** Popup chooses a mode and messages the background worker, which owns the capture (the popup closes when the page takes focus), stores one pending capture and opens `review/review.html`. Review shows the image and cleaned metadata, rendered with `textContent` only. Send delivers to a Crackup tab that registered itself through the relay.
+
+**Wire format (v1).** `{ v: 1, mode, group, linked, captures: [{ image, imageSize, label?, metadata }] }`. `metadata` is `{ url, route, title, viewport:{width,height}, dpr, theme, timestamp, elements[] }`. An element is `{ sel, tag, role, box:[x,y,w,h] (0..1 of the captured image), px, styles{color,background,font,size,weight,line,padding,margin,radius,display,position}, parent{tag,display,direction,columns}, text?, label?, testid?, type?, attrs?:[[name,value]], sensitive? }`. At most 40 elements and 10 captures.
+
+**Pairing.** The app posts `{app:'crackup', type:'bridge-ready', nonce}` (32 hex, `crypto.getRandomValues`) to its own origin. The relay accepts it only from `event.source === window` and `event.origin === location.origin`, and echoes the nonce with `{type:'capture', source:'crackup-extension', id, nonce, payload}`. The app accepts only the same source and origin and the exact nonce, runs one capture at a time, and answers with `{type:'bridge-result', id, ok, message}`. The nonce authenticates the extension to the app and stops other frames, windows and origins. It is visible to scripts on the Crackup page itself, which are trusted.
+
+**Validation.** `validatePayload` (`src/bridge.js`) checks version and mode, 1 to 10 captures, raster image by magic bytes (`isRaster`) and size, decodes it for the real dimensions, then whitelists every metadata field, bounds every number, drops anything that is not a known key, and replaces `url(` and `javascript:` in every string, because the intent data guard refuses them. The app strips again: a form control or `sensitive` element keeps geometry and styles only.
+
+**Commit.** `planCapture(state, payload, choice)` runs inside `commit(fn)` on the latest state. It adds frames and images beside existing work, calls `ensureScreens` for SCR codes, sets each screen's `route`, `viewport`, `theme`, `platform`, `name` and `notes`, and writes `intent.extensionCaptures[frameId]`. `commit` runs `applyIntent`, so the survival invariant, budget and re-import rule apply. One capture is one undo step. Without `intent` (read-only, opaque or guest) the capture is refused.
+
+**Schema addition.** `intent.extensionCaptures: { [frameId]: { source:'extension', mode, captured, step?, label?, url, route, title, viewport, dpr, theme, elements[], image:{w,h} } }`. It is an unknown v1 field, so it rides the existing extra-field path and its `limits.extra` budget (20,000 entries). The bridge keeps it under 14,000 entries by storing a capture without `elements` when needed (the user is told), and prunes records whose screen was deleted. No `schemaVersion` bump. **Integrator:** promote it to a typed field (validate shape in `validIntent`, add it to `preserves`) when bumping the version. Until then `preserves` treats it as opaque extra data.
+
+**Groups and flows.** Responsive and sequential captures create one `intent.groups` entry. A sequential flow also sets `frame.link` from each step to the next.
+
+**Revisions (M7).** The base has no revision UI, only the reserved `intent.revisions` list. For a single capture whose route matches a live screen the app asks: **Send as new revision for review**, **Add as a new screen** or **Cancel**. A revision is `{ id, code:'REV-nnn', screen: frameId, source:'extension', status:'pending', image: itemId, created, capture }`, with `seq.REV` advanced, and the image is a `hidden: true` image item with `revisionOf: frameId` (so it is stored, deduplicated and round-trips like any layer). M7 should read `status:'pending'` entries as awaiting review, and may move the image into its own typed field.
+
+**Known limits.** Full page uses scroll-and-stitch, so fixed or sticky headers repeat and lazy content may be missing; it is capped at 12,000 CSS px. Responsive reopens the page in popup windows (see README). Element and region pick only what is visible. The screenshot pixels are not redacted. A localhost page that announces itself like Crackup would be listed as a target; the review page shows the target's origin and title.
+
+**Shared files touched.** `src/main.jsx` (about 10 lines, `// M10`: import and one effect that reads commit and notify through a ref). `src/bridge.js`, `extension/` and the two test files are owned by M10. `src/intent.ts` is not touched.
+
+**Tests.** `tests/extension.test.mjs` (32): the real `extension/lib/meta.js` in a vm against a mock DOM (selectors, sensitive fields, text, URL cleaning, normalization), and the real `src/bridge.js` (hostile payloads, survival invariant, `.crackup` round trip, revisions, groups, budget, pruning, message receiver with forged messages). `tests/extension.spec.js` (8, Chromium only) loads the unpacked extension and covers the manifest, the popup, a reviewed viewport capture through undo, redo, reload and a file round trip, the revision choice, forged messages, full page, element, region, delayed, sequential and responsive.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -564,6 +590,6 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 7 | Done (finished and verified in worktree m7-review, branch sabari-nath17/m7-review) | 2b556d3, 0d27291, 7571589, 8514251 |
 | 8 | Done, awaiting review | see worker report |
 | 9 | Planned. Component and state link-target editing deferred from M3. | |
-| 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
+| 10 | Done. Rebuilt and verified in the follow-up worker; see the M10 contract. | f7575b2, 7e94800, then the verification commits |
 | 11 | Planned | |
 | 12 | Done. Canvas Tab stops, optional Focus dimming and the phone link-popover layout still deferred from M3. | see the M12 report |
