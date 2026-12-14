@@ -83,7 +83,11 @@ test.beforeAll(async () => {
 test.afterAll(async () => safari?.close())
 
 for (const [name, viewport] of sizes.slice(1)) {
-  test('pad ' + name + ': the mode bar clears the tools and every target is tappable', async ({ browser }) => {
+  test('pad ' + name + ': the mode bar clears the tools and every target is tappable', async ({ browser, browserName }) => {
+    // The pad is always Playwright WebKit. In the WebKit project the Mac would be
+    // WebKit too, and two Playwright WebKit instances do not pair (pad.spec pairs
+    // across engines for the same reason). The Chrome project runs this audit.
+    test.skip(browserName === 'webkit', 'needs a Chrome Mac beside the WebKit pad')
     test.setTimeout(120000)
     const ctx = await browser.newContext({ viewport: { width: 1340, height: 900 } })
     const mac = await ctx.newPage()
