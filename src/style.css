@@ -1834,6 +1834,10 @@ g[data-note].hl-override {
     min-height: 40px;
   }
 }
+.compile-issues.stale,
+.compile-preview pre.stale {
+  opacity: 0.55;
+}
 
 /* M7: Review panel styles */
 .review-panel {

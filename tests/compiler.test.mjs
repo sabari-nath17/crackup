@@ -181,7 +181,8 @@ test('every mode scopes as the spec says', () => {
   // Rules: design memory only.
   const rules = compile(p, { mode: 'rules' })
   assert.deepEqual(scope(rules), { screens: [], changes: [], preserve: [] })
-  assert.deepEqual(rules.intent.designRules.rules.map((r) => r.code), ['RUL-001', 'RUL-002', 'RUL-003', 'RUL-007', 'RUL-008', 'RUL-009'])
+  // Project-wide memory only: no screen, region or component rules.
+  assert.deepEqual(rules.intent.designRules.rules.map((r) => r.code), ['RUL-001', 'RUL-002', 'RUL-003'])
   assert.deepEqual(rules.intent.designRules.avoid.map((r) => r.code), ['RUL-006'])
   // Reserved modes: one clear error, never a throw.
   for (const m of ['component', 'motion']) {
@@ -247,7 +248,7 @@ test('byte-identical output: a pinned hash, and the same bytes for shuffled inpu
   const at = compile(fixture(), { mode: 'project', now: Date.UTC(2026, 11, 15) })
   assert.match(at.files['intent.json'], /"generated": "2026-12-15T00:00:00.000Z"/)
 })
-const PINNED = 'bdcee189a65b224b2d61164cd3c0dc6406a06f8f23d37c9d88c677f52fcc2ce7'
+const PINNED = '4443236ce08f83f322d248cfe0a7356e5c6f0e139b3d1e3eff7ec92d720b9c99'
 
 test('traceability: every code appears in all three files', () => {
   for (const mode of ['project', 'screen', 'responsive', 'quick', 'rules']) {
@@ -347,9 +348,13 @@ test('compile never mutates the project', () => {
 
 test('output size is bounded, and a large project compiles in under a second', async () => {
   const p = fixture()
+  // Past the limit, every file carries the error and nothing else of the scope.
   const r = compile(p, { mode: 'project', maxFileBytes: 2000 })
   assert.ok(codes(r.errors).some((c) => c.startsWith('E-OUTPUT-TOO-LARGE')))
-  assert.ok(Object.values(r.files).every((f) => f.length <= 2000))
+  assert.ok(r.intent.issues.some((i) => i.code === 'E-OUTPUT-TOO-LARGE'))
+  assert.deepEqual([r.intent.changes, r.intent.targets], [[], []])
+  for (const f of Object.values(r.files)) assert.ok(f.includes('E-OUTPUT-TOO-LARGE'))
+  assert.equal(r.ready, false)
   // 5,000 rules and 2,000 annotations on 50 screens.
   const frames = Array.from({ length: 50 }, (_, n) => frame('s' + n, n * 500))
   const intent = {
@@ -380,4 +385,275 @@ test('output size is bounded, and a large project compiles in under a second', a
   assert.ok(out.files['intent.json'].length < 8_000_000)
   // Without Worker (Node), the client compiles synchronously with the same result.
   assert.equal(sha(await compileAsync(big, { mode: 'project' })), sha(out))
+})
+
+// Milestone 5 review, round 1.
+const { setAcks, applyIntent, ruleChain, toWorld, canonicalIntent } = await import('../src/intent.ts')
+const { readProject } = await import('../src/io.js')
+const { createCode, exchange } = await import('../src/cloud.js')
+const vfix = () => ({
+  id: 'v',
+  name: 'Variants',
+  updated: 1,
+  items: [frame('home', 0), frame('phone', 480, { w: 360 }), frame('detail', 900), image('art', 1350, 120), image('other', 1500, 120)],
+  intent: {
+    ...emptyIntent(),
+    seq: { ...emptyIntent().seq, SCR: 3, ANN: 5, REF: 2, RUL: 6 },
+    screens: {
+      home: { code: 'SCR-001', route: '/home', breakpoint: 'desktop' },
+      phone: { code: 'SCR-002', route: '/phone', breakpoint: 'mobile', variantOf: 'home' },
+      detail: { code: 'SCR-003', route: '/detail' },
+    },
+    annotations: [
+      ann('focus', 'ANN-001', 'home', [0.1, 0.1, 0.1, 0.1]),
+      ann('protect', 'ANN-002', 'home', [0.3, 0.3, 0.2, 0.2], { action: 'Preserve' }),
+      ann('away', 'ANN-003', 'detail', [0.2, 0.2, 0.2, 0.2]),
+      ann('mobile', 'ANN-004', 'phone', [0.2, 0.1, 0.1, 0.1], { status: 'reopened' }),
+      ann('go', 'ANN-005', 'detail', [0.5, 0.5, 0.1, 0.1], { action: 'Connect' }),
+    ],
+    references: [
+      { id: 'r', code: 'REF-001', item: 'art', kind: 'image', title: 'Art' },
+      { id: 'r2', code: 'REF-002', item: 'other', kind: 'image', title: 'Other' },
+    ],
+    links: [
+      { id: 'l', ref: 'r', target: { kind: 'screen', id: 'home' }, adopt: ['colors', 'layout'], scope: 'variants' },
+      { id: 'l2', ref: 'r2', target: { kind: 'screen', id: 'detail' }, adopt: ['layout'] },
+    ],
+    rules: {
+      a: rule('a', 'RUL-001'),
+      b: rule('b', 'RUL-002', { key: 'specific', scope: { level: 'screen', target: 'home' } }),
+      c: rule('c', 'RUL-003', { key: 'specific', value: '12px', scope: { level: 'screen', target: 'home' } }),
+      d: rule('d', 'RUL-004', { key: 'region', scope: { level: 'region', target: 'away' } }),
+      e: rule('e', 'RUL-005', { key: 'internal', scope: { level: 'component', target: 'company-cmp-internal-77' } }),
+      f: rule('f', 'RUL-006', { key: 'detail', scope: { level: 'screen', target: 'detail' } }),
+    },
+  },
+})
+
+test('review 1: inherited dependencies count, through variant scope, inherited rules and raw evidence', () => {
+  const p = vfix()
+  p.items = p.items.filter((o) => o.id !== 'art') // REF-001's image is gone
+  for (const id of ['home', 'phone']) {
+    const r = compile(p, { mode: 'screen', screens: [id] })
+    assert.ok(codes(r.errors).some((c) => c.startsWith('E-BROKEN-REFERENCE:REF-001')), id)
+    // The base screen's same-level rule conflict reaches its variant too.
+    assert.ok(codes(r.warnings).includes('W-RULE-CONFLICT:RUL-002,RUL-003'), id)
+    assert.equal(r.ready, false, id)
+  }
+  // A dangling link in a read-only file keeps its diagnostic.
+  const q = vfix()
+  q.intent.references = q.intent.references.filter((r) => r.id !== 'r')
+  const r = compile(q, { mode: 'screen', screens: ['home'], acknowledged: ['W-READ-ONLY-INTENT:'] })
+  assert.ok(codes(r.warnings).includes('W-READ-ONLY-INTENT'))
+  assert.ok(codes(r.errors).includes('E-BROKEN-REFERENCE:SCR-001'))
+  assert.equal(r.ready, false)
+})
+
+test('review 2: no code outside the computed scope appears in any file, in any mode', () => {
+  const p = vfix()
+  const view = canonicalIntent(p)
+  const all = new Set([
+    ...Object.values(view.screens).map((s) => s.code),
+    ...view.annotations.map((a) => a.code),
+    ...view.references.map((r) => r.code),
+    ...Object.values(view.rules).map((r) => r.code),
+  ])
+  const byId = (id) => view.screens[id]?.code
+  const note = (id) => view.annotations.find((a) => a.id === id)
+  // The scope, from the spec, independently of the compiler.
+  const scopeFor = (mode, opts) => {
+    let S = []
+    if (mode === 'quick') S = [...new Set(opts.selection.map((id) => note(id).screen))]
+    else if (mode === 'screen') S = opts.screens
+    else if (mode === 'responsive') S = ['home', 'phone']
+    else if (mode === 'project' || mode === 'revision') S = ['home', 'phone', 'detail']
+    const N =
+      mode === 'quick'
+        ? [...opts.selection, ...view.annotations.filter((a) => a.action === 'Preserve' && S.includes(a.screen)).map((a) => a.id)]
+        : view.annotations.filter((a) => S.includes(a.screen)).map((a) => a.id)
+    const tiers = new Set(mode === 'rules' ? ['project:'] : [])
+    for (const id of S) for (const t of ruleChain(p, view, { kind: 'screen', id })) for (const k of t) tiers.add(k)
+    for (const id of N) tiers.add('region:' + id)
+    const reach = (l) =>
+      l.target.kind === 'screen' ? S.includes(l.target.id) || (l.scope === 'variants' && S.some((s) => view.screens[s]?.variantOf === l.target.id)) : N.includes(l.target.id)
+    const allowed = new Set([
+      ...S.map(byId),
+      // Screens the scope resolves through (a variant's base) are named by code.
+      ...[...tiers].filter((k) => k.startsWith('screen:')).map((k) => byId(k.slice(7))),
+      ...N.map((id) => note(id).code),
+      ...view.links.filter(reach).map((l) => view.references.find((r) => r.id === l.ref).code),
+      ...Object.values(view.rules)
+        .filter((r) => tiers.has(r.scope.level + ':' + (r.scope.target || '')))
+        .map((r) => r.code),
+    ])
+    return allowed
+  }
+  const cases = [
+    ['quick', { selection: ['focus'] }],
+    ['screen', { screens: ['home'] }],
+    ['screen', { screens: ['phone'] }],
+    ['screen', { screens: ['detail'] }],
+    ['responsive', { screens: ['phone'] }],
+    ['project', {}],
+    ['revision', {}],
+    ['rules', {}],
+  ]
+  for (const [mode, opts] of cases) {
+    const r = compile(p, { mode, ...opts })
+    const allowed = scopeFor(mode, opts)
+    for (const c of all)
+      if (!allowed.has(c))
+        for (const [n, f] of Object.entries(r.files)) assert.ok(!new RegExp('\\b' + c + '\\b').test(f), mode + ' ' + JSON.stringify(opts) + ': ' + c + ' leaks into ' + n)
+    for (const f of Object.values(r.files)) assert.doesNotMatch(f, /company-cmp-internal-77/)
+  }
+  // Quick and screen on the base never describe the phone variant.
+  for (const mode of ['quick', 'screen']) {
+    const r = compile(p, { mode, screens: ['home'], selection: ['focus'] })
+    assert.deepEqual(r.intent.responsive, [])
+    assert.doesNotMatch(r.files['intent.json'], /SCR-002/)
+  }
+  // An explicit project selection of screens that do not exist is no scope, not everything.
+  const stale = compile(p, { mode: 'project', screens: ['stale-screen'] })
+  assert.deepEqual(stale.intent.targets, [])
+  assert.ok(codes(stale.errors).includes('E-NO-SCOPE'))
+})
+
+test('review 3: triggers use the hotspot geometry, rotation included; a boundary pin is not inside', () => {
+  const at = { x: 25, y: 50 }
+  const base = (home, hot, notes) => ({
+    id: 't',
+    name: 'T',
+    updated: 1,
+    items: [home, frame('detail', 900), { id: 'hot', type: 'rect', name: 'Hot', x: hot.x - 8, y: hot.y - 8, w: 16, h: 16, link: 'detail' }],
+    intent: { ...emptyIntent(), screens: { home: { code: 'SCR-001' }, detail: { code: 'SCR-003' } }, annotations: notes },
+  })
+  // A pin far from the only hotspot is not satisfied by it.
+  let r = compile(base(frame('home', 0), at, [ann('pin', 'ANN-001', 'home', [0.9, 0.9, 0, 0], { action: 'Connect' })]), { mode: 'screen', screens: ['home'] })
+  assert.ok(codes(r.warnings).includes('W-UNDEFINED-TRIGGER:ANN-001'))
+  assert.deepEqual(r.intent.changes[0].interaction.navigatesTo, [])
+  // A pin on the hotspot is.
+  r = compile(base(frame('home', 0), at, [ann('pin', 'ANN-001', 'home', [25 / 400, 50 / 800, 0, 0], { action: 'Connect' })]), { mode: 'screen', screens: ['home'] })
+  assert.deepEqual(r.intent.changes[0].interaction.navigatesTo, ['SCR-003'])
+  assert.match(r.files['acceptance-criteria.md'], /navigates to SCR-003/)
+  // On a rotated screen, a hotspot drawn over the region satisfies it.
+  const turned = frame('home', 0, { w: 400, h: 600, rotation: 90 })
+  const seen = toWorld({ x: 25, y: 50 }, turned)
+  r = compile(base(turned, seen, [ann('box', 'ANN-001', 'home', [0.04, 0.07, 0.1, 0.1], { action: 'Connect' })]), { mode: 'screen', screens: ['home'] })
+  assert.ok(!codes(r.warnings).some((c) => c.startsWith('W-UNDEFINED-TRIGGER')))
+  assert.deepEqual(r.intent.changes[0].interaction.navigatesTo, ['SCR-003'])
+  // A pin exactly on a protected region's edge is not inside it.
+  r = compile(base(frame('home', 0), at, [ann('edge', 'ANN-001', 'home', [0.1, 0.2, 0, 0]), ann('keep', 'ANN-002', 'home', [0.1, 0.1, 0.3, 0.3], { action: 'Preserve' })]), {
+    mode: 'screen',
+    screens: ['home'],
+  })
+  assert.ok(!codes(r.warnings).some((c) => c.startsWith('W-PROTECTED-OVERLAP')))
+})
+
+test('review 5: printable output does not depend on layer order', () => {
+  const plainSketch = { id: 'x', name: 'Old', updated: 1, items: [frame('home', 0), frame('detail', 500)] }
+  const a = compile(plainSketch, { mode: 'project' })
+  const b = compile({ ...plainSketch, items: [...plainSketch.items].reverse() }, { mode: 'project' })
+  assert.equal(sha(a), sha(b))
+  assert.deepEqual(a.intent.targets.map((t) => [t.screenId, t.name]), [['SCR-001', 'Home'], ['SCR-002', 'Detail']])
+  // Nested frames of equal size both holding an unlinked reference: one owner, whatever the order.
+  const nested = {
+    id: 'n',
+    name: 'N',
+    updated: 1,
+    items: [frame('home', 0), frame('inner', 20, { w: 110, h: 160 }), frame('twin', 20, { w: 110, h: 160 }), image('loose', 40, 40, { w: 20, h: 20 })],
+    intent: { ...emptyIntent(), screens: { home: { code: 'SCR-001' }, inner: { code: 'SCR-002' }, twin: { code: 'SCR-003' } }, references: [{ id: 'r', code: 'REF-001', item: 'loose', kind: 'image' }] },
+  }
+  for (const s of ['home', 'inner', 'twin']) {
+    const x = compile(nested, { mode: 'screen', screens: [s] })
+    const y = compile({ ...nested, items: [...nested.items].reverse() }, { mode: 'screen', screens: [s] })
+    assert.equal(sha(x), sha(y), s)
+  }
+})
+
+test('review 6: every distinct conflict is kept, and every code an issue names is traced', () => {
+  const p = vfix()
+  p.intent.links.push({ id: 'l3', ref: 'r2', target: { kind: 'screen', id: 'home' }, adopt: ['colors', 'layout'] })
+  const r = compile(p, { mode: 'screen', screens: ['home'] })
+  const conflicts = r.warnings.filter((w) => w.code === 'W-LINK-CONFLICT')
+  assert.equal(conflicts.length, 2)
+  assert.deepEqual(conflicts.map((w) => w.key).sort(), ['W-LINK-CONFLICT:REF-001,REF-002,SCR-001:colors.same', 'W-LINK-CONFLICT:REF-001,REF-002,SCR-001:layout.same'])
+  // An unlinked reference named only by a warning is traced in the criteria.
+  const q = { id: 'q', name: 'Q', updated: 1, items: [frame('home', 0), image('loose', 30, 50)], intent: { ...emptyIntent(), screens: { home: { code: 'SCR-001' } }, references: [{ id: 'r', code: 'REF-001', item: 'loose', kind: 'image' }] } }
+  const u = compile(q, { mode: 'screen', screens: ['home'] })
+  for (const f of Object.values(u.files)) assert.ok(f.includes('REF-001'))
+  for (const i of [...r.errors, ...r.warnings]) for (const c of i.refs) assert.ok(r.files['acceptance-criteria.md'].includes(c), c)
+})
+
+test('review 7: a Worker that cannot even be constructed falls back to the main thread', async () => {
+  const p = fixture()
+  const want = compile(p, { mode: 'project' })
+  globalThis.Worker = class {
+    constructor() {
+      throw new DOMException('Worker initialization disabled', 'SecurityError')
+    }
+  }
+  try {
+    const got = await compileAsync(p, { mode: 'project' }, { threshold: 0 })
+    assert.equal(sha(got), sha(want))
+    assert.equal(sha(await compileAsync(p, { mode: 'project' }, { threshold: 0 })), sha(want))
+  } finally {
+    delete globalThis.Worker
+  }
+})
+
+test('review 8: limits in UTF-8 bytes, the error in intent.issues, and an invalid time reported, not thrown', () => {
+  const p = vfix()
+  p.intent.annotations[0].text = '界'.repeat(340)
+  const out = compile(p, { mode: 'quick', selection: ['focus'] })
+  const chars = Math.max(...Object.values(out.files).map((f) => f.length))
+  const capped = compile(p, { mode: 'quick', selection: ['focus'], maxFileBytes: chars })
+  assert.ok(codes(capped.errors).includes('E-OUTPUT-TOO-LARGE'))
+  assert.ok(capped.intent.issues.some((i) => i.code === 'E-OUTPUT-TOO-LARGE'))
+  assert.ok(JSON.parse(capped.files['intent.json']).issues.some((i) => i.code === 'E-OUTPUT-TOO-LARGE'))
+  const roomy = compile(p, { mode: 'quick', selection: ['focus'], maxFileBytes: Math.max(...Object.values(out.files).map((f) => Buffer.byteLength(f))) })
+  assert.ok(!codes(roomy.errors).includes('E-OUTPUT-TOO-LARGE'))
+  for (const now of [NaN, Infinity, 9e15, 'soon']) {
+    const r = compile(p, { mode: 'project', now })
+    assert.ok(codes(r.warnings).includes('W-INVALID-TIMESTAMP'), String(now))
+    assert.doesNotMatch(r.files['intent.json'], /generated/)
+  }
+  assert.match(compile(p, { mode: 'project', now: 0 }).files['intent.json'], /"generated": "1970-01-01T00:00:00.000Z"/)
+})
+
+test('review 9: bidi controls are made visible in Markdown and reported in JSON', () => {
+  const p = vfix()
+  p.intent.annotations[0].text = 'Total ‮no ⁦x⁩ here'
+  const r = compile(p, { mode: 'quick', selection: ['focus'] })
+  for (const f of ['instructions.md', 'acceptance-criteria.md']) {
+    assert.doesNotMatch(r.files[f], /[‪-‮⁦-⁩]/)
+    assert.match(r.files[f], /\(U\+202E\)/)
+  }
+  assert.ok(r.intent.issues.some((i) => i.code === 'W-BIDI-CONTROL' && i.refs.includes('ANN-001')))
+  // JSON keeps the text as data, unchanged.
+  assert.equal(r.intent.changes[0].instruction, p.intent.annotations[0].text)
+})
+
+test('review 9: acknowledgements persist in intent, through the guard, file and cloud', async () => {
+  const p = vfix()
+  const opened = await readProject(new Blob([JSON.stringify(p)]))
+  const first = compile(opened, { mode: 'screen', screens: ['home'] })
+  const keys = first.warnings.map((w) => w.key)
+  assert.ok(keys.length > 0)
+  const applied = applyIntent(opened, setAcks(opened.intent, [...keys, 'not a key']))
+  assert.equal(applied.ok, true)
+  assert.deepEqual(applied.intent.acks, [...keys].sort())
+  const saved = { ...opened, intent: applied.intent }
+  const fromFile = await readProject(new Blob([JSON.stringify(saved)]))
+  assert.deepEqual(fromFile.intent.acks, applied.intent.acks)
+  let sealed
+  globalThis.fetch = async (_, { method, body }) =>
+    method === 'PUT' ? ((sealed = body), new Response(null, { status: 204, headers: { 'X-Revision': '1' } })) : new Response(sealed, { headers: { 'X-Revision': '1' } })
+  const code = createCode()
+  await exchange({ code }, 'PUT', [saved])
+  const fromCloud = (await exchange({ code }, 'GET')).projects[0]
+  assert.deepEqual(fromCloud.intent.acks, applied.intent.acks)
+  const again = compile(fromCloud, { mode: 'screen', screens: ['home'] })
+  assert.ok(again.warnings.every((w) => w.acknowledged))
+  // Clearing them removes the field.
+  assert.equal(setAcks(applied.intent, []).acks, undefined)
 })
