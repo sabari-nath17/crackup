@@ -43,8 +43,10 @@ export const actions = [
   'Question',
 ] as const
 export const priorities = ['low', 'normal', 'high'] as const
-export const statuses = ['open', 'in_review', 'approved', 'reopened'] as const
+export const statuses = ['open', 'in_review', 'approved', 'reopened', 'needs_adjustment'] as const
 export const scopes = ['visual', 'layout', 'logic', 'accessibility'] as const
+// M7: Verification results for implementation review.
+export const verificationResults = ['approved', 'needs_adjustment', 'reopened'] as const
 // Suggested property chips. Custom properties match propertyPattern.
 export const properties = [
   'layout',
@@ -148,6 +150,7 @@ export type LinkScope = (typeof linkScopes)[number]
 export type RuleLevel = (typeof ruleLevels)[number]
 export type RuleCategory = (typeof ruleCategories)[number]
 export type RuleStatus = (typeof ruleStatuses)[number]
+export type VerificationResult = (typeof verificationResults)[number]
 /** A design decision. `scope.target` is '' at project level, a group ID, a
  * frame ID (screen), an annotation ID (region) or a reserved component,
  * instance or state ID. Negative rules (category `negative`) carry free text in
@@ -256,6 +259,27 @@ export interface Annotation {
   created: number
   updated: number
 }
+/** M7: A screen revision for implementation review. The image is a data URL
+ * validated as a raster format. Revisions are stored in intent.revisions and
+ * create `supersedes` edges to their screen. */
+export interface Revision {
+  id: string
+  code: string
+  screen: string
+  image: string
+  created: number
+  note?: string
+}
+/** M7: A verification record for an annotation's implementation status. Stored
+ * in intent.verifications and creates `verifies` edges from verification to annotation. */
+export interface Verification {
+  id: string
+  annotation: string
+  revision: string
+  result: VerificationResult
+  note?: string
+  created: number
+}
 export interface Entity {
   id?: string
   code?: string
@@ -273,6 +297,7 @@ export interface Intent {
   components: Entity[]
   groups: Group[]
   redactions: Entity[]
+  verifications: Verification[]
   // v1 extension fields are kept within limits.extra.
   [extension: string]: unknown
 }
@@ -353,6 +378,7 @@ const known = new Set([
   'annotations',
   'references',
   'links',
+  'verifications',
   ...Object.keys(entityLists),
   ...plainLists,
 ])
@@ -370,6 +396,7 @@ export const emptyIntent = (): Intent => ({
   components: [],
   groups: [],
   redactions: [],
+  verifications: [],
 })
 
 const plain = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -1894,6 +1921,30 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
       if (e.via) data.via = e.via
       if (r.crop) data.crop = [...r.crop]
       push('references', from, to, data)
+    }
+  }
+  // M7: supersedes edges from revisions to screens
+  if (want('supersedes')) {
+    for (const r of intent.revisions) {
+      if (!r || !r.id || !r.code) continue
+      const rev = r as Revision
+      if (!rev.screen || !live.has(rev.screen)) continue
+      const from: End = { kind: 'revision', id: rev.id, code: rev.code }
+      push('supersedes', from, screen(rev.screen), { image: rev.image, note: rev.note, created: rev.created })
+    }
+  }
+  // M7: verifies edges from verifications to annotations
+  if (want('verifies')) {
+    const annots = new Map(intent.annotations.map((a) => [a.id, a]))
+    for (const v of intent.verifications) {
+      if (!v || !v.id || !v.annotation) continue
+      const a = annots.get(v.annotation)
+      if (!a || a.orphaned) continue
+      const from: End = { kind: 'revision', id: v.revision }
+      const to: End = a.code
+        ? { kind: 'annotation', id: a.id, code: a.code }
+        : { kind: 'annotation', id: a.id }
+      push('verifies', from, to, { result: v.result, note: v.note, created: v.created })
     }
   }
   const match = (v: string, kind: EndpointKind, id?: Id, k?: EndpointKind) =>
