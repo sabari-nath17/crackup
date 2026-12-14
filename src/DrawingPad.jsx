@@ -13,38 +13,101 @@ import {
   Layers,
   Library,
   PanelsTopLeft,
+  Expand,
+  Shrink,
+  ClipboardPaste,
+  RotateCw,
 } from 'lucide-react'
+import { fullscreenHint, fullscreenSupported, installed, toggleFullscreen, useFullscreen } from './fullscreen'
 import { restoreImage, studioQueue } from './padEdits'
-import { connectPad } from './padLink'
+import { connectPad, mismatch, pairingCode } from './padLink'
+import { padStats } from './padStats'
 import { validateProject } from './io'
 import { Scene, Scenery, Item, LiveInk } from './art'
 import { useCanvas } from './input'
-import { useCamera, matrix, gridStyle } from './camera'
+import { useCamera, matrix, gridStyle, followView } from './camera'
 import { penTools, purple, clamp } from './model'
 import { initialStyle } from './toolStyle'
 
 const empty = { items: [], settings: { step: 20, background: '#faf9ff' } }
+const gutter = 12
 export function DrawingPad({ secret, Editor }) {
   // Opening another invitation in the same Safari tab can be a fragment-only
   // navigation. Dispose the previous session and start with an empty mirror.
-  const [key, setKey] = useState(secret)
+  const [key, setKey] = useState({ secret, n: 0 })
   useEffect(() => {
     const next = () => {
-      if (location.hash.startsWith('#pad=')) setKey(location.hash.slice(5))
+      if (location.hash.startsWith('#pad=')) setKey((k) => ({ secret: location.hash.slice(5), n: k.n + 1 }))
     }
     window.addEventListener('hashchange', next)
     return () => window.removeEventListener('hashchange', next)
   }, [])
-  return <Session key={key} secret={key} Editor={Editor} />
+  // A pasted link connects at once: the paste was the confirming tap.
+  const pair = (code) => setKey((k) => ({ secret: code, n: k.n + 1, auto: true }))
+  return <Session key={key.n} secret={key.secret} auto={key.auto} Editor={Editor} pair={pair} />
 }
 
-function Session({ secret, Editor }) {
+function Entry({ pair }) {
+  const [text, setText] = useState('')
+  const [error, setError] = useState('')
+  const submit = (value) => {
+    const code = pairingCode(value)
+    if (code) pair(code)
+    else setError('Paste the whole pairing link from the Mac.')
+  }
+  return (
+    <form
+      className="pad-entry"
+      onSubmit={(e) => {
+        e.preventDefault()
+        submit(text)
+      }}
+    >
+      <input
+        aria-label="Pairing link"
+        placeholder="Paste the pairing link"
+        value={text}
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        onChange={(e) => {
+          setText(e.target.value)
+          setError('')
+        }}
+      />
+      {navigator.clipboard?.readText && (
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const value = await navigator.clipboard.readText()
+              setText(value)
+              submit(value)
+            } catch {
+              setError('Allow paste, or long-press the field and choose Paste.')
+            }
+          }}
+        >
+          <ClipboardPaste size={18} />
+          Paste link
+        </button>
+      )}
+      <button className="pair-action" type="submit" disabled={!text.trim()}>
+        Connect to Mac
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  )
+}
+
+function Session({ secret, auto, Editor, pair }) {
   const [status, setStatus] = useState({ phase: 'idle' })
   const [scene, setScene] = useState(empty)
   const [view, setView] = useState()
   const [ack, setAck] = useState(0)
   const [studio, openStudio] = useState(null)
   const [message, setMessage] = useState('')
+  const [stalled, setStalled] = useState(false)
   const link = useRef({
     seq: 0,
     tools: { finger: true, penOnly: false, palmGuard: true, eraseObjects: false },
@@ -52,16 +115,23 @@ function Session({ secret, Editor }) {
   const notify = (text) => {
     clearTimeout(link.timer)
     setMessage(text)
-    link.timer = setTimeout(() => setMessage(''), 3500)
+    link.timer = setTimeout(() => setMessage(''), 3500 + Math.max(0, text.length - 60) * 40)
   }
+  link.notify = notify
   useEffect(
     () => () => {
       clearTimeout(link.timer)
       link.stop?.()
+      link.stats?.stop()
     },
     [link],
   )
+  useEffect(() => {
+    if (auto && secret && !link.stop) join()
+  }, [])
   function join() {
+    // Read ?paddiag before the address is cleaned up below.
+    link.stats ??= padStats()
     // Avoid retaining a spent key in browser history. The pad never opens
     // the local project database or requests a cloud account.
     history.replaceState(null, '', location.pathname + '#pad')
@@ -70,8 +140,19 @@ function Session({ secret, Editor }) {
     link.stream = (type, d) => {
       // Only the live preview uses samples in Studio. The editor sends the final
       // geometry as a single undoable edit, including partial erase and shapes.
-      if (type === 'finish' || type === 'cancel') return link.send?.({ type: 'cancel' })
+      if (type === 'finish' || type === 'cancel') {
+        link.frame = cancelAnimationFrame(link.frame)
+        return link.send?.({ type: 'cancel' })
+      }
       if (d.tool === 'eraser') return
+      if (type === 'move') {
+        link.frame ??= requestAnimationFrame(() => {
+          link.frame = null
+          if (d.sent < d.points.length) link.stream('flush', d)
+        })
+        return
+      }
+      if (type === 'flush') type = 'move'
       const samples = d.points.slice(d.sent || 0)
       d.sent = d.points.length
       link.send?.({
@@ -87,32 +168,44 @@ function Session({ secret, Editor }) {
     link.stop = connectPad({
       host: false,
       secret,
+      stats: link.stats,
       status: (phase, error) => {
         setStatus({ phase, error })
         if (phase !== 'live') {
           link.send = null
           setScene(empty)
           setView(null)
+          setStalled(false)
+          if (phase === 'error' || phase === 'idle') link.stats?.stop()
         }
       },
+      health: setStalled,
       ready: (send) => {
         link.send = send
         send({ type: 'studio' })
       },
       receive(m) {
         if (m.type === 'rejected') return link.queue.reject(m)
-        if (m.type === 'ack') {
-          setAck(m.id)
-          return
+        if (m.type === 'busy') return link.queue.busy(m)
+        const acked = (id) => {
+          const t = link.finished?.get(id)
+          if (t != null) link.stats?.time('ack', performance.now() - t)
+          link.finished?.delete(id)
+          setAck(id)
         }
+        if (m.type === 'ack') return acked(m.id)
         if (m.type === 'view') {
           if (![m.x, m.y, m.scale].every(Number.isFinite) || m.scale <= 0) throw Error()
           setView(m)
           return
         }
         if (m.type !== 'scene' || !Number.isInteger(m.count) || m.count > 20000 || m.count < 0) throw Error()
+        // Same task as the scene below, so React paints both in one render.
+        if (Number.isSafeInteger(m.ack)) acked(m.ack)
         const previous = items
-        if (!m.receipt && (m.patch.length || m.count !== items.length)) items = items.slice(0, m.count)
+        // A merged acknowledgement carries layers like any other scene.
+        const full = !m.receipt || m.merged === true
+        if (full && (m.patch.length || m.count !== items.length)) items = items.slice(0, m.count)
         const changed = []
         for (const [i, o] of m.patch) {
           if (!Number.isInteger(i) || i < 0 || i >= m.count) throw Error()
@@ -133,7 +226,7 @@ function Session({ secret, Editor }) {
           textStyles: m.textStyles,
           items: changed,
         })
-        if (!m.receipt && (items.length !== m.count || items.includes(undefined))) throw Error()
+        if (full && (items.length !== m.count || items.includes(undefined))) throw Error()
         items = link.queue.scene({
           items,
           name: m.name,
@@ -145,6 +238,8 @@ function Session({ secret, Editor }) {
           redo: m.redo,
           revision: m.revision,
           receipt: m.receipt,
+          merged: m.merged === true,
+          conflicts: Array.isArray(m.conflicts) ? m.conflicts : undefined,
         })
       },
     })
@@ -178,6 +273,11 @@ function Session({ secret, Editor }) {
         ) : (
           <Surface {...{ link, scene, view, ack, switchMode }} />
         )}
+        {stalled && (
+          <div className="pad-stalled" role="status">
+            The Mac is not responding. Reconnecting…
+          </div>
+        )}
         {message && (
           <div className="toast" role="status">
             {message}
@@ -187,34 +287,47 @@ function Session({ secret, Editor }) {
     )
   }
   const start = status.phase === 'idle' && secret && !link.stop
+  const fresh = status.phase === 'idle' && !secret
   const ended = status.phase === 'error' || (status.phase === 'idle' && !start)
   return (
     <main className="pad-welcome">
       <section>
         <Tablet size={42} color={purple} />
-        <h1>{start ? 'iPad drawing pad' : ended ? 'Pad disconnected' : 'Connecting…'}</h1>
+        <h1>{start || fresh ? 'iPad drawing pad' : ended ? 'Pad disconnected' : 'Connecting…'}</h1>
         <p>
           {start
             ? 'Draw with Apple Pencil or open Studio to add templates and edit layers. Your Mac saves the sketch. Keep both devices on the same Wi-Fi.'
-            : ended
-              ? status.error || 'Scan a new code from the Mac to reconnect.'
-              : 'Keep this tab open while your Mac shares the sketch.'}
+            : fresh
+              ? 'On the Mac, click Pair iPad, then Copy pairing link. Paste it here.'
+              : ended
+                ? status.error || 'Scan a new code from the Mac to reconnect.'
+                : 'Keep this tab open while your Mac shares the sketch.'}
         </p>
         {start ? (
           <button className="pair-action" onClick={join}>
             Connect to Mac
           </button>
+        ) : status.error === mismatch ? (
+          <button className="pair-action" onClick={() => location.reload()}>
+            <RotateCw size={18} />
+            Reload this page
+          </button>
         ) : ended ? (
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault()
-              location.replace('/')
-              location.reload()
-            }}
-          >
-            Open Crackup
-          </a>
+          <>
+            <Entry pair={pair} />
+            {!installed() && (
+              <a
+                href="/"
+                onClick={(e) => {
+                  e.preventDefault()
+                  location.replace('/')
+                  location.reload()
+                }}
+              >
+                Open Crackup
+              </a>
+            )}
+          </>
         ) : (
           <button onClick={() => link.stop()}>Cancel</button>
         )}
@@ -233,6 +346,11 @@ function Surface({ link, scene, view, ack, switchMode }) {
   const [styles, setStyles] = useState(link.styles || {})
   const [finger, setFinger] = useState(link.tools.finger && !link.tools.penOnly)
   const [pending, setPending] = useState([])
+  const full = useFullscreen()
+  // Show a finished erase at once instead of the old strokes until the Mac's
+  // copy arrives. The acknowledgement in that scene retires it.
+  const [erased, setErased] = useState(null)
+  const items = erased && erased.id > ack && erased.base === scene.items ? erased.items : scene.items
   const settings = { ...scene.settings, ...link.tools, finger, eraseObjects: false }
   const style = styles[tool] || initialStyle(tool)
   const send = (m) => link.send?.(m)
@@ -251,7 +369,18 @@ function Surface({ link, scene, view, ack, switchMode }) {
   )
   camera.live.preview = link.send
   const action = (type) => () => send({ type })
+  // Local ink never waits for the network. Moves are batched into one message
+  // per display frame. Begin, finish and cancel go out at once, in order.
   function stream(type, d, shape) {
+    if (type === 'move') {
+      link.frame ??= requestAnimationFrame(() => {
+        link.frame = null
+        if (d.streaming && d.sent < d.points.length) stream('flush', d)
+      })
+      return
+    }
+    if (type === 'flush') type = 'move'
+    else link.frame = cancelAnimationFrame(link.frame)
     if (type === 'cancel') {
       send({ type })
       return
@@ -275,7 +404,10 @@ function Surface({ link, scene, view, ack, switchMode }) {
           }
         : {}),
     })
-    if (type === 'finish') link.last = d.seq
+    if (type === 'finish') {
+      link.last = d.seq
+      if (link.stats) (link.finished ??= new Map()).set(d.seq, performance.now())
+    }
   }
   const { events, state, ghost, hoverDot } = useCanvas({
     canvas,
@@ -285,7 +417,7 @@ function Surface({ link, scene, view, ack, switchMode }) {
     cam,
     tool,
     selectTool: choose,
-    items: scene.items,
+    items,
     settings,
     stream,
     style,
@@ -298,10 +430,10 @@ function Surface({ link, scene, view, ack, switchMode }) {
     undo: action('undo'),
     redo: action('redo'),
     setFocus: () => {},
-    commit({ items }) {
+    commit({ items: next }) {
       const id = link.last
-      if (tool !== 'eraser' && items.length > scene.items.length)
-        setPending((prev) => [...prev, { id, item: items.at(-1) }])
+      if (next.length > items.length) setPending((prev) => [...prev, { id, item: next.at(-1) }])
+      else setErased({ id, items: next, base: scene.items })
     },
     world: (p) => {
       const c = camera.live.cam
@@ -310,19 +442,18 @@ function Surface({ link, scene, view, ack, switchMode }) {
   })
   useEffect(() => {
     setPending((prev) => prev.filter((o) => o.id > ack))
+    setErased((prev) => (prev && prev.id > ack ? prev : null))
   }, [ack])
   camera.live.dragging = () => !!state.drag || state.touch.size > 0
-  useLayoutEffect(() => {
-    function match() {
-      if (camera.live.dragging()) return
-      const { clientWidth: w, clientHeight: h } = canvas.current
-      const z = clamp(view.scale * Math.min(w, h), 0.04, 6)
-      update({ x: w / 2 - view.x * z, y: h / 2 - view.y * z, z })
-    }
-    match()
-    window.addEventListener('resize', match)
-    return () => window.removeEventListener('resize', match)
-  }, [view])
+  useLayoutEffect(
+    () =>
+      followView(camera.live.dragging, () => {
+        const { clientWidth: w, clientHeight: h } = canvas.current
+        const z = clamp(view.scale * Math.min(w, h), 0.04, 6)
+        update({ x: w / 2 - view.x * z, y: h / 2 - view.y * z, z })
+      }),
+    [view],
+  )
   const ink = penTools.includes(tool)
   const label = (t) => t[0].toUpperCase() + t.slice(1)
   const grid = settings.gridColor || '#b9afe3'
@@ -354,6 +485,19 @@ function Surface({ link, scene, view, ack, switchMode }) {
         <button aria-label="Fit content" disabled={scene.locked} onClick={action('fit')}>
           <Maximize />
         </button>
+        {!installed() && (
+          <button
+            className="pad-full"
+            aria-label={full ? 'Exit full screen' : 'Full screen'}
+            title={full ? 'Exit full screen' : 'Full screen'}
+            onClick={async () => {
+              if (!fullscreenSupported() || !(await toggleFullscreen())) link.notify?.(fullscreenHint)
+            }}
+          >
+            {full ? <Shrink /> : <Expand />}
+            <span>{full ? 'Exit full screen' : 'Full screen'}</span>
+          </button>
+        )}
         <button onClick={() => link.stop()} aria-label="Disconnect">
           <Unplug />
           <span>Disconnect</span>
@@ -377,10 +521,22 @@ function Surface({ link, scene, view, ack, switchMode }) {
                   : 'none',
           }}
         />
-        <div className="surface" {...events} onContextMenu={(e) => e.preventDefault()}>
+        <div
+          className="surface"
+          {...events}
+          onPointerDown={(e) => {
+            // Touches that start in the edge gutter belong to the system's edge
+            // gestures and the resting hand. A Pencil can start anywhere.
+            const r = e.currentTarget.getBoundingClientRect()
+            if (e.pointerType === 'touch' && (e.clientX < r.left + gutter || e.clientX > r.right - gutter))
+              return
+            events.onPointerDown(e)
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
           <svg className="board" aria-label="Drawing pad" ref={canvas} width="100%" height="100%">
             <g transform={matrix(cam)}>
-              <Scene items={ghost?.items || scene.items} mask={settings.mask} guides={scene.settings} />
+              <Scene items={ghost?.items || items} mask={settings.mask} guides={scene.settings} />
               {pending.map((o) => o.id > ack && <Item key={o.id} o={o.item} />)}
               {ghost?.ink && <Item o={ghost.ink} />}
               <circle

@@ -32,7 +32,7 @@ import { initialStyle } from './toolStyle'
 import { canvasPrefs } from './padEdits'
 import { usePadHost } from './padHost'
 import Projects from './Projects'
-import { useCamera, matrix, gridStyle } from './camera'
+import { useCamera, matrix, gridStyle, followView } from './camera'
 const defaults = {
   step: 20,
   grid: 'Dots',
@@ -238,15 +238,14 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   useLayoutEffect(() => {
     if (!remoteView) return fit(items, true)
-    const match = () => {
-      if (camera.live.dragging?.()) return
-      const { clientWidth: w, clientHeight: h } = canvas.current
-      const z = clamp(remoteView.scale * Math.min(w, h), 0.04, 6)
-      updateCam({ x: w/2 - remoteView.x*z, y: h/2 - remoteView.y*z, z })
-    }
-    match()
-    window.addEventListener('resize', match)
-    return () => window.removeEventListener('resize', match)
+    return followView(
+      () => !!camera.live.dragging?.(),
+      () => {
+        const { clientWidth: w, clientHeight: h } = canvas.current
+        const z = clamp(remoteView.scale * Math.min(w, h), 0.04, 6)
+        updateCam({ x: w/2 - remoteView.x*z, y: h/2 - remoteView.y*z, z })
+      },
+    )
   }, [remoteView])
   useEffect(() => {
     if (guest) return
@@ -918,6 +917,11 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
           <>
             <canvas className="live remote-ink" ref={E.pad.live} />
             <span hidden className="pad-tip" ref={E.pad.tip} />
+            {E.pad.stalled && (
+              <div className="pad-stalled" role="status">
+                The iPad is not responding. Reconnecting…
+              </div>
+            )}
           </>
         )}
         {editor && (
@@ -987,7 +991,16 @@ async function start() {
     )
     return
   }
-  if (location.hash === '#pad' || location.hash.startsWith('#pad=')) {
+  // ?pad without a fragment is the pad's Home Screen start address.
+  const padPage = location.hash === '#pad' || location.hash.startsWith('#pad=')
+  if (padPage || new URLSearchParams(location.search).has('pad')) {
+    document.documentElement.classList.add('pad-page')
+    // Add to Home Screen then installs the pad, not the editor. The pad pads
+    // its toolbars by the safe area, so it can draw under the status bar.
+    document.querySelector('link[rel=manifest]')?.setAttribute('href', '/pad.webmanifest')
+    document
+      .querySelector('meta[name=apple-mobile-web-app-status-bar-style]')
+      ?.setAttribute('content', 'black-translucent')
     const { DrawingPad } = await import('./DrawingPad')
     createRoot(document.getElementById('root')).render(
       <FontProvider>

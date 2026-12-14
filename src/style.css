@@ -1128,3 +1128,24 @@ body:has(script[data-nf-variant='public']) {
     line-height: 1.35;
   }
 }
+
+/* Netlify's Free plan always shows the "Powered by Netlify" badge
+   (iframe#nl-badge-frame, fixed bottom right). The supported fix is the
+   project's badge toggle on a Personal or Pro plan. Until then the badge stays
+   visible and usable, and only ignores input while a pen or touch stroke is in
+   progress on the canvas or pad, so a resting palm cannot open it mid-stroke.
+   Element full screen leaves it out. */
+html[data-drawing] #nl-badge-frame {
+  pointer-events: none !important;
+}
+@media (min-width: 1010px) {
+  body:has(script[data-nf-variant='public']) .pad-tools {
+    padding-right: max(214px, env(safe-area-inset-right));
+  }
+}
+#root:fullscreen .pad-tools {
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+#root:fullscreen .studio {
+  height: 100dvh;
+}

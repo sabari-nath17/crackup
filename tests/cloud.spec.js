@@ -93,7 +93,18 @@ test('create an encrypted library, connect another browser, reconcile concurrent
   await expect(a.getByTitle('Tablet version (local copy)', { exact: true })).toBeVisible()
   await expect(a.getByTitle('Laptop version', { exact: true })).toBeVisible()
   await click(a, 'Cloud sync')
-  await click(a, 'Remove cloud data')
+  // Reloading starts a background sync, which briefly disables these buttons.
+  // A click that lands as one turns disabled is lost, so wait for idle and
+  // retry until the confirmation appears.
+  const remove = a.getByRole('button', { name: 'Remove cloud data', exact: true })
+  const confirmRemoval = a.getByRole('button', { name: 'Confirm removal', exact: true })
+  await expect(async () => {
+    if (!(await confirmRemoval.isVisible())) {
+      await expect(remove).toBeEnabled({ timeout: 1000 })
+      await remove.click()
+    }
+    await expect(confirmRemoval).toBeVisible({ timeout: 1000 })
+  }).toPass({ timeout: 20000 })
   await click(a, 'Confirm removal')
   await expect(a.getByText(/Cloud data removed/)).toBeVisible({ timeout: 15000 })
   await click(a, 'Done')

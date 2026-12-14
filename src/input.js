@@ -4,7 +4,7 @@ import { previewDrag, resetDrag, commitDrag } from './dragPreview.js'
 import { strokePath, detectShape, nibProfile } from './ink.js'
 import { inkPoint, appendSamples, eachSample, startPreview } from './liveInk.js'
 import { broadContact } from './pen.js'
-import { startErase, erase, erasedItems } from './eraser.js'
+import { startErase, erase, rebaseErase } from './eraser.js'
 
 function vector(p, q, type) {
   return {
@@ -93,6 +93,13 @@ export function touchViewport() {
     'ontouchstart' in window
   )
 }
+// Lets CSS keep host overlays out of the way during a gesture.
+function marking(on) {
+  const data = globalThis.document?.documentElement.dataset
+  if (!data) return
+  if (on) data.drawing = ''
+  else delete data.drawing
+}
 export function useCanvas(E) {
   const {
     setCam,
@@ -137,12 +144,15 @@ export function useCanvas(E) {
       clearTimeout(state.timer)
       state.drag?.preview?.clear()
       resetDrag(state.drag)
+      marking(false)
     },
     [state],
   )
   useEffect(() => {
     // History travel or switching tools invalidates an in-flight edit.
-    if (state.drag && (((!E.stream || E.guest) && state.drag.start !== items) || state.drag.activeTool !== tool)) abort()
+    // An eraser gesture survives: it is rebased onto the current layers on lift.
+    const stale = state.drag?.tool !== 'eraser' && (!E.stream || E.guest) && state.drag?.start !== items
+    if (state.drag && (stale || state.drag.activeTool !== tool)) abort()
     function key(e) {
       if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z')) abort()
     }
@@ -202,6 +212,7 @@ export function useCanvas(E) {
     state.drag?.preview?.clear()
     resetDrag(state.drag)
     state.drag = null
+    marking(false)
     setGhost(null)
     setHover(null)
   }
@@ -357,6 +368,7 @@ export function useCanvas(E) {
       if (E.selected?.length && inside(p, box(E.selected), 3 / cam.z)) o = E.selected[0]
       else if (!o || !ids.includes(o.id)) t = state.lastPen
     }
+    if (e.pointerType !== 'mouse') marking(true)
     const drag = (state.drag = {
       p,
       v,
@@ -668,8 +680,11 @@ export function useCanvas(E) {
       commit({ items: commitDrag(d) })
       return
     }
-    if (d.changes?.size) {
-      commit({ items: erasedItems(d) })
+    // A layer moved under the path meanwhile can make an empty sweep count.
+    if (d.changes?.size || (d.changes && items !== d.start)) {
+      const { items: next, changed, skipped } = rebaseErase(d, items)
+      if (changed) commit({ items: next })
+      if (skipped) E.notify?.('Layers that were locked or hidden during this erase were kept.')
       return
     }
     let t = d.tool

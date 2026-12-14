@@ -1,5 +1,4 @@
 import { test, expect } from '@playwright/test'
-test.use({ baseURL: process.env.STRESS_URL || `http://localhost:${process.env.PW_PORT || 5173}` })
 
 const click = (page, name) => page.getByRole('button', { name, exact: true }).click()
 const strokes = (page) => page.locator('.board path[transform^="scale"]')

@@ -1,7 +1,9 @@
 {
   "name": "Crackup Wireframe Studio",
   "short_name": "Crackup",
+  "id": "/",
   "display": "standalone",
+  "background_color": "#faf9ff",
   "start_url": "/",
   "icons": [
     { "src": "/icon-192.png", "type": "image/png", "sizes": "192x192" },
