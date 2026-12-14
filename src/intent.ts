@@ -363,7 +363,7 @@ export interface Component {
   /** User's modified props. JSON-serialized, only the diff. */
   overrides: string
   /** Per-state specifications. */
-  states: Record<ComponentState, StateSpec>
+  states: Partial<Record<ComponentState, StateSpec>>
   /** Motion transitions. */
   motion: MotionSpec[]
   /** Where this component is used. */
@@ -3150,7 +3150,7 @@ export function addComponent(
 ): [Component, Intent] {
   if (intent.components.length >= limits.list) throw capacity('CMP')
   const [code, next] = allocate(intent, 'CMP')
-  const c: Component = {
+  const c = {
     id: fields.id || uid(),
     code,
     source: fields.source,
@@ -3164,26 +3164,26 @@ export function addComponent(
     instanceOverrides: fields.instanceOverrides || {},
     created: now,
     updated: now,
-  }
-  return [c, withinBudget({ ...next, components: [...next.components, c] as Entity[] })]
+  } as Entity
+  return [c as unknown as Component, withinBudget({ ...next, components: [...next.components, c] })]
 }
 
 /** Update a component. Code, ID and creation time are immutable. */
 export function setComponent(intent: Intent, id: string, changes: Partial<Component>, now = Date.now()): Intent {
   const i = intent.components.findIndex((c) => c.id === id)
   if (i < 0) return intent
-  const old = intent.components[i] as Component
-  const updated: Component = { ...old, ...changes, id: old.id, code: old.code, created: old.created, updated: now }
+  const old = intent.components[i]
+  const updated = { ...old, ...changes, id: old.id, code: old.code, created: (old as unknown as Component).created, updated: now } as Entity
   if (equal(updated, old)) return intent
   const components = intent.components.slice()
   components[i] = updated
-  return withinBudget({ ...intent, components: components as Entity[] })
+  return withinBudget({ ...intent, components })
 }
 
 /** Remove a component. */
 export function removeComponent(intent: Intent, id: string): Intent {
   const components = intent.components.filter((c) => c.id !== id)
-  return components.length === intent.components.length ? intent : { ...intent, components: components as Entity[] }
+  return components.length === intent.components.length ? intent : { ...intent, components }
 }
 
 /** Instance key for instanceOverrides map. */

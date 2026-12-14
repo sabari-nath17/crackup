@@ -184,14 +184,13 @@ test('every mode scopes as the spec says', () => {
   // Project-wide memory only: no screen, region or component rules.
   assert.deepEqual(rules.intent.designRules.rules.map((r) => r.code), ['RUL-001', 'RUL-002', 'RUL-003'])
   assert.deepEqual(rules.intent.designRules.avoid.map((r) => r.code), ['RUL-006'])
-  // Reserved modes: one clear error, never a throw.
+  // M9: Component and motion modes are now available
   for (const m of ['component', 'motion']) {
     const r = compile(p, { mode: m })
-    assert.deepEqual(codes(r.errors), ['E-MODE-UNAVAILABLE'])
-    assert.match(r.errors[0].message, /Milestone 9/)
-    assert.equal(r.ready, false)
+    assert.ok(!r.errors.some((e) => e.code === 'E-MODE-UNAVAILABLE'))
+    assert.ok(r.intent.task.length > 0)
   }
-  assert.deepEqual(Object.keys(reservedModes).sort(), ['component', 'motion'])
+  assert.deepEqual(Object.keys(reservedModes).sort(), [])
   for (const m of modes) assert.doesNotThrow(() => compile(p, { mode: m }), m)
 })
 
