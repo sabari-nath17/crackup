@@ -26,6 +26,7 @@ import {
   ensureScreens,
   isOpaqueIntent,
   opaqueReason,
+  reimportProblem,
   isCanonical,
   normalizeIntent,
   raiseSeq,
@@ -377,19 +378,30 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     // Opening a sketch never writes, so an untouched sample stays in sync.
     if (intent && changes.intent) {
       // Intent edits go through the shared guard: canonical, within budget and re-importable.
-      const result = applyIntent(next, changes.intent)
+      // The guard sees the intent this edit started from, so it can check only what changed.
+      const result = applyIntent({ ...next, intent: project.intent }, changes.intent)
       if (!result.ok) {
         notify(result.message)
         return false
       }
       next.intent = result.intent
-    } else if (intent)
+    } else if (intent) {
       try {
         next.intent = ensureScreens({ ...next, intent })
       } catch (error) {
         notify(error.message)
         return false
       }
+      // Reconciliation or compaction changed intent on an artwork edit: the
+      // result must re-import exactly, like every boundary, before it is kept.
+      if (next.intent !== intent) {
+        const problem = reimportProblem(next)
+        if (problem) {
+          notify(problem)
+          return false
+        }
+      }
+    }
     // Never save intent the importer would refuse. Only growth is checked, so a
     // project at capacity can still shrink, delete and restore.
     if (next.intent && next.intent !== project.intent && intentCost(next.intent) > limits.total) {

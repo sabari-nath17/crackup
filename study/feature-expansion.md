@@ -274,6 +274,12 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 
 If any check fails, the intent stays exactly as stored, opaque and read-only, with a reason: `capacity` (a record could not be given a code) or `lossy`. A lossy result is never written. Repairs that keep every record and relationship still apply: reissued codes, a repeated ID that nothing points at, links and variants to targets that never existed. Breaking a variant cycle, dropping a dangling link and merging duplicate links all move or lose a record, so those sketches stay opaque. New record kinds in M5 to M12 add their records and relationships to `preserves`. `tests/survival.test.mjs` fuzzes it against an independent oracle.
 
+**One import policy** (round 4). `validIntent` refuses only malformed or hostile structure: wrong types, bad keys, the entry budget, real code collisions (the M2 rule). Identity and relationship questions are never refused early. These include variant cycles, a variant of a missing screen, repeated annotation, reference, link and group IDs, and duplicate same-reference-and-target links. The survival invariant decides them, the same way at file import, cloud GET and the edit guard: repair them deterministically, or open opaque.
+
+**Compaction and artwork commits** (round 4). At the screen-record cap, `ensureScreens` evicts deleted screen records that nothing retained depends on. Holds are counted over every relationship: annotations, link targets, rule scopes, group members, and `variantOf` from any screen, live or deleted. Evicting a tombstone releases the one it was a variant of, so a chain is freed from its loose end. When nothing is free, the new screen is refused. Any artwork commit whose reconciliation or compaction changes intent runs `reimportProblem` (validation, data check and the survival invariant) before the result reaches history or storage.
+
+**Incremental guard** (round 4). A small edit to intent that canonicalization verified against the same items is checked record by record (`localEdit` in `applyIntent`). The conditions: at most eight records changed in place, the same IDs, codes and relationship fields, and each changed record already canonical and passing the boundary's validation and data checks alone. Under them, the full path would return the proposal unchanged. Everything else takes the full path, which canonicalizes and runs the survival check once. External boundaries always take the full path. On the dense fixture (20,000 layers, 1,000 annotations, 500 references, 2,000 links, 5,000 rules), an annotation-text commit went from 82.8 ms median and 134.2 ms p95 to 1.2 / 1.4 ms in Chrome (`test-results/m4-recheck/round4`).
+
 **Atomic commits.** The editor's `commit` reduces against the latest committed project (a ref updated synchronously inside `commit`), not the last render. Asynchronous work passes a function, `commit((state) => changes)` or `change(fn)`, which runs on that state. Two completions in one turn therefore both apply, in order, each with its own undo entry. Token import, screenshot replace and batch image placement do this. M6 and M7 imports must too.
 
 **Free text and sinks.** The generic data check refuses `url(` and `javascript:` in strings. Known free-text intent fields are exempt from it, and only these: rule value, note and prior values (v3 on), annotation text (v2 on), reference title and note (v3 on, with the source, which canonicalization repairs or removes), link note (v3 on), and screen route and notes (every version). In a newer schema the same fields are exempt only as strings. Nothing rewrites data on read. Safety is enforced at every sink instead:
@@ -364,7 +370,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
-| 4 | Third review fixes, awaiting review | a814cc5, 995d579, 1df570b, c87a115 |
+| 4 | Done | a814cc5, 995d579, 1df570b, c87a115, M4R4 |
 | 5 | Planned | |
 | 6 | Planned | |
 | 7 | Planned | |

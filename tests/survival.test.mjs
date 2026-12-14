@@ -178,3 +178,152 @@ test('fuzz: canonicalization either preserves every ID and relationship or stays
   // The generator reaches all three outcomes often enough to mean something.
   assert.ok(writable > 60 && opaque > 60, JSON.stringify({ writable, opaque, refused }))
 })
+
+// Round 4: compaction at the screen-record cap.
+const { ensureScreens, reimportProblem } = await import('../src/intent.ts')
+const code = (n) => 'SCR-' + String(n).padStart(3, '0')
+function atCap(extra = {}) {
+  const screens = {
+    'old-base': { id: 's-base', code: code(1), deleted: true },
+    'old-variant': { id: 's-variant', code: code(2), deleted: true, variantOf: 'old-base' },
+    home: { id: 's-home', code: code(3) },
+    ...extra,
+  }
+  for (let i = Object.keys(screens).length; i < limits.list; i++) screens['old-' + i] = { id: 's-' + i, code: code(i + 1), deleted: true }
+  return { ...emptyIntent(), seq: { ...emptyIntent().seq, SCR: limits.list }, screens }
+}
+const grow = (p, id) => {
+  const items = [...p.items, { ...frame(id, 600), id }]
+  return { ...p, items, intent: ensureScreens({ ...p, items }) }
+}
+test('Codex round 4: compaction keeps every tombstone a retained record depends on', async () => {
+  const start = { id: 'cap', name: 'Cap', updated: 1, items: [frame('home')], intent: atCap() }
+  const opened = await readProject(new Blob([JSON.stringify(start)]))
+  assert.equal(isOpaqueIntent(opened.intent, opened.items), false)
+  // A paste adds a screen: one tombstone goes, never the base of a kept variant.
+  const next = grow(opened, 'pasted')
+  assert.equal(Object.keys(next.intent.screens).length, limits.list)
+  // The loose end (old-variant, held by nothing) is the one evicted; every kept
+  // screen's variant still resolves.
+  assert.equal(next.intent.screens['old-variant'], undefined)
+  for (const sc of Object.values(next.intent.screens)) if (sc.variantOf) assert.ok(next.intent.screens[sc.variantOf])
+  assert.equal(reimportProblem(next), '')
+  // When the variant is itself held (an annotation sits on it), its base stays too.
+  const heldVariant = {
+    ...opened,
+    intent: { ...opened.intent, seq: { ...opened.intent.seq, ANN: 1 }, annotations: [{ id: 'n', code: 'ANN-001', screen: 'old-variant', region: [0, 0, 0.1, 0.1], orphaned: true }] },
+  }
+  const kept = grow(heldVariant, 'pasted')
+  assert.equal(kept.intent.screens['old-variant'].variantOf, 'old-base')
+  assert.ok(kept.intent.screens['old-base'])
+  assert.equal(reimportProblem(kept), '')
+  // Download, re-import and cloud all keep it, relationship included.
+  const again = await readProject(new Blob([JSON.stringify(next)]))
+  assert.deepEqual(again.intent, next.intent)
+  const code_ = createCode()
+  await exchange({ code: code_ }, 'PUT', [next])
+  assert.deepEqual((await exchange({ code: code_ }, 'GET')).projects[0].intent, next.intent)
+})
+test('compaction frees a chain of tombstones from its loose end, and refuses when all are held', () => {
+  // Every other tombstone is held by a rule, a group, a link target or an annotation.
+  const screens = {
+    a: { code: code(1), deleted: true },
+    b: { code: code(2), deleted: true, variantOf: 'a' },
+    c: { code: code(3), deleted: true, variantOf: 'b' },
+    home: { code: code(4) },
+  }
+  const rules = { r: { id: 'r', code: 'RUL-001', scope: { level: 'screen', target: 'home' }, category: 'colors', key: 'k', value: '#111111', status: 'approved', version: 1, created: 1, updated: 1 } }
+  const base = { ...emptyIntent(), seq: { ...emptyIntent().seq, SCR: 4 }, screens, rules }
+  const p = { id: 'p', name: 'P', updated: 1, items: [frame('home')], intent: base }
+  // Shrink the cap for this case by filling the rest with held tombstones.
+  const fill = {}
+  for (let i = 4; i < limits.list; i++) fill['h' + i] = { code: code(i + 1), deleted: true }
+  const groups = [{ id: 'g', name: 'Held', screens: Object.keys(fill) }]
+  const full = { ...p, intent: { ...base, seq: { ...base.seq, SCR: limits.list }, screens: { ...screens, ...fill }, groups } }
+  // Three screens can be freed, one link at a time from the loose end: c, then b, then a.
+  let q = full
+  for (const [n, gone] of [
+    [1, 'c'],
+    [2, 'b'],
+    [3, 'a'],
+  ]) {
+    q = grow(q, 'new' + n)
+    assert.equal(q.intent.screens[gone], undefined, gone)
+    assert.equal(reimportProblem(q), '')
+  }
+  // Nothing else is free: the next screen is refused rather than breaking a hold.
+  assert.throws(() => grow(q, 'new4'), /screen|capacity|more/i)
+})
+
+test('one import policy at every boundary: cycles and merged links open opaque, unreferenced repeats repair', async () => {
+  const cycle = { ...emptyIntent(), screens: { home: { id: 's1', code: 'SCR-001', variantOf: 'detail' }, detail: { id: 's2', code: 'SCR-002', variantOf: 'home' } } }
+  const merged = { ...emptyIntent(), annotations: [note('n', 'ANN-001')], references: [ref], links: [link('n', { id: 'a' }), link('n', { id: 'b' })] }
+  const repeated = { ...emptyIntent(), annotations: [note('same', 'ANN-001'), note('same', 'ANN-002')] }
+  for (const [label, raw, outcome] of [
+    ['variant cycle', cycle, 'lossy'],
+    ['merged link pair', merged, 'lossy'],
+    ['unreferenced repeated annotation ID', repeated, ''],
+  ]) {
+    assert.equal(validIntent(raw, items), true, label)
+    assert.equal(opaqueReason(raw, items), outcome, label)
+    const viaFile = await file(raw)
+    const viaCloud = await cloud(raw)
+    if (outcome) {
+      assert.deepEqual(viaFile, raw, label)
+      assert.deepEqual(viaCloud, raw, label)
+      assert.equal(applyIntent(project(emptyIntent()), raw).ok, false, label)
+    } else {
+      assert.deepEqual(viaFile.annotations.map((a) => a.id), ['same', 'annotation-2'], label)
+      assert.deepEqual(viaCloud, viaFile, label)
+    }
+  }
+})
+
+test('the guard checks only changed records on a small edit, with the full path result, fast', async () => {
+  const { normalizeIntent, ensureScreens: reconcile, setAnnotation, setRule } = await import('../src/intent.ts')
+  const code3 = (k, n) => k + '-' + String(n).padStart(3, '0')
+  const frames = Array.from({ length: 50 }, (_, n) => ({ id: 's' + n, type: 'frame', name: 'S' + n, x: n * 500, y: 0, w: 400, h: 750 }))
+  const layers = [...frames, ...Array.from({ length: 19950 }, (_, n) => ({ id: 'layer-' + n, type: 'rect', name: 'L', x: 0, y: 0, w: 1, h: 1 }))]
+  const raw = {
+    ...emptyIntent(),
+    annotations: Array.from({ length: 1000 }, (_, n) => ({ id: 'a' + n, code: code3('ANN', n + 1), screen: 's' + (n % 50), text: 'Note', region: [0.1, 0.1, 0.1, 0.1] })),
+    references: Array.from({ length: 500 }, (_, n) => ({ id: 'r' + n, code: code3('REF', n + 1), item: 'layer-' + (n + 1), kind: 'image' })),
+    links: Array.from({ length: 2000 }, (_, n) => ({ id: 'l' + n, ref: 'r' + (n % 500), target: { kind: 'annotation', id: 'a' + ((n * 3 + Math.floor(n / 500)) % 1000) }, adopt: ['layout'] })),
+    groups: frames.map((f, n) => ({ id: 'g' + n, name: 'G' + n, screens: [f.id] })),
+    rules: Object.fromEntries(Array.from({ length: 5000 }, (_, n) => ['u' + n, { id: 'u' + n, code: code3('RUL', n + 1), scope: n < 2500 ? { level: 'region', target: 'a' + (n % 1000) } : { level: 'project', target: '' }, category: 'spacing', key: 'gap.' + n, value: '8px', status: 'approved', version: 1, created: 1, updated: 1 }])),
+  }
+  let p = { id: 'd', name: 'D', updated: 1, items: layers, intent: normalizeIntent(raw, layers) }
+  p = { ...p, intent: applyIntent(p, reconcile(p)).intent }
+  const full = (q, proposed) => normalizeIntent(reconcile({ ...q, intent: proposed }), q.items)
+  const edits = [
+    (i) => setAnnotation(i, 'a0', { text: 'Typed' }),
+    (i) => setAnnotation(i, 'a1', { text: 'Avoid url(x) in CSS', status: 'in_review' }),
+    (i) => setRule(i, 'u4000', { value: '12px' }),
+    (i) => setRule(i, 'u4001', { value: 'url(x)' }), // cleaned: takes the full path
+    (i) => setAnnotation(i, 'a2', { screen: 's7' }), // a relationship: takes the full path
+    (i) => ({ ...i, links: i.links.map((l) => (l.id === 'l0' ? { ...l, note: 'Kept' } : l)) }),
+  ]
+  const times = []
+  for (const edit of edits) {
+    const proposed = edit(p.intent)
+    const t = performance.now()
+    const r = applyIntent(p, proposed)
+    times.push(performance.now() - t)
+    assert.equal(r.ok, true)
+    assert.deepEqual(r.intent, full(p, proposed))
+    p = { ...p, intent: r.intent }
+  }
+  assert.equal(p.intent.rules.u4001.valueRemoved, true)
+  // Typing: a run of single-field edits stays well inside a frame.
+  const typing = []
+  for (let n = 0; n < 20; n++) {
+    const proposed = setAnnotation(p.intent, 'a0', { text: 'Typed ' + n })
+    const t = performance.now()
+    const r = applyIntent(p, proposed)
+    typing.push(performance.now() - t)
+    p = { ...p, intent: r.intent }
+  }
+  typing.sort((a, b) => a - b)
+  assert.ok(typing[10] < 16 && typing[18] < 25, JSON.stringify(typing.map((x) => +x.toFixed(1))))
+  assert.deepEqual(p.intent, full(p, p.intent))
+})

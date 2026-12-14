@@ -341,9 +341,9 @@ test('tolerant import: loose, damaged and hostile rules are repaired, never fata
   assert.deepEqual((await readProject(new Blob([JSON.stringify(p)]))).intent, p.intent)
   assert.equal(validIntent({ schemaVersion: 3, rules: [] }, list), false)
   assert.equal(validIntent({ schemaVersion: 3, rules: { 'bad key': {} } }, list), false)
-  // Duplicate group IDs: refused in the current schema. From an older one they are
-  // repaired when nothing points at them (see the B test for when something does).
-  assert.equal(validIntent({ schemaVersion: 4, groups: [{ id: 'x' }, { id: 'x' }] }, list), false)
+  // Duplicate group IDs, in any schema: repaired when nothing points at them
+  // (see the B test for when something does).
+  assert.equal(validIntent({ schemaVersion: 4, groups: [{ id: 'x' }, { id: 'x' }] }, list), true)
   const older = {
     schemaVersion: 3,
     groups: [

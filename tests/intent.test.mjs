@@ -250,7 +250,6 @@ test('io validation accepts good intent and rejects hostile intent', () => {
     { ...good, extra: new Array(20001).fill(0) },
     { ...good, 'bad key': 1 },
     { ...good, screens: { missing: { code: 'SCR-009' } } },
-    { ...good, screens: { a: { variantOf: 'missing' } } },
     { ...good, screens: { a: { code: 'SCR-001' }, b: { code: 'SCR-001', deleted: true } } },
     { ...good, screens: { a: { route: '/a\tb' } } },
     { ...good, screens: { a: { code: 'SCR-000' } } },
@@ -260,8 +259,6 @@ test('io validation accepts good intent and rejects hostile intent', () => {
     { version: 3 },
     { ...good, groups: {} },
     { ...good, redactions: [7] },
-    { ...good, screens: { a: { variantOf: 'a' } } },
-    { ...good, screens: { a: { variantOf: 'b' }, b: { variantOf: 'a', deleted: true } } },
     { ...good, screens: { a: { breakpoint: 'watch' } } },
     { ...good, seq: { SCR: 1.5 } },
     { ...good, seq: { SCR: -1 } },
@@ -301,6 +298,19 @@ test('io validation accepts good intent and rejects hostile intent', () => {
   ]
   for (const intent of bad)
     assert.equal(validIntent(intent, items), false, JSON.stringify(intent)?.slice(0, 80))
+  // Relationship questions are not refusals: the survival invariant decides at
+  // every boundary. A variant of nothing is repaired; a cycle stays opaque.
+  for (const [intent, reason] of [
+    [{ ...good, screens: { a: { variantOf: 'missing' } } }, ''],
+    [{ ...good, screens: { a: { variantOf: 'a' } } }, 'lossy'],
+    [{ ...good, screens: { a: { variantOf: 'b' }, b: { variantOf: 'a', deleted: true } } }, 'lossy'],
+  ]) {
+    assert.equal(validIntent(intent, items), true)
+    assert.equal(opaqueReason(intent, items), reason, JSON.stringify(intent))
+    const read = canonicalProject(base(items, intent))
+    if (reason) assert.equal(read.intent, intent)
+    else assert.equal(read.intent.screens.a.variantOf, undefined)
+  }
   for (const intent of [...bad, ...hostile])
     assert.throws(() => validateProject(base(items, intent)), /Invalid/, JSON.stringify(intent)?.slice(0, 80))
 })
@@ -652,7 +662,8 @@ test('cycle checks and variant choices are linear on a 20,000-screen chain', () 
   assert.ok(ms < 1000, 'took ' + ms + ' ms')
   const looped = { ...screens, ['s' + (n - 1)]: { variantOf: 's0' } }
   t = performance.now()
-  assert.equal(validIntent({ ...intent, screens: looped }), false)
+  assert.equal(validIntent({ ...intent, screens: looped }), true)
+  assert.equal(opaqueReason({ ...intent, screens: looped }), 'lossy')
   assert.equal(variantCycles(looped).size, n)
   assert.ok(performance.now() - t < 1000)
 })

@@ -435,7 +435,7 @@ export function routeProblem(v: unknown) {
 }
 
 /** True for intent written by a newer build. It is kept as opaque data. */
-const clean = new WeakMap<object, { items?: unknown; ok: boolean; reason: OpaqueReason }>()
+const clean = new WeakMap<object, { items?: unknown; ok: boolean; reason: OpaqueReason; n?: Intent }>()
 export type OpaqueReason = '' | 'newer' | 'older' | 'capacity' | 'lossy'
 /** True when older intent migrates without losing a record or a relationship
  * and its canonical form fits the budget. Every migrated link must survive
@@ -448,6 +448,10 @@ export function upgradesCleanly(raw: unknown, items?: Item[]): boolean {
 // Intent this build produced by canonicalization. Only these skip the survival
 // check: a complete-looking shape (isCanonical) proves nothing about storage.
 const verified = new WeakSet<object>()
+// The items each verified intent was canonicalized against. Records such as
+// annotation ink and reference items are cleaned against them.
+const verifiedWith = new WeakMap<object, unknown>()
+const costs = new WeakMap<object, number>()
 
 /** The survival invariant, run on every incoming intent at every boundary (load,
  * import, cloud, and every edit through applyIntent). Canonicalization may
@@ -549,7 +553,8 @@ export function opaqueReason(raw: unknown, items?: Item[]): OpaqueReason {
   if (verified.has(raw)) return ''
   const hit = clean.get(raw)
   if (hit && hit.items === items) return hit.reason
-  let reason: OpaqueReason = ''
+  let reason: OpaqueReason = '',
+    normalized: Intent | undefined
   try {
     const m = migrateIntent(raw)
     for (const k of ['annotations', 'references', 'links'])
@@ -569,12 +574,19 @@ export function opaqueReason(raw: unknown, items?: Item[]): OpaqueReason {
       const n = normalizeIntent(raw, items)
       reason = preserves(m, n, items)
       if (!reason && v < schemaVersion && intentCost(n) > limits.total) reason = 'older'
+      if (!reason) normalized = n
     }
   } catch {
     reason = 'older'
   }
-  clean.set(raw, { items, ok: !reason, reason })
+  clean.set(raw, { items, ok: !reason, reason, n: normalized })
   return reason
+}
+// The canonical form opaqueReason already computed for `raw` with these items,
+// so the guard canonicalizes and runs the survival check once per edit.
+const normalizedFor = (raw: unknown, items?: Item[]) => {
+  const hit = plain(raw) ? clean.get(raw) : undefined
+  return hit && hit.items === items ? hit.n : undefined
 }
 /** Intent this build must keep as it is and show read-only: written by a newer
  * build, or older intent that would lose data or relationships on upgrade. */
@@ -1237,6 +1249,7 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     if (extra <= limits.extra) out[k] = v
   }
   verified.add(out)
+  verifiedWith.set(out, items)
   return out
 }
 
@@ -1290,32 +1303,25 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
       if (s.alignment != null && !validAlignment(s.alignment)) return false
       if (s.aspect != null && !ratio(s.aspect)) return false
       if (frames && !frames.has(key) && s.deleted !== true) return false
-      // A variant points at a screen record, or at a frame that gets one on load.
-      const to = s.variantOf as string
-      if (to != null && (!validKey(to) || to === key || !(plain(raw.screens[to]) || frames?.has(to))))
-        return false
+      // A variant is a screen key. Whether it still resolves, or forms a cycle,
+      // is the survival invariant's question (repair or opaque), not a refusal.
+      if (s.variantOf != null && !validKey(s.variantOf)) return false
     }
-    if (variantCycles(raw.screens).size) return false
   }
   if (raw.annotations != null) {
     const list = raw.annotations
     if (!Array.isArray(list) || list.length > limits.list) return false
-    const ids = new Set<unknown>()
+    // Repeated IDs are left to the survival invariant, like every identity question.
     for (const o of list) {
       if (!plain(o) || !code(o.code, 'ANN') || !str(o.id, limits.id)) return false
-      if (o.id != null && ids.has(o.id)) return false
-      ids.add(o.id)
       if ((v as number) >= 2 && !annotationOk(o)) return false
     }
   }
   if (raw.references != null) {
     const list = raw.references
     if (!Array.isArray(list) || list.length > limits.list) return false
-    const ids = new Set<unknown>()
     for (const o of list) {
       if (!plain(o) || !code(o.code, 'REF') || !str(o.id, limits.id)) return false
-      if (o.id != null && ids.has(o.id)) return false
-      ids.add(o.id)
       if ((v as number) >= 3 && !referenceOk(o)) return false
     }
   }
@@ -1325,18 +1331,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
       // Before schema 3, `links` was an extension field. Migration moves it aside.
       if (entries(list, limits.extra) + 1 > limits.extra) return false
     } else if (!Array.isArray(list) || list.length > limits.list) return false
-    else {
-      const ids = new Set<unknown>(),
-        pairs = new Set<string>()
-      for (const o of list) {
-        if (!plain(o) || !linkOk(o)) return false
-        if (o.id != null && ids.has(o.id)) return false
-        ids.add(o.id)
-        const k = cleanLink(o)
-        if (pairs.has(linkKey(k))) return false
-        pairs.add(linkKey(k))
-      }
-    }
+    else for (const o of list) if (!plain(o) || !linkOk(o)) return false
   }
   const lists: [string, Kind | null][] = [
     ...(Object.entries(entityLists) as [string, Kind][]),
@@ -1365,14 +1360,11 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   }
   if (raw.groups != null) {
     if (!Array.isArray(raw.groups) || raw.groups.length > limits.list) return false
-    const ids = new Set<unknown>()
     for (const g of raw.groups) {
       if (!plain(g) || !str(g.id, limits.id)) return false
       // Before v4 groups were reserved loose records, so the M3 reader's shape is
-      // all that is required: repeats and odd fields make the file opaque below.
+      // all that is required: odd fields make the file opaque below.
       if ((v as number) < 4) continue
-      if (g.id != null && ids.has(g.id)) return false
-      ids.add(g.id)
       if (g.screens != null && (!Array.isArray(g.screens) || g.screens.length > limits.list)) return false
     }
   }
@@ -1403,10 +1395,14 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
  * as orphaned and every screen as deleted. Deleting and restoring frames never
  * changes the cost, so a project at capacity can always do both. */
 export function intentCost(intent: Intent) {
+  const known = costs.get(intent)
+  if (known != null) return known
   let n = entries(intent, limits.total + 1)
   for (const a of intent.annotations) if (!a?.orphaned) n++
   for (const r of intent.references) if (!r?.orphaned) n++
   for (const k in intent.screens) if (!intent.screens[k]?.deleted) n++
+  // Verified intent is never mutated after canonicalization, so its cost can be kept.
+  if (verified.has(intent)) costs.set(intent, n)
   return n
 }
 
@@ -1427,7 +1423,11 @@ export const isCanonical = (i: unknown): i is Intent =>
 export function canonicalProject<P extends ProjectLike>(p: P): P {
   if (p?.intent == null || isOpaqueIntent(p.intent, p.items)) return p
   const intent = normalizeIntent(p.intent, p.items)
-  return equal(intent, p.intent) ? p : { ...p, intent }
+  if (!equal(intent, p.intent)) return { ...p, intent }
+  // Deep-equal to its own canonical form: as verified as the form itself.
+  verified.add(p.intent)
+  verifiedWith.set(p.intent, p.items)
+  return p
 }
 // Deep equality of JSON data, ignoring key order.
 function equal(a: unknown, b: unknown): boolean {
@@ -1478,6 +1478,35 @@ export function raiseSeq(intent: Intent, mark?: Partial<Record<Kind, number>>): 
  * seq keeps their codes retired. Throws an IntentCapacity error rather than
  * leave a frame without a code. Returns the same intent object when nothing
  * changed. Callers must not pass newer-schema intent (see isFutureIntent). */
+// Remove up to `over` deleted screen records that nothing retained depends on,
+// in key order. Every relationship holds its screen: annotations, links, rule
+// scopes, group members, and variantOf from any screen, live or deleted. Holds
+// are counted, so evicting a tombstone releases the one it was a variant of,
+// and a chain of tombstones is freed from its loose end, never from the middle.
+// Returns how many could not be removed. Mutates `screens`, a private copy.
+function evictTombstones(screens: Record<string, Screen>, intent: Intent, over: number) {
+  const holds = new Map<string, number>()
+  const hold = (k: unknown) => typeof k === 'string' && holds.set(k, (holds.get(k) || 0) + 1)
+  for (const s of Object.values(screens)) hold(s.variantOf)
+  for (const a of intent.annotations) hold(a.screen)
+  for (const l of intent.links) if (l.target.kind === 'screen') hold(l.target.id)
+  for (const r of Object.values(intent.rules)) if (r.scope.level === 'screen') hold(r.scope.target)
+  for (const g of intent.groups) for (const k of g.screens) hold(k)
+  const free = Object.keys(screens).filter((k) => screens[k].deleted && !holds.get(k))
+  let left = over
+  for (let i = 0; i < free.length && left; i++) {
+    const key = free[i],
+      to = screens[key].variantOf
+    delete screens[key]
+    left--
+    if (to != null) {
+      const n = (holds.get(to) || 0) - 1
+      holds.set(to, n)
+      if (!n && screens[to]?.deleted) free.push(to)
+    }
+  }
+  return left
+}
 export function ensureScreens(project: ProjectLike): Intent {
   const intent = isCanonical(project.intent) ? project.intent : normalizeIntent(project.intent, project.items)
   let screens = intent.screens,
@@ -1516,19 +1545,7 @@ export function ensureScreens(project: ProjectLike): Intent {
     const over = count + missing.filter((k) => !screens[k]).length - limits.list
     if (over > 0) {
       edit()
-      const held = new Set<string>()
-      for (const s of Object.values(screens)) if (s.variantOf && !s.deleted) held.add(s.variantOf)
-      for (const a of intent.annotations) if (a.screen) held.add(a.screen)
-      for (const l of intent.links) if (l.target.kind === 'screen') held.add(l.target.id)
-      let left = over
-      for (const key of Object.keys(screens)) {
-        if (!left) break
-        if (screens[key].deleted && !held.has(key)) {
-          delete screens[key]
-          left--
-        }
-      }
-      if (left) throw capacity()
+      if (evictTombstones(screens, intent, over)) throw capacity()
     }
     edit()
     for (const key of missing)
@@ -2312,6 +2329,35 @@ export type Applied =
  * within budget and would re-import. The editor's commit path, every lifecycle
  * helper's caller and later the MCP server and browser extension use it. */
 const codesFull = 'This sketch has used every rule code, so the change was not applied.'
+const unreadable = 'This change would make the sketch unreadable, so it was not applied.'
+/** '' when a project's intent would re-import exactly as it is: valid, data
+ * checked, and kept whole by canonicalization (the survival invariant). Else
+ * why not. Every commit that changes intent outside applyIntent runs it, for
+ * example screen reconciliation and tombstone compaction on an artwork edit. */
+export function reimportProblem(project: ProjectLike): string {
+  const i = project.intent
+  if (i == null) return ''
+  if (!validIntent(i, project.items)) return unreadable
+  try {
+    checkIntentData(i)
+  } catch {
+    return unreadable
+  }
+  return opaqueReason(i, project.items) ? unreadable : ''
+}
+// `raw` as compaction legitimately left it: deleted screen records that `after`
+// no longer has are dropped, so evicting a tombstone is not a lost record. Any
+// other missing screen is still compared, and caught.
+function compacted(raw: Raw, after: Intent): Raw {
+  if (!plain(raw.screens)) return raw
+  let screens: Raw | null = null
+  for (const [k, sc] of Object.entries(raw.screens))
+    if (!after.screens[k] && plain(sc) && sc.deleted === true) {
+      screens ??= { ...raw.screens }
+      delete screens[k]
+    }
+  return screens ? { ...raw, screens } : raw
+}
 export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) => Intent)): Applied {
   const refuse = (message: string): Applied => ({ ok: false, reason: 'invalid', message })
   try {
@@ -2321,29 +2367,105 @@ export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) =>
       ? project.intent
       : normalizeIntent(project.intent, project.items)
     const proposed = typeof next === 'function' ? next(current) : next
+    // A small edit to verified intent checks only the records it changed.
+    const quick = localEdit(current, proposed, project)
+    if (quick === 'budget') return { ok: false, reason: 'budget', message: budget().message }
+    if (quick) return { ok: true, intent: quick }
     const intent = ensureScreens({ ...project, intent: proposed })
     if (intentCost(intent) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
     // Exactly the import rule: the boundary validation, the generic data checks,
     // then canonicalization, which must not drop a record the edit kept.
-    if (!validIntent(intent, project.items))
-      return refuse('This change would make the sketch unreadable, so it was not applied.')
+    if (!validIntent(intent, project.items)) return refuse(unreadable)
     try {
       checkIntentData(intent)
     } catch {
-      return refuse('This change would make the sketch unreadable, so it was not applied.')
+      return refuse(unreadable)
     }
-    const saved = normalizeIntent(intent, project.items)
     // The survival invariant, as at every boundary: nothing lost, nothing moved.
-    const why = preserves(proposed as unknown as Raw, saved, project.items)
+    // validIntent ran it on `intent` already; only a proposal that was not in
+    // canonical shape (so ensureScreens canonicalized it first) needs a second look.
+    let why = opaqueReason(intent, project.items)
+    const saved = normalizedFor(intent, project.items) ?? normalizeIntent(intent, project.items)
+    if (!why && !isCanonical(proposed)) why = preserves(compacted(proposed as unknown as Raw, saved), saved, project.items)
     if (why === 'capacity') return { ok: false, reason: 'budget', message: codesFull }
-    if (why)
-      return refuse('Something this change refers to no longer exists, so it was not applied.')
+    if (why) return refuse('Something this change refers to no longer exists, so it was not applied.')
     if (intentCost(saved) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
     return { ok: true, intent: saved }
   } catch (error) {
     const e = error as Error
     return { ok: false, reason: e.name === 'IntentCapacity' ? 'budget' : 'error', message: e.message }
   }
+}
+
+// The incremental path for the guard. It applies only when every condition
+// below holds, and then the full path (reconcile, validate, check data,
+// canonicalize, preserve) would return `proposed` unchanged:
+// - `current` was produced by canonicalization against these same items;
+// - every top-level field other than the record collections is the same object;
+// - at most a few records changed, in place: same positions and keys, same ID
+//   and code, and the same relationship fields (so the survival invariant,
+//   cross-record repairs and reconciliation have nothing new to do);
+// - each changed record is already in its canonical form, and passes the
+//   boundary's validation and data checks on its own.
+// The budget is updated by the changed records' entries. Anything else returns
+// null and takes the full path.
+const localKinds: Record<string, { rel: string[]; clean: (o: Raw, key: string, items: Item[]) => unknown }> = {
+  annotations: { rel: ['screen', 'ink', 'orphaned'], clean: (o, _k, items) => cleanAnnotation(o, frameKeys(items)) },
+  references: { rel: ['item', 'orphaned'], clean: (o, _k, items) => cleanReference(o, new Set(items.map((i) => String(i?.id)))) },
+  links: { rel: ['ref', 'target'], clean: (o) => cleanLink(o) },
+  groups: { rel: ['screens'], clean: (o) => cleanGroup(o) },
+  rules: { rel: ['scope'], clean: (o, k) => cleanRule(o, k) },
+  screens: { rel: ['variantOf', 'deleted'], clean: (o) => cleanScreen(o) },
+}
+function localEdit(current: Intent, proposed: Intent, project: ProjectLike): Intent | 'budget' | null {
+  if (!verified.has(current) || verifiedWith.get(current) !== project.items) return null
+  if (!plain(proposed) || proposed === current || proposed.schemaVersion !== current.schemaVersion) return null
+  const keys = Object.keys(proposed)
+  if (keys.length !== Object.keys(current).length) return null
+  const changed: [string, string, Raw, Raw][] = []
+  for (const k of keys) {
+    const a = (current as unknown as Raw)[k],
+      b = (proposed as unknown as Raw)[k]
+    if (a === b) continue
+    if (!Object.hasOwn(localKinds, k)) return null
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || b.length !== a.length) return null
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed.push([k, String(i), a[i], b[i]])
+    } else {
+      if (!plain(a) || !plain(b)) return null
+      const ka = Object.keys(a),
+        kb = Object.keys(b)
+      if (ka.length !== kb.length) return null
+      for (let i = 0; i < ka.length; i++) {
+        if (ka[i] !== kb[i]) return null
+        if (a[ka[i]] !== b[ka[i]]) changed.push([k, ka[i], a[ka[i]] as Raw, b[ka[i]] as Raw])
+      }
+    }
+    if (changed.length > 8) return null
+  }
+  if (!changed.length) return null
+  let cost = intentCost(current)
+  for (const [k, key, old, nu] of changed) {
+    if (!plain(nu) || nu.id !== old.id || nu.code !== old.code) return null
+    const kind = localKinds[k]
+    for (const f of kind.rel) if (!sameJson(nu[f], old[f])) return null
+    if (!sameJson(kind.clean(nu, key, project.items), nu)) return null
+    const alone = { schemaVersion: current.schemaVersion, [k]: Array.isArray((current as unknown as Raw)[k]) ? [nu] : { [key]: nu } }
+    if (!validIntent(alone)) return null
+    try {
+      checkIntentData(alone)
+    } catch {
+      return null
+    }
+    cost += entries(nu) - entries(old)
+  }
+  if (cost > limits.total) return 'budget'
+  // Nothing to reconcile: the same items, and no relationship changed.
+  if (ensureScreens({ ...project, intent: proposed }) !== proposed) return null
+  verified.add(proposed)
+  verifiedWith.set(proposed, project.items)
+  costs.set(proposed, cost)
+  return proposed
 }
 
 /** Each layer's owner: the smallest frame holding its centre as drawn. Frames

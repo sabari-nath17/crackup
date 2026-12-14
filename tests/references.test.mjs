@@ -243,7 +243,7 @@ test('source URLs: http and https only, and compatible with the data check', () 
   validateProject(json(base(list, setReference(intent, r1.id, { source: 'https://a.com/x?q=1' }))))
 })
 
-test('hostile and malformed references and links are refused or repaired', () => {
+test('hostile and malformed references and links are refused or repaired', async () => {
   const { list, intent, r1, a } = setup()
   const [l, linked] = addLink(intent, { ref: r1.id, target: { kind: 'annotation', id: a.id } })
   const ref = linked.references[0]
@@ -253,20 +253,30 @@ test('hostile and malformed references and links are refused or repaired', () =>
     { references: [{ ...ref, crop: [0, 0, 0, 1] }] },
     { references: [{ ...ref, item: '__proto__' }] },
     { references: [{ ...ref, code: 'ANN-001' }] },
-    { references: [ref, { ...ref, code: 'REF-009' }] },
     { references: [ref, { ...ref, id: 'other', code: 'REF-0001' }] },
     { links: [{ ...l, adopt: ['layout', 'vibes'] }] },
     { links: [{ ...l, target: { kind: 'page', id: 's1' } }] },
     { links: [{ ...l, target: { kind: 'screen' } }] },
     { links: [{ ...l, scope: 'everything' }] },
     { links: [{ ...l, note: { html: '<b>' } }] },
-    { links: [l, { ...l, id: 'other' }] },
-    { links: [l, { ...l, target: { kind: 'screen', id: 's2' } }] },
     { links: new Array(limits.list + 1).fill(l) },
   ]
   for (const b of bad) {
     const i = { ...linked, ...b }
     assert.throws(() => validateProject(base(list, i)), /Invalid/, JSON.stringify(b).slice(0, 90))
+  }
+  // Identity and relationship questions follow the survival policy instead:
+  // a repeated reference ID that links name, or two links merged into one,
+  // open opaque; a repeated link ID nothing names is repaired.
+  const { opaqueReason } = await import('../src/intent.ts')
+  for (const [b, reason] of [
+    [{ references: [ref, { ...ref, code: 'REF-009' }] }, 'lossy'],
+    [{ links: [l, { ...l, id: 'other' }] }, 'lossy'],
+    [{ links: [l, { ...l, target: { kind: 'screen', id: 's2' } }] }, ''],
+  ]) {
+    const i = { ...linked, ...b }
+    assert.ok(validateProject(base(list, i)), JSON.stringify(b).slice(0, 90))
+    assert.equal(opaqueReason(i, list), reason, JSON.stringify(b).slice(0, 90))
   }
   // Plain-text title and note accept CSS-like words. Unknown fields go.
   const words = {

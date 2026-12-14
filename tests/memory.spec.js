@@ -515,3 +515,41 @@ test('review D: a screenshot replace and a token import finishing together both 
   await btn(p, 'Undo').click()
   expect([await keys(p), await srcOf()]).toEqual([[], before])
 })
+
+// Round 4: an ordinary paste at the screen-record cap stays re-importable.
+test('review round 4: paste at the screen-record cap keeps every variant and re-imports', async ({ page: p }) => {
+  const { readProject } = await import('../src/io.js')
+  const code = (n) => 'SCR-' + String(n).padStart(3, '0')
+  const screens = {
+    'old-base': { id: 's-base', code: code(1), deleted: true },
+    'old-variant': { id: 's-variant', code: code(2), deleted: true, variantOf: 'old-base' },
+    s1: { id: 's-home', code: code(3) },
+  }
+  for (let i = 3; i < 20000; i++) screens['old-' + i] = { id: 's-' + i, code: code(i + 1), deleted: true }
+  const intent = {
+    schemaVersion: 4,
+    seq: { SCR: 20000, ANN: 1, REF: 0, RUL: 0, REV: 0, CMP: 0 },
+    screens,
+    // The variant is held by an annotation, so its base must be held too.
+    annotations: [{ id: 'n', code: 'ANN-001', screen: 'old-variant', region: [0, 0, 0.1, 0.1], orphaned: true }],
+  }
+  const base = sketch()
+  await upload(p, { ...base, id: 'cap', items: [base.items[0]], intent })
+  await pickFrame(p, 's1')
+  await p.evaluate(() => {
+    const clipboardData = new DataTransfer()
+    document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+  })
+  await expect.poll(async () => (await download(p)).items.filter((o) => o.type === 'frame').length).toBe(2)
+  const data = await download(p)
+  expect(Object.keys(data.intent.screens)).toHaveLength(20000)
+  expect(data.intent.screens['old-variant'].variantOf).toBe('old-base')
+  expect(data.intent.screens['old-base']).toBeTruthy()
+  // The editor's own download re-imports exactly, and survives a reload.
+  expect((await readProject(new Blob([JSON.stringify(data)]))).intent).toEqual(data.intent)
+  await p.waitForTimeout(300)
+  await p.reload()
+  await expect(btn(p, 'Preview')).toBeVisible()
+  expect((await download(p)).intent.screens['old-variant'].variantOf).toBe('old-base')
+})

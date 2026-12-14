@@ -533,8 +533,9 @@ test('annotation IDs are unique and code spellings cannot alias', () => {
       { id: 'same', code: 'ANN-002', screen: 'f' },
     ],
   }
-  assert.equal(validIntent(dup, items), false)
-  assert.throws(() => validateProject(base(items, dup)), /Invalid/)
+  // A repeated ID nothing points at is an identity question, not a refusal.
+  assert.equal(validIntent(dup, items), true)
+  assert.ok(validateProject(base(items, dup)))
   // Repaired at storage boundaries: codes kept, the repeat gets a new ID.
   const fixed = canonicalProject(base(items, dup)).intent.annotations
   assert.deepEqual(
