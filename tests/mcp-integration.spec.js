@@ -71,6 +71,8 @@ test('import an agent report: preview, apply, undo/redo, reload and file round t
     const reportsPath = join(dir, 'agent.reports.json')
     const staging = JSON.parse(await readFile(reportsPath, 'utf8'))
     staging.reports['ANN-099'] = { status: 'completed', note: 'no such annotation' }
+    // A review artifact, as submit_review_artifact stages it, becomes an M7 revision.
+    staging.artifacts.push({ screen: 'SCR-001', mime: 'image/png', data: png.split(',')[1], note: 'built', at: '' })
     await writeFile(reportsPath, JSON.stringify(staging))
 
     p.on('pageerror', (err) => {
@@ -108,17 +110,19 @@ test('import an agent report: preview, apply, undo/redo, reload and file round t
     expect(await status()).toEqual({ 'ANN-001': 'open', 'ANN-002': 'open', 'ANN-003': 'open' })
     await open()
     await p.getByTestId('agent-report-file').setInputFiles(reportsPath)
-    await p.getByRole('button', { name: 'Apply to 2 annotations' }).click()
-    await expect(p.getByText('1 annotation moved to review')).toBeVisible()
+    await p.getByRole('button', { name: 'Apply to 2 annotations and 1 artifact' }).click()
+    await expect(p.getByText('1 annotation moved to review')).toContainText('Added REV-001')
     expect(await status()).toEqual({ 'ANN-001': 'in_review', 'ANN-002': 'open', 'ANN-003': 'open' })
     const saved = await download(p)
     expect(saved.intent.agentReports['ANN-002']).toMatchObject({ status: 'blocked', note: 'Which radius?' })
     expect(saved.intent.annotations.find((a) => a.code === 'ANN-001').text).toBe('Bigger title')
+    expect(saved.intent.revisions.map((r) => [r.code, r.note, r.image])).toEqual([['REV-001', 'built', png]])
 
     // One undo step, then redo.
     await btn(p, 'Undo').click()
     expect(await status()).toEqual({ 'ANN-001': 'open', 'ANN-002': 'open', 'ANN-003': 'open' })
     expect((await download(p)).intent.agentReports).toBeUndefined()
+    expect((await download(p)).intent.revisions).toEqual([])
     await btn(p, 'Redo').click()
     expect(await status()).toEqual({ 'ANN-001': 'in_review', 'ANN-002': 'open', 'ANN-003': 'open' })
 

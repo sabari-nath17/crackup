@@ -1,11 +1,12 @@
 // "Import agent report" (Milestone 8). Reads a `<project>.reports.json` staged by
 // the MCP server, shows what it would change, and applies it through the
-// guarded intent change (one undo step). Review artifacts are listed only: they
-// become revisions when M7's schema lands.
+// guarded intent change (one undo step). Review artifacts become M7 revisions
+// of the screens they name, in the same step.
 import React, { useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Upload } from 'lucide-react'
 import { applyReports, parseReportsFile } from './agentReports.ts'
+import { addArtifactRevisions } from './review.ts'
 
 export function AgentReportPanel({ E: e }) {
   const [file, setFile] = useState(null)
@@ -28,15 +29,20 @@ export function AgentReportPanel({ E: e }) {
     setFile(parsed.file)
   }
   function apply() {
-    let applied = null
+    let applied = null,
+      revs = null
     const ok = e.change((i) => {
-      applied = applyReports(i, file, Date.now())
-      return applied.intent
+      const now = Date.now()
+      applied = applyReports(i, file, now)
+      revs = addArtifactRevisions(applied.intent, file.artifacts, now)
+      return revs.intent
     })
     if (!ok || !applied) return
-    const n = applied.inReview.length
+    const n = applied.inReview.length,
+      r = revs.added.length
     e.notify(
       (n ? n + ' annotation' + (n > 1 ? 's' : '') + ' moved to review. ' : 'No annotation needed to move. ') +
+        (r ? 'Added ' + revs.added.join(', ') + ' for review. ' : '') +
         (applied.unknown.length ? applied.unknown.length + ' code' + (applied.unknown.length > 1 ? 's were' : ' was') + ' not found. ' : '') +
         'Undo restores them.',
     )
@@ -80,11 +86,12 @@ export function AgentReportPanel({ E: e }) {
           </ul>
           {file.artifacts.length > 0 && (
             <p className="compile-note">
-              Review artifacts ({file.artifacts.map((a) => a.screen).join(', ')}) stay in the file until revisions arrive.
+              Review artifacts ({file.artifacts.map((a) => a.screen).join(', ')}) become revisions in Implementation Review.
             </p>
           )}
-          <Button className="row" onClick={apply} disabled={!e.intent || !preview.length}>
+          <Button className="row" onClick={apply} disabled={!e.intent || (!preview.length && !file.artifacts.length)}>
             Apply to {preview.length} annotation{preview.length === 1 ? '' : 's'}
+            {file.artifacts.length ? ' and ' + file.artifacts.length + ' artifact' + (file.artifacts.length === 1 ? '' : 's') : ''}
           </Button>
         </>
       )}

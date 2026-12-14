@@ -282,6 +282,36 @@ export interface Verification {
   note?: string
   created: number
 }
+/** M8: one agent's report on an annotation, imported from the MCP staging file. */
+export const agentReportStatuses = ['completed', 'blocked', 'skipped'] as const
+export interface AgentReport {
+  status: (typeof agentReportStatuses)[number]
+  note: string
+  at: string
+}
+export const agentReportLimits = { note: 4000, at: 40, entries: 20000 }
+const agentReportKey = /^ANN-\d{3,6}$/
+const agentReportOk = (o: unknown) =>
+  plain(o) &&
+  has(agentReportStatuses, o.status) &&
+  typeof o.note === 'string' &&
+  o.note.length <= agentReportLimits.note &&
+  typeof o.at === 'string' &&
+  o.at.length <= agentReportLimits.at
+/** M8: canonical agent reports, keyed by annotation code in code order, or undefined when none. */
+function cleanAgentReports(v: unknown): Record<string, AgentReport> | undefined {
+  if (!plain(v)) return undefined
+  const keys = Object.keys(v)
+    .filter((k) => agentReportKey.test(k) && agentReportOk(v[k]))
+    .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)) || (a < b ? -1 : a > b ? 1 : 0))
+  if (!keys.length) return undefined
+  const out: Record<string, AgentReport> = {}
+  for (const k of keys) {
+    const o = v[k] as Raw
+    out[k] = { status: o.status as AgentReport['status'], note: o.note as string, at: o.at as string }
+  }
+  return out
+}
 export interface Entity {
   id?: string
   code?: string
@@ -300,6 +330,8 @@ export interface Intent {
   groups: Group[]
   redactions: Entity[]
   verifications: Verification[]
+  /** M8: the latest agent report per annotation code. Optional, absent when empty. */
+  agentReports?: Record<string, AgentReport>
   // v1 extension fields are kept within limits.extra.
   [extension: string]: unknown
 }
@@ -381,6 +413,7 @@ const known = new Set([
   'references',
   'links',
   'verifications',
+  'agentReports',
   'acks',
   ...Object.keys(entityLists),
   ...plainLists,
@@ -565,6 +598,9 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
       (validKey(w.revision) && n.verifications[i].revision !== w.revision)
     )
       return 'lossy'
+  // M8: every agent report keeps its annotation code.
+  if (plain(m.agentReports))
+    for (const [k, o] of Object.entries(m.agentReports)) if (agentReportKey.test(k) && plain(o) && !n.agentReports?.[k]) return 'lossy'
   // Links are records too: each one is kept, under its ID, with the same reference and target.
   if (n.links.length !== L.length) return 'lossy'
   const lIds = counts(L.map((o) => o.id))
@@ -1398,6 +1434,8 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
   }
   const acks = cleanAcks(src.acks)
   if (acks.length) (out as Intent & { acks?: string[] }).acks = acks
+  const reports = cleanAgentReports(src.agentReports)
+  if (reports) out.agentReports = reports
   verified.add(out)
   verifiedWith.set(out, items)
   return out
@@ -1516,6 +1554,13 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   }
   if (raw.acks != null && (!Array.isArray(raw.acks) || raw.acks.length > ackLimit || !raw.acks.every((k) => typeof k === 'string' && k.length <= 300)))
     return false
+  // M8: agent reports are keyed by annotation code and hold a status, a note and a time.
+  if (raw.agentReports != null) {
+    if (!plain(raw.agentReports)) return false
+    const reports = Object.entries(raw.agentReports)
+    if (reports.length > agentReportLimits.entries) return false
+    for (const [k, o] of reports) if (!agentReportKey.test(k) || !agentReportOk(o)) return false
+  }
   if (raw.groups != null) {
     if (!Array.isArray(raw.groups) || raw.groups.length > limits.list) return false
     for (const g of raw.groups) {

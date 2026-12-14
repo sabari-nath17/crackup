@@ -56,6 +56,37 @@ export function addRevision(
   return [r, within({ ...next, revisions: [...next.revisions, r] })]
 }
 
+/** M8: turn an agent's review artifacts (from the MCP staging file) into
+ * revisions of the screens they name by code. An artifact whose screen is gone,
+ * or whose image is already a revision of that screen, is skipped, so importing
+ * the same file twice adds nothing. Errors other than capacity skip the artifact. */
+export function addArtifactRevisions(
+  intent: Intent,
+  artifacts: { screen: string; mime: string; data: string; note: string }[],
+  now = Date.now(),
+): { intent: Intent; added: string[]; skipped: string[] } {
+  const byCode = new Map<string, string>()
+  for (const [id, s] of Object.entries(intent.screens)) if (s.code && !s.deleted) byCode.set(s.code, id)
+  const out = { intent, added: [] as string[], skipped: [] as string[] }
+  for (const a of artifacts) {
+    const screen = byCode.get(a.screen)
+    const image = 'data:' + a.mime + ';base64,' + a.data
+    if (!screen || out.intent.revisions.some((r) => r.screen === screen && r.image === image)) {
+      out.skipped.push(a.screen)
+      continue
+    }
+    try {
+      const [r, next] = addRevision(out.intent, { screen, image, note: a.note || undefined }, now)
+      out.intent = next
+      out.added.push(r.code)
+    } catch (error) {
+      if ((error as Error).name === 'IntentCapacity' || (error as Error).name === 'IntentBudget') throw error
+      out.skipped.push(a.screen)
+    }
+  }
+  return out
+}
+
 /** Change a revision's note or ticked checklist keys. ID, code, screen, image
  * and creation time are immutable. Unchanged input returns `intent`. */
 export function setRevision(intent: Intent, id: string, changes: { note?: string; checked?: string[] }): Intent {

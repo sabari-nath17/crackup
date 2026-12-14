@@ -1,22 +1,19 @@
 // M8: the staging file an agent writes through the MCP server, and how the app
 // imports it. Pure and erasable, shared by the server (validation) and the app.
 // Reports are keyed by annotation code. They land in the extension field
-// `intent.agentReports` (kept by canonicalization and `preserves`) and move an
+// `intent.agentReports` (typed in intent.ts, validated, kept by canonicalization
+// and `preserves`) and move an
 // annotation to in_review through `applyIntent` only. Review artifacts are
 // listed, not applied, until M7's revisions exist.
-import type { Intent } from './intent.ts'
+import { agentReportStatuses, type AgentReport, type Intent } from './intent.ts'
 
 export const reportsFormat = 'crackup.reports/1'
-export const reportStatuses = ['completed', 'blocked', 'skipped'] as const
+export const reportStatuses = agentReportStatuses
 export type ReportStatus = (typeof reportStatuses)[number]
 export const artifactMimes = ['image/png', 'image/jpeg', 'image/webp'] as const
 export const reportLimits = { note: 4000, codes: 500, artifacts: 20, artifactBytes: 6_000_000, file: 40_000_000 }
 
-export interface ReportEntry {
-  status: ReportStatus
-  note: string
-  at: string
-}
+export type ReportEntry = AgentReport
 export interface Artifact {
   screen: string
   mime: string
@@ -118,7 +115,7 @@ export function applyReports(intent: Intent, file: ReportsFile, now: number): Ap
   const byCode = new Map(intent.annotations.map((a) => [a.code, a]))
   const out: Applied = { intent, inReview: [], flagged: [], unknown: [] }
   const moved = new Set<string>()
-  const memory: Record<string, ReportEntry> = { ...((intent as { agentReports?: Record<string, ReportEntry> }).agentReports || {}) }
+  const memory: Record<string, ReportEntry> = { ...(intent.agentReports || {}) }
   for (const [code, e] of Object.entries(file.reports)) {
     const a = byCode.get(code)
     if (!a) {
@@ -134,7 +131,7 @@ export function applyReports(intent: Intent, file: ReportsFile, now: number): Ap
   out.intent = {
     ...intent,
     annotations: intent.annotations.map((a) => (moved.has(a.id) ? { ...a, status: 'in_review', updated: now } : a)),
-    agentReports: memory,
   }
+  if (Object.keys(memory).length) out.intent.agentReports = memory
   return out
 }
