@@ -1,5 +1,7 @@
-// M7: Implementation review helpers. Pure functions for revisions, verifications,
-// comparison, and status tracking. All mutations go through applyIntent.
+// M7: Implementation review. Pure intent helpers for revisions, verifications,
+// checklists and promotion. Every helper maps intent to intent, so callers run
+// them through `change(fn)` (the latest committed intent, then the shared
+// guard `applyIntent`). Nothing here touches the DOM.
 import { uid } from './model.js'
 import {
   type Intent,
@@ -7,77 +9,106 @@ import {
   type Verification,
   type Annotation,
   type VerificationResult,
+  type Rule,
+  allocate,
+  intentCost,
   limits,
+  revisionImageLimit,
   verificationResults,
+  checkKey,
+  inScreen,
+  addRule,
+  promoteRule,
 } from './intent.ts'
 import { isRaster } from './safeData.js'
 
-/** Add a new revision for a screen. The image must be a valid raster data URL.
- * Allocates the next REV code. Throws IntentCapacity if at limits. */
-export function addRevision(
-  intent: Intent,
-  fields: Partial<Revision> & { screen: string; image: string },
-  now = Date.now(),
-): [Revision, Intent] {
-  if (intent.revisions.length >= limits.list) throw capacity('REV')
-  if (!isRaster(fields.image)) throw new Error('Revision image must be a valid raster data URL')
-
-  const [code, next] = allocate(intent, 'REV')
-  const r: Revision = {
-    id: fields.id || uid(),
-    code,
-    screen: fields.screen,
-    image: fields.image,
-    created: now,
-  }
-  if (fields.note) r.note = String(fields.note).slice(0, limits.notes)
-
-  return [r, withinBudget({ ...next, revisions: [...intent.revisions, r] })]
+const budget = (): Error => Object.assign(new Error('Intent entry budget exhausted'), { name: 'IntentBudget' })
+function within(intent: Intent): Intent {
+  if (intentCost(intent) > limits.total) throw budget()
+  return intent
 }
 
-/** Update a revision. Codes, IDs, screen, and creation time are immutable.
- * Unchanged input returns `intent`. */
-export function setRevision(
+/** Statuses that still need work: they feed the revision request. */
+export const unresolvedStatuses = ['open', 'reopened', 'needs_adjustment'] as const
+/** The annotation status each verification result writes. */
+export const statusOf: Record<VerificationResult, Annotation['status']> = {
+  approved: 'approved',
+  needs_adjustment: 'needs_adjustment',
+  reopened: 'reopened',
+}
+
+/** Add a revision to a screen. The image must be a raster data URL within the
+ * size limit and the screen must exist. Allocates the next REV code. */
+export function addRevision(
   intent: Intent,
-  id: string,
-  changes: Partial<Revision>,
-): Intent {
-  const i = intent.revisions.findIndex((r) => r && (r as Revision).id === id)
+  fields: { screen: string; image: string; note?: string; id?: string },
+  now = Date.now(),
+): [Revision, Intent] {
+  if (intent.revisions.length >= limits.list) throw Object.assign(new Error('REV capacity exhausted'), { name: 'IntentCapacity' })
+  if (!isRaster(fields.image)) throw new Error('A revision must be a PNG, JPEG, WebP, GIF, BMP or AVIF image.')
+  if (fields.image.length > revisionImageLimit) throw new Error('That revision image is too large (the limit is about 9 MB).')
+  const screen = intent.screens[fields.screen]
+  if (!screen || screen.deleted) throw new Error('Pick a screen that is still in the sketch.')
+  const id = fields.id && !intent.revisions.some((r) => r.id === fields.id) ? fields.id : uid()
+  const [code, next] = allocate(intent, 'REV')
+  const r: Revision = { id, code, screen: fields.screen, image: fields.image, created: now }
+  if (fields.note) r.note = String(fields.note).slice(0, limits.notes)
+  return [r, within({ ...next, revisions: [...next.revisions, r] })]
+}
+
+/** Change a revision's note or ticked checklist keys. ID, code, screen, image
+ * and creation time are immutable. Unchanged input returns `intent`. */
+export function setRevision(intent: Intent, id: string, changes: { note?: string; checked?: string[] }): Intent {
+  const i = intent.revisions.findIndex((r) => r.id === id)
   if (i < 0) return intent
-
-  const old = intent.revisions[i] as Revision
-  const { code, id: _, screen, created, ...rest } = changes
-
-  const updated: Revision = { ...old }
-  if (rest.note !== undefined) updated.note = rest.note ? String(rest.note).slice(0, limits.notes) : undefined
-  if (rest.image && isRaster(rest.image)) updated.image = rest.image
-
-  if (equal(updated, old)) return intent
-
+  const old = intent.revisions[i]
+  const next: Revision = { ...old }
+  if (changes.note !== undefined) {
+    if (changes.note) next.note = String(changes.note).slice(0, limits.notes)
+    else delete next.note
+  }
+  if (changes.checked !== undefined) {
+    const keys = [...new Set(changes.checked.filter((k) => checkKey.test(k)))].slice(0, 500)
+    if (keys.length) next.checked = keys
+    else delete next.checked
+  }
+  if (JSON.stringify(next) === JSON.stringify(old)) return intent
   const revisions = intent.revisions.slice()
-  revisions[i] = updated
+  revisions[i] = next
   return { ...intent, revisions }
 }
 
-/** Remove a revision and all its verifications. */
-export function removeRevision(intent: Intent, id: string): Intent {
-  const revisions = intent.revisions.filter((r) => !r || (r as Revision).id !== id)
-  if (revisions.length === intent.revisions.length) return intent
-
-  const verifications = intent.verifications.filter((v) => v.revision !== id)
-  return { ...intent, revisions, verifications }
+/** Tick or untick one checklist item on a revision. */
+export function setChecked(intent: Intent, revision: string, key: string, on: boolean): Intent {
+  const r = intent.revisions.find((x) => x.id === revision)
+  if (!r) return intent
+  const set = new Set(r.checked || [])
+  if (on) set.add(key)
+  else set.delete(key)
+  return setRevision(intent, revision, { checked: [...set] })
 }
 
-/** Add a verification for an annotation from a revision. */
-export function addVerification(
+/** Remove a revision and the verifications that cite it. Annotation statuses
+ * are history, so they stay as they were last set. */
+export function removeRevision(intent: Intent, id: string): Intent {
+  const revisions = intent.revisions.filter((r) => r.id !== id)
+  if (revisions.length === intent.revisions.length) return intent
+  return { ...intent, revisions, verifications: intent.verifications.filter((v) => v.revision !== id) }
+}
+
+/** Record a review result: appends a verification (the `verifies` edge, with
+ * the revision, result, note and time) and writes the annotation's status in
+ * the same step, so the two can never disagree. */
+export function verify(
   intent: Intent,
   fields: { annotation: string; revision: string; result: VerificationResult; note?: string },
   now = Date.now(),
 ): [Verification, Intent] {
-  if (!verificationResults.includes(fields.result)) {
-    throw new Error(`Invalid verification result: ${fields.result}`)
-  }
-
+  if (!(verificationResults as readonly string[]).includes(fields.result)) throw new Error('Unknown review result: ' + fields.result)
+  const ai = intent.annotations.findIndex((a) => a.id === fields.annotation)
+  if (ai < 0 || intent.annotations[ai].orphaned) throw new Error('That annotation is no longer on a screen.')
+  if (!intent.revisions.some((r) => r.id === fields.revision)) throw new Error('That revision no longer exists.')
+  if (intent.verifications.length >= limits.list) throw new Error('Too many review records.')
   const v: Verification = {
     id: uid(),
     annotation: fields.annotation,
@@ -86,161 +117,106 @@ export function addVerification(
     created: now,
   }
   if (fields.note) v.note = String(fields.note).slice(0, limits.notes)
-
-  return [v, withinBudget({ ...intent, verifications: [...intent.verifications, v] })]
+  const annotations = intent.annotations.slice()
+  annotations[ai] = { ...annotations[ai], status: statusOf[fields.result], updated: now }
+  return [v, within({ ...intent, annotations, verifications: [...intent.verifications, v] })]
 }
 
-/** Update a verification's result or note. */
-export function setVerification(
+/** Verifications for an annotation, newest first. */
+export function verificationsOf(intent: Intent, annotation: string): Verification[] {
+  return intent.verifications.filter((v) => v.annotation === annotation).sort((a, b) => b.created - a.created)
+}
+
+/** A screen's revisions, oldest first (ties by code). */
+export function getRevisionTimeline(intent: Intent, screen: string): Revision[] {
+  return intent.revisions
+    .filter((r) => r.screen === screen)
+    .sort((a, b) => a.created - b.created || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+}
+
+export function getLatestRevision(intent: Intent, screen: string): Revision | null {
+  const t = getRevisionTimeline(intent, screen)
+  return t.length ? t[t.length - 1] : null
+}
+
+/** Annotations still to resolve: open, reopened or needs adjustment. Preserve
+ * regions are constraints, not work, so they are never unresolved. */
+export function getUnresolvedAnnotations(intent: Intent): Annotation[] {
+  return intent.annotations.filter((a) => !a.orphaned && a.action !== 'Preserve' && (unresolvedStatuses as readonly string[]).includes(a.status))
+}
+
+/** Preserve annotations on a screen: the protected-region checklist. */
+export function getProtectedRegions(intent: Intent, screen: string): Annotation[] {
+  return intent.annotations.filter((a) => a.screen === screen && !a.orphaned && a.action === 'Preserve')
+}
+
+/** Progress for partial approval: how many of a screen's annotations are approved. */
+export function approvalProgress(intent: Intent, screen: string) {
+  const list = intent.annotations.filter((a) => a.screen === screen && !a.orphaned && a.action !== 'Preserve')
+  const approved = list.filter((a) => a.status === 'approved').length
+  return { approved, total: list.length, partial: approved > 0 && approved < list.length }
+}
+
+const hash = (s: string) => {
+  let h = 5381
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0
+  return (h >>> 0).toString(36)
+}
+/** Stable checklist keys. An acceptance item is keyed by the code it came from,
+ * its kind and a short digest of its text, so it keeps its tick when others change. */
+export const protectKey = (code: string) => 'protect:' + code
+export const acceptKey = (c: { source: string; kind: string; text: string }) => 'accept:' + c.source + ':' + c.kind + ':' + hash(c.text)
+
+/** A rule key for an annotation: dotted lowercase, e.g. `review.ann001`. */
+export const promotedKey = (code: string) => 'review.' + code.toLowerCase().replace(/[^a-z0-9]/g, '')
+export const promotedRule = (intent: Intent, annotation: Annotation): Rule | undefined =>
+  Object.values(intent.rules).find((r) => r.key === promotedKey(annotation.code) && r.note === 'Approved in review: ' + annotation.code)
+
+/** Promote an approved annotation to an approved design-memory rule through the
+ * M4 helpers: a region rule, then moved up to `level` with promoteRule. Idempotent. */
+export function promoteAnnotation(
   intent: Intent,
   id: string,
-  changes: Partial<Verification>,
-): Intent {
-  const i = intent.verifications.findIndex((v) => v.id === id)
-  if (i < 0) return intent
-
-  const old = intent.verifications[i]
-  const updated: Verification = { ...old }
-
-  if (changes.result && verificationResults.includes(changes.result)) {
-    updated.result = changes.result
+  level: 'region' | 'screen' | 'project' = 'region',
+  now = Date.now(),
+): [Rule | null, Intent] {
+  const a = intent.annotations.find((x) => x.id === id)
+  if (!a || a.orphaned) throw new Error('That annotation is no longer on a screen.')
+  if (a.status !== 'approved') throw new Error('Approve ' + a.code + ' before promoting it.')
+  const text = (a.text || a.action).slice(0, limits.ruleValue)
+  const old = promotedRule(intent, a)
+  let [rule, next]: [Rule | undefined, Intent] = old ? [old, intent] : [undefined, intent]
+  if (!rule) {
+    ;[rule, next] = addRule(
+      intent,
+      {
+        category: 'component',
+        key: promotedKey(a.code),
+        value: text,
+        note: 'Approved in review: ' + a.code,
+        status: 'approved',
+        scope: { level: 'region', target: a.id },
+      },
+      now,
+    )
   }
-  if (changes.note !== undefined) {
-    updated.note = changes.note ? String(changes.note).slice(0, limits.notes) : undefined
+  if (level !== 'region') next = promoteRule(next, rule.id, level, level === 'screen' ? a.screen : '', now)
+  return [next.rules[rule.id] || rule, next]
+}
+
+/** The image that is a screen's design: its largest visible image covering at least half of it (as the editor's screenImage). */
+export function screenshotOf(
+  items: { id: unknown; type?: string; src?: string; hidden?: boolean; x: number; y: number; w: number; h: number; rotation?: number }[],
+  frame: { id: unknown; x: number; y: number; w: number; h: number; rotation?: number },
+): string {
+  let best: string = '',
+    area = 0
+  for (const o of items) {
+    if (o.type !== 'image' || o.hidden || !o.src || !inScreen(o as never, frame as never)) continue
+    if (o.w * o.h >= (frame.w * frame.h) / 2 && o.w * o.h > area) {
+      area = o.w * o.h
+      best = o.src
+    }
   }
-
-  if (equal(updated, old)) return intent
-
-  const verifications = intent.verifications.slice()
-  verifications[i] = updated
-  return { ...intent, verifications }
-}
-
-/** Remove a verification. */
-export function removeVerification(intent: Intent, id: string): Intent {
-  const verifications = intent.verifications.filter((v) => v.id !== id)
-  if (verifications.length === intent.verifications.length) return intent
-  return { ...intent, verifications }
-}
-
-/** Get all revisions for a screen, ordered by creation time (oldest first). */
-export function getRevisionTimeline(intent: Intent, screenId: string): Revision[] {
-  return intent.revisions
-    .filter((r): r is Revision => !!r && !!(r as Revision).screen && (r as Revision).screen === screenId)
-    .sort((a, b) => a.created - b.created)
-}
-
-/** Get the latest revision for a screen, or null if none exist. */
-export function getLatestRevision(intent: Intent, screenId: string): Revision | null {
-  const timeline = getRevisionTimeline(intent, screenId)
-  return timeline.length > 0 ? timeline[timeline.length - 1] : null
-}
-
-/** Get all verifications for an annotation, ordered by creation time (newest first). */
-export function getAnnotationVerifications(intent: Intent, annotationId: string): Verification[] {
-  return intent.verifications
-    .filter((v) => v.annotation === annotationId)
-    .sort((a, b) => b.created - a.created)
-}
-
-/** Get the latest verification result for an annotation, or null if none exist. */
-export function getLatestVerification(intent: Intent, annotationId: string): Verification | null {
-  const verifs = getAnnotationVerifications(intent, annotationId)
-  return verifs.length > 0 ? verifs[0] : null
-}
-
-/** Get the effective status of an annotation, considering verifications.
- * Returns the annotation's status or the latest verification result if approved/needs_adjustment/reopened. */
-export function getEffectiveStatus(
-  intent: Intent,
-  annotation: Annotation,
-): 'open' | 'in_review' | 'approved' | 'reopened' | 'needs_adjustment' {
-  const latest = getLatestVerification(intent, annotation.id)
-  if (latest && ['approved', 'needs_adjustment', 'reopened'].includes(latest.result)) {
-    return latest.result as 'approved' | 'needs_adjustment' | 'reopened'
-  }
-  return annotation.status
-}
-
-/** Get annotations that are unresolved: open, reopened, or needs_adjustment. */
-export function getUnresolvedAnnotations(intent: Intent): Annotation[] {
-  return intent.annotations.filter((a) => {
-    const status = getEffectiveStatus(intent, a)
-    return status === 'open' || status === 'reopened' || status === 'needs_adjustment'
-  })
-}
-
-/** Get protected regions (Preserve annotations) for a screen. */
-export function getProtectedRegions(intent: Intent, screenId: string): Annotation[] {
-  return intent.annotations.filter(
-    (a) => a.screen === screenId && !a.orphaned && a.action === 'Preserve'
-  )
-}
-
-// Helper functions
-
-function allocate(intent: Intent, kind: 'REV'): [string, Intent] {
-  const next = intent.seq[kind] + 1
-  if (next > limits.seq) throw capacity(kind)
-  const code = `${kind}-${String(next).padStart(3, '0')}`
-  return [code, { ...intent, seq: { ...intent.seq, [kind]: next } }]
-}
-
-function capacity(kind: string): Error {
-  const e = new Error(`${kind} capacity exhausted`)
-  e.name = 'IntentCapacity'
-  return e
-}
-
-function budget(): Error {
-  const e = new Error('Intent entry budget exhausted')
-  e.name = 'IntentBudget'
-  return e
-}
-
-function withinBudget(intent: Intent): Intent {
-  if (intentCost(intent) > limits.total) throw budget()
-  return intent
-}
-
-function intentCost(intent: Intent): number {
-  let n = 0
-  n += Object.keys(intent.screens).length
-  n += intent.annotations.length
-  n += intent.references.length
-  n += intent.links.length
-  n += Object.keys(intent.rules).length
-  n += intent.revisions.length
-  n += intent.components.length
-  n += intent.groups.length
-  n += intent.redactions.length
-  n += intent.verifications.length
-  for (const a of intent.annotations) {
-    n += a.affects.length + a.protects.length + a.protectedProperties.length + a.ink.length
-  }
-  for (const l of intent.links) n += l.adopt.length
-  for (const r of Object.values(intent.rules)) {
-    if (r.history) n += r.history.length
-  }
-  return n
-}
-
-function equal(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  const ka = Object.keys(a).sort()
-  const kb = Object.keys(b).sort()
-  if (ka.length !== kb.length) return false
-  for (let i = 0; i < ka.length; i++) {
-    if (ka[i] !== kb[i]) return false
-    const va = (a as Record<string, unknown>)[ka[i]]
-    const vb = (b as Record<string, unknown>)[ka[i]]
-    if (Array.isArray(va) && Array.isArray(vb)) {
-      if (va.length !== vb.length) return false
-      for (let j = 0; j < va.length; j++) {
-        if (!equal(va[j], vb[j])) return false
-      }
-    } else if (!equal(va, vb)) return false
-  }
-  return true
+  return best
 }

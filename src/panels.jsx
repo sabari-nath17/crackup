@@ -88,7 +88,7 @@ import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryP
 // The compiler loads with its panel, so it stays out of the main bundle.
 const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default: m.CompilePanel })))
 // M7: Review panel loads lazily
-const ReviewPanel = lazy(() => import('./reviewPanel.jsx').then((m) => ({ default: m.ReviewPanel })))
+const ReviewPanel = lazy(() => import('./reviewPanel').then((m) => ({ default: m.ReviewPanel })))
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -1930,7 +1930,7 @@ export function Panel({ E: e }) {
         {k === 'rule' && <RuleInspector E={e} />}
         {k === 'review' && (
           <Suspense fallback={<p className="review-note">Loading review…</p>}>
-            <ReviewPanel E={e} project={e.project} commit={e.commit} intent={e.intent} />
+            <ReviewPanel E={e} />
           </Suspense>
         )}
         {k === 'references' && (
@@ -1997,4 +1997,4 @@ export function Panel({ E: e }) {
   )
 }
 
-export { Field, Pick, Row, Toggle, Chips, ReviewPanel }
+export { Field, Pick, Row, Toggle, Chips }

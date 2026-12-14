@@ -328,6 +328,7 @@ test('emptyIntent reserves every collection and migrations chain from legacy dat
     components: [],
     groups: [],
     redactions: [],
+    verifications: [], // M7
   })
   assert.equal(schemaVersion, 4)
   assert.deepEqual(migrateIntent({ version: 1, screens: { a: { code: 'SCR-001' } } }), {

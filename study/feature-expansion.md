@@ -381,7 +381,7 @@ If any check fails, the intent stays exactly as stored, opaque and read-only, wi
 - `screen`: one screen and all its annotations.
 - `responsive`: the variant group, from the root through `variantOf`.
 - `project`: every screen, plus orphaned annotations, so they are reported.
-- `revision`: annotations whose status is `open` or `reopened`, with a `W-REVISION-PREVIEW` note until M7 supplies revisions. Preserve regions always travel.
+- `revision`: annotations whose status is `open`, `reopened` or `needs_adjustment` (M7). Preserve regions always travel.
 - `rules`: approved design memory only.
 - `component` and `motion` are reserved for M9: they return `E-MODE-UNAVAILABLE`.
 
@@ -466,23 +466,25 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 ## Milestone 7 contract
 
-**Schema.** Adds `Revision` and `Verification` interfaces, `verifications` array in Intent, and `needs_adjustment` status for annotations. Revisions store raster data URLs validated by `isRaster`. No schema version bump (M7 uses reserved fields per parallel-work protocol).
+**Schema.** No version bump. Revisions use the reserved `intent.revisions` list; reviews add one new top-level list, `intent.verifications`. Annotation `status` gains `needs_adjustment`. Both lists are cleaned by `normalizeIntent`, checked by `validIntent`, counted by `isCanonical` and kept whole by `preserves`.
 
-**Revision.** `{ id, code: 'REV-###', screen, image (data URL), created, note? }`. Stored in `intent.revisions` (Entity list). Creates `supersedes` edges to screens. Timeline per screen, ordered by creation time.
+**Revision.** `{ id, code: 'REV-###', screen, image, created, note?, checked? }`. `image` is a raster data URL (`isRaster`: MIME plus magic bytes, so an SVG with a PNG label is refused) of at most `revisionImageLimit` characters (about 9 MB of file). `validIntent` refuses a file whose revision has a bad image, so every boundary (load, import, cloud, `applyIntent`) enforces it. `checked` holds the ticked checklist keys for that revision (`protect:ANN-003`, `accept:ANN-001:required:<digest>`). A revision never moves an annotation. Notes are plain text. The image sits in one field, so M6 redaction can find it. It never reaches the compiler output.
 
-**Verification.** `{ id, annotation, revision, result: 'approved' | 'needs_adjustment' | 'reopened', note?, created }`. Stored in `intent.verifications`. Creates `verifies` edges from revision to annotation. Latest verification determines effective annotation status.
+**Verification.** `{ id, annotation, revision, result: 'approved' | 'needs_adjustment' | 'reopened', note?, created }`. Appended by `verify`, which also writes `annotation.status` in the same step, so the two cannot disagree. A verification whose annotation or revision is gone is kept and draws no edge. Removing a revision removes its verifications; annotation status stays as last set.
 
-**Graph edges.** `supersedes` runs revision → screen with `{ image, note, created }` data. `verifies` runs revision → annotation with `{ result, note, created }` data. Both implemented in `edges()` in intent.ts.
+**Survival invariant.** `preserves` checks that revisions and verifications keep their count, IDs, `screen`, `annotation` and `revision` links. Missing codes are reissued above the highest REV in use; duplicate or missing IDs are reassigned, never dropped. An intent saved before M7 has no `verifications` and gains an empty list.
 
-**Review helpers** (`src/review.ts`). Pure functions: `addRevision`, `setRevision`, `removeRevision`, `addVerification`, `setVerification`, `getRevisionTimeline`, `getLatestRevision`, `getAnnotationVerifications`, `getEffectiveStatus`, `getUnresolvedAnnotations`, `getProtectedRegions`. All mutations throw IntentCapacity or IntentBudget on limits.
+**Graph.** `supersedes`: revision to screen, data `{ note, created }` (no image bytes). `verifies`: revision to annotation, data `{ result, note, created }`.
 
-**Comparison UI** (`src/compare.jsx`). `SideBySide`, `SliderCompare`, `OpacityOverlay`, `RegionZoom`, `TimelineScrubber`. All memoized, annotations overlaid on both original and revised.
+**Helpers** (`src/review.ts`). All map intent to intent and run through `e.change(fn)`, so they apply to the latest committed state and the shared guard: `addRevision`, `setRevision`, `setChecked`, `removeRevision`, `verify`, `verificationsOf`, `getRevisionTimeline`, `getLatestRevision`, `getUnresolvedAnnotations`, `getProtectedRegions`, `approvalProgress`, `promoteAnnotation`, `promotedRule`, `acceptKey`, `protectKey`, `screenshotOf`. The image is read asynchronously and committed with `e.change`, so a later edit is never overwritten.
 
-**Review panel** (`src/reviewPanel.jsx`). Screen selector, add revision (file upload), timeline, comparison mode selector, annotation status updates (approve/needs adjustment/reopen), protected-region checklist, export unresolved, promote to memory. Lazy-loaded via Suspense.
+**Panel** (`src/reviewPanel.jsx`, `src/compare.jsx`). Screen picker, Add revision (picker or drop), a timeline with scrubber, side-by-side, split and opacity views over one frame-shaped stage, annotation and protected-region overlays, region zoom, per-annotation Approve / Needs adjustment / Reopen with a note, partial-approval progress (`1 of 2 approved (partial)`), the protected-region checklist (one item per Preserve, highlight on the revision), the acceptance checklist (the criteria of `compile(project, { mode: 'project' })`, keyed by source code), Export unresolved only (a live `mode: 'revision'` compile with a preview and Copy), and Promote to design memory.
 
-**Compiler revision mode.** Filters annotations where `status === 'open' || status === 'reopened' || status === 'needs_adjustment'` or `action === 'Preserve'`. Removed W-REVISION-PREVIEW warning.
+**Promote.** `promoteAnnotation` adds an approved rule `review.ann001` through `addRule` (category `component`, region scope), then moves it with `promoteRule` to project level. It is idempotent.
 
-**UI integration.** Review panel registered in panels.jsx with 'review' key, Implementation Review menu item with CheckCircle icon, panel titles include 'Implementation Review'.
+**Compiler.** One additive change to the revision filter in `compiler.ts`: `needs_adjustment` joins `open` and `reopened`. `W-REVISION-PREVIEW` is gone, since revisions now exist. Preserve regions still travel.
+
+**Cuts.** No annotation migration between revisions, no pixel diff, no per-region image redaction (M6), and no cloud merging beyond what the guard gives.
 
 ## Working method
 

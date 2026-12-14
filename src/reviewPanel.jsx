@@ -1,432 +1,408 @@
-// M7: Implementation review panel for verifying AI-built changes
-import React, { useState, useMemo, useRef, memo } from 'react'
+// M7: The Implementation Review panel. Add a screenshot of what was built as a
+// revision of a screen, compare it with the design, and settle each annotation:
+// approved, needs adjustment or reopened. Every change is an intent edit made
+// through `e.change`, so it runs on the latest committed state, goes through the
+// shared guard, and is one undo step.
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
+import { CheckCircle, CircleAlert, RotateCcw, Upload, ZoomIn, FileDown, ArrowUp, Copy, Trash2 } from 'lucide-react'
 import {
-  Check,
-  X,
-  Upload,
-  FileDown,
-  ArrowUp,
-  Clock,
-  CheckCircle,
-  AlertCircle,
-  RotateCcw,
-  Eye,
-} from 'lucide-react'
-import {
-  getRevisionTimeline,
-  getLatestRevision,
-  getAnnotationVerifications,
-  getEffectiveStatus,
-  getUnresolvedAnnotations,
-  getProtectedRegions,
+  acceptKey,
   addRevision,
-  addVerification,
+  approvalProgress,
+  getProtectedRegions,
+  getRevisionTimeline,
+  getUnresolvedAnnotations,
+  promoteAnnotation,
+  promotedRule,
+  protectKey,
+  removeRevision,
+  screenshotOf,
+  setChecked,
+  setRevision,
+  verificationsOf,
+  verify,
 } from './review.ts'
-import { SideBySide, SliderCompare, OpacityOverlay, RegionZoom, TimelineScrubber } from './compare.jsx'
-import { screenInfo } from './intent.ts'
-import { promoteRule } from './intent.ts'
-import { B } from './ui'
-
-const statusIcons = {
-  open: Clock,
-  in_review: Eye,
-  approved: CheckCircle,
-  reopened: RotateCcw,
-  needs_adjustment: AlertCircle,
-}
+import { compileAsync } from './compileClient.js'
+import { revisionImageLimit } from './intent.ts'
+import { OpacityOverlay, RegionZoom, SideBySide, SliderCompare, TimelineScrubber } from './compare.jsx'
+import { Pick } from './panels'
 
 const statusLabels = {
   open: 'Open',
-  in_review: 'In Review',
+  in_review: 'In review',
   approved: 'Approved',
   reopened: 'Reopened',
-  needs_adjustment: 'Needs Adjustment',
+  needs_adjustment: 'Needs adjustment',
 }
+const views = [
+  ['side', 'Side by side'],
+  ['slider', 'Split'],
+  ['opacity', 'Overlay'],
+]
+const fileNames = ['instructions.md', 'acceptance-criteria.md', 'intent.json']
+const ratioOf = (f) => (f && f.w > 0 && f.h > 0 ? f.w / f.h : 1)
+// Whole files are read as data URLs; the size cap keeps the intent within budget.
+const maxBytes = Math.floor((revisionImageLimit * 3) / 4) - 64
+const readFile = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => resolve(String(r.result))
+    r.onerror = () => reject(new Error('That file could not be read.'))
+    r.readAsDataURL(file)
+  })
 
-/** M7: Review panel for implementation verification */
-export function ReviewPanel({ E: e, project, commit, intent }) {
-  const [selectedScreen, setSelectedScreen] = useState(null)
-  const [compareMode, setCompareMode] = useState('side-by-side')
-  const [selectedRevisionIndex, setSelectedRevisionIndex] = useState(0)
-  const [selectedAnnotation, setSelectedAnnotation] = useState(null)
-  const [showRegionZoom, setShowRegionZoom] = useState(false)
-  const fileInputRef = useRef(null)
+export function ReviewPanel({ E: e }) {
+  const intent = e.intent
+  const screens = useMemo(
+    () => (e.screenFrames || []).map((f) => ({ id: String(f.id), frame: f, code: intent?.screens[String(f.id)]?.code || '', name: f.name || '' })),
+    [e.screenFrames, intent],
+  )
+  const selectedFrame = e.first?.type === 'frame' ? String(e.first.id) : ''
+  const [screenId, setScreenId] = useState(() => selectedFrame || screens[0]?.id || '')
+  useEffect(() => {
+    if (!screens.some((s) => s.id === screenId)) setScreenId(selectedFrame || screens[0]?.id || '')
+  }, [screens])
+  const screen = screens.find((s) => s.id === screenId) || null
+  const timeline = useMemo(() => (intent && screen ? getRevisionTimeline(intent, screen.id) : []), [intent, screen])
+  const [revId, setRevId] = useState('')
+  const index = Math.max(0, timeline.findIndex((r) => r.id === revId))
+  const revision = timeline[index] || null
+  // After an add the new revision is selected as soon as it is in the timeline.
+  const [wanted, setWanted] = useState('')
+  useEffect(() => {
+    if (wanted && timeline.some((r) => r.id === wanted)) {
+      setRevId(wanted)
+      setWanted('')
+    } else if (!timeline.some((r) => r.id === revId)) setRevId(timeline[timeline.length - 1]?.id || '')
+  }, [timeline, wanted])
+  const [view, setView] = useState('side')
+  const [activeId, setActiveId] = useState('')
+  const [zoomId, setZoomId] = useState('')
+  const [dragging, setDragging] = useState(false)
+  const input = useRef(null)
 
-  const frames = project.items.filter((o) => o.type === 'frame')
+  const design = useMemo(() => (screen ? screenshotOf(e.project.items, screen.frame) : ''), [e.project.items, screen])
+  const annotations = useMemo(() => (intent && screen ? intent.annotations.filter((a) => a.screen === screen.id && !a.orphaned) : []), [intent, screen])
+  const reviewable = annotations.filter((a) => a.action !== 'Preserve')
+  const protectedRegions = useMemo(() => (intent && screen ? getProtectedRegions(intent, screen.id) : []), [intent, screen])
+  const progress = intent && screen ? approvalProgress(intent, screen.id) : { approved: 0, total: 0, partial: false }
+  const zoom = annotations.find((a) => a.id === zoomId) || null
+  const ready = !!intent && !!screen
 
-  // Get screens with revisions
-  const screensWithRevisions = useMemo(() => {
-    return frames
-      .map((f) => {
-        const timeline = getRevisionTimeline(intent, String(f.id))
-        const info = screenInfo(intent, f)
-        return {
-          id: String(f.id),
-          frame: f,
-          info,
-          timeline,
-          hasRevisions: timeline.length > 0,
-        }
-      })
-      .filter((s) => s.hasRevisions)
-  }, [frames, intent])
-
-  // Current screen data
-  const currentScreen = useMemo(() => {
-    if (!selectedScreen) return null
-    const timeline = getRevisionTimeline(intent, selectedScreen)
-    if (timeline.length === 0) return null
-
-    const revision = timeline[selectedRevisionIndex] || timeline[timeline.length - 1]
-    const frame = frames.find((f) => String(f.id) === selectedScreen)
-    const annotations = intent.annotations.filter(
-      (a) => a.screen === selectedScreen && !a.orphaned
-    )
-    const protectedRegions = getProtectedRegions(intent, selectedScreen)
-
-    return {
-      frame,
-      timeline,
-      revision,
-      annotations,
-      protectedRegions,
-      info: screenInfo(intent, frame),
-    }
-  }, [selectedScreen, selectedRevisionIndex, frames, intent])
-
-  // Handle add revision
-  const handleAddRevision = async () => {
-    if (!selectedScreen) return
-    fileInputRef.current?.click()
-  }
-
-  const handleFileChange = async (e) => {
-    const file = e.target.files?.[0]
-    if (!file || !selectedScreen) return
-
+  // Add: the file is read asynchronously, then committed against the latest state.
+  async function add(file) {
+    if (!ready || !file) return
+    if (!/^image\//.test(file.type)) return e.notify('Add a screenshot image: PNG, JPEG or WebP.')
+    if (file.size > maxBytes) return e.notify('That image is larger than 9 MB. Export a smaller screenshot.')
+    const target = screen.id
+    const id = 'rev-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
+    let image
     try {
-      const reader = new FileReader()
-      reader.onload = (event) => {
-        try {
-          const image = event.target.result
-          commit((p) => {
-            const [rev, next] = addRevision(p.intent, {
-              screen: selectedScreen,
-              image,
-              note: `Revision from ${new Date().toLocaleString()}`,
-            })
-            return { ...p, intent: next }
-          })
-          // Select the newly added revision
-          const newTimeline = getRevisionTimeline(intent, selectedScreen)
-          setSelectedRevisionIndex(newTimeline.length)
-        } catch (err) {
-          alert(err.message || 'Failed to add revision')
-        }
+      image = await readFile(file)
+    } catch (error) {
+      return e.notify(error.message)
+    }
+    try {
+      const rev = e.change((i) => addRevision(i, { screen: target, image, id }))
+      if (rev) {
+        setWanted(rev.id)
+        e.notify('Added ' + rev.code + '.')
       }
-      reader.readAsDataURL(file)
-    } catch (err) {
-      alert(err.message || 'Failed to read file')
+    } catch (error) {
+      e.notify(error.message)
     }
-
-    // Reset input
-    e.target.value = ''
   }
-
-  // Handle verification
-  const handleVerify = (annotationId, result, note = '') => {
-    commit((p) => {
-      if (!currentScreen?.revision) return p
-      const [verif, next] = addVerification(p.intent, {
-        annotation: annotationId,
-        revision: currentScreen.revision.id,
-        result,
-        note,
-      })
-      return { ...p, intent: next }
-    })
-  }
-
-  // Handle promote to memory
-  const handlePromoteToMemory = (annotation) => {
-    // For approved annotations, offer to create a rule
-    if (!annotation) return
-    const trait = annotation.affects[0] || 'layout'
-    commit((p) => {
-      const [rule, next] = promoteRule(
-        p.intent,
-        {
-          level: 'project',
-          target: '',
-          category: 'component',
-          key: `${annotation.code.toLowerCase()}.approved`,
-          value: annotation.text.slice(0, 100),
-          note: `Promoted from ${annotation.code}`,
-          status: 'approved',
-        }
-      )
-      return { ...p, intent: next }
-    })
-    alert(`Promoted ${annotation.code} to design memory`)
-  }
-
-  // Export unresolved
-  const handleExportUnresolved = () => {
-    const unresolved = getUnresolvedAnnotations(intent)
-    if (unresolved.length === 0) {
-      alert('No unresolved annotations')
-      return
+  const [note, setNote] = useState('')
+  const settle = (a, result) => {
+    if (!revision) return
+    try {
+      e.change((i) => verify(i, { annotation: a.id, revision: revision.id, result, note: note.trim() }))
+      setNote('')
+    } catch (error) {
+      e.notify(error.message)
     }
-
-    // This would trigger a compiler run with mode: 'revision'
-    // For now, just show a count
-    alert(`${unresolved.length} unresolved annotations ready for export`)
-    e.openPanel('compile')
   }
+  const promote = (a, level) => {
+    try {
+      const rule = e.change((i) => promoteAnnotation(i, a.id, level))
+      if (rule) e.notify(a.code + ' is now in design memory as ' + rule.code + '.')
+    } catch (error) {
+      e.notify(error.message)
+    }
+  }
+  const tick = (key, on) => revision && e.change((i) => setChecked(i, revision.id, key, on))
+  const checked = new Set(revision?.checked || [])
 
-  if (screensWithRevisions.length === 0) {
-    return (
-      <div className="panel review-panel">
-        <div className="panel-title">
-          <B>Implementation Review</B>
-        </div>
-        <div className="review-empty">
-          <p>No revisions yet</p>
-          <p className="review-empty-hint">
-            Add a revision by selecting a screen and uploading an implementation screenshot
-          </p>
-        </div>
-      </div>
+  // The acceptance checklist is the compiler's acceptance criteria for the whole project.
+  const [criteria, setCriteria] = useState([])
+  const asked = useRef(0)
+  useEffect(() => {
+    if (!revision) return
+    const id = ++asked.current
+    compileAsync(e.project, { mode: 'project' }).then(
+      (r) => id === asked.current && setCriteria(r.intent.acceptanceCriteria || []),
+      () => id === asked.current && setCriteria([]),
     )
+  }, [e.project, !!revision])
+
+  // Export unresolved only: the compiler's revision mode, live.
+  const [exporting, setExporting] = useState(false)
+  const [file, setFile] = useState('instructions.md')
+  const [out, setOut] = useState(null)
+  const wantOut = useRef(0)
+  useEffect(() => {
+    if (!exporting) return
+    const id = ++wantOut.current
+    compileAsync(e.project, { mode: 'revision' }).then(
+      (r) => id === wantOut.current && setOut({ result: r, error: '' }),
+      (error) => id === wantOut.current && setOut({ result: null, error: error.message || 'The compiler failed.' }),
+    )
+  }, [exporting, e.project])
+  const unresolved = intent ? getUnresolvedAnnotations(intent) : []
+  const copy = async (name) => {
+    try {
+      await navigator.clipboard.writeText(out.result.files[name])
+      e.notify('Copied ' + name + '.')
+    } catch {
+      e.notify('Copy is not available here. Select the preview text instead.')
+    }
   }
 
+  if (!intent)
+    return (
+      <section className="review-panel" aria-label="Implementation review">
+        <p className="review-note">This sketch is read-only here, so it cannot be reviewed.</p>
+      </section>
+    )
+  if (!screens.length)
+    return (
+      <section className="review-panel" aria-label="Implementation review">
+        <p className="review-note">Add a screen first, then add a screenshot of what was built to review it.</p>
+      </section>
+    )
   return (
-    <div className="panel review-panel">
-      <div className="panel-title">
-        <B>Implementation Review</B>
+    <section
+      className={'review-panel' + (dragging ? ' dragging' : '')}
+      aria-label="Implementation review"
+      onDragOver={(ev) => {
+        if (ev.dataTransfer?.types?.includes('Files')) {
+          ev.preventDefault()
+          setDragging(true)
+        }
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(ev) => {
+        setDragging(false)
+        const f = ev.dataTransfer?.files?.[0]
+        if (f) {
+          ev.preventDefault()
+          add(f)
+        }
+      }}
+    >
+      <Pick
+        label="Screen"
+        values={screens.map((s) => s.id)}
+        labels={Object.fromEntries(screens.map((s) => [s.id, [s.code, s.name].filter(Boolean).join(' ')]))}
+        value={screenId}
+        change={(id) => {
+          setScreenId(id)
+          setZoomId('')
+          setActiveId('')
+        }}
+      />
+      <div className="review-add">
+        <Button className="row" onClick={() => input.current?.click()}>
+          <Upload size={16} aria-hidden="true" /> Add revision
+        </Button>
+        <input
+          ref={input}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp"
+          aria-label="Revision image"
+          hidden
+          onChange={(ev) => {
+            add(ev.target.files?.[0])
+            ev.target.value = ''
+          }}
+        />
+        <span className="review-note">Or drop a screenshot here. Annotations stay on the screen.</span>
       </div>
 
-      {/* Screen selector */}
-      <div className="review-section">
-        <div className="review-section-title">Screens</div>
-        <div className="review-screen-list">
-          {screensWithRevisions.map((s) => (
-            <Button
-              key={s.id}
-              className={`review-screen-item ${selectedScreen === s.id ? 'active' : ''}`}
-              onClick={() => {
-                setSelectedScreen(s.id)
-                setSelectedRevisionIndex(s.timeline.length - 1)
-              }}
-            >
-              <span>{s.info.code}</span>
-              <span className="review-screen-name">{s.info.name || 'Untitled'}</span>
-              <span className="review-screen-count">{s.timeline.length} revisions</span>
-            </Button>
-          ))}
-        </div>
-      </div>
-
-      {currentScreen && (
+      {!timeline.length && <p className="review-note review-empty">No revisions of this screen yet.</p>}
+      {revision && (
         <>
-          {/* Timeline */}
-          <div className="review-section">
-            <div className="review-section-title">
-              Timeline
-              <Button size="sm" onClick={handleAddRevision}>
-                <Upload size={14} />
-                Add Revision
+          <TimelineScrubber revisions={timeline} index={index} onSelect={(i) => setRevId(timeline[i].id)} label={'Revisions of ' + (screen.code || 'screen')} />
+          <div className="review-rev" data-revision={revision.code}>
+            <input
+              key={revision.id}
+              className="review-rev-note"
+              aria-label={'Note for ' + revision.code}
+              placeholder="Note for this revision"
+              maxLength={200}
+              defaultValue={revision.note || ''}
+              onBlur={(ev) => ev.target.value !== (revision.note || '') && e.change((i) => setRevision(i, revision.id, { note: ev.target.value }))}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={'Remove ' + revision.code}
+              title="Remove this revision and its review records"
+              onClick={() => e.change((i) => removeRevision(i, revision.id))}
+            >
+              <Trash2 size={16} aria-hidden="true" />
+            </Button>
+          </div>
+          <div className="review-views" role="group" aria-label="Compare view">
+            {views.map(([k, label]) => (
+              <Button key={k} className={'row' + (view === k ? ' on' : '')} aria-pressed={view === k} onClick={() => setView(k)}>
+                {label}
               </Button>
-            </div>
-            <TimelineScrubber
-              revisions={currentScreen.timeline}
-              currentIndex={selectedRevisionIndex}
-              onSelect={setSelectedRevisionIndex}
-            />
+            ))}
           </div>
-
-          {/* Comparison view */}
-          <div className="review-section">
-            <div className="review-section-title">
-              <span>Compare</span>
-              <div className="review-mode-selector">
-                <Button
-                  size="sm"
-                  variant={compareMode === 'side-by-side' ? 'default' : 'ghost'}
-                  onClick={() => setCompareMode('side-by-side')}
-                >
-                  Side by Side
-                </Button>
-                <Button
-                  size="sm"
-                  variant={compareMode === 'slider' ? 'default' : 'ghost'}
-                  onClick={() => setCompareMode('slider')}
-                >
-                  Slider
-                </Button>
-                <Button
-                  size="sm"
-                  variant={compareMode === 'opacity' ? 'default' : 'ghost'}
-                  onClick={() => setCompareMode('opacity')}
-                >
-                  Opacity
-                </Button>
-              </div>
-            </div>
-            <div className="review-comparison">
-              {currentScreen.frame.src && currentScreen.revision.image && (
-                <>
-                  {compareMode === 'side-by-side' && (
-                    <SideBySide
-                      original={currentScreen.frame.src}
-                      revised={currentScreen.revision.image}
-                      annotations={currentScreen.annotations}
-                      onAnnotationClick={(ann) => {
-                        setSelectedAnnotation(ann)
-                        setShowRegionZoom(true)
-                      }}
-                    />
-                  )}
-                  {compareMode === 'slider' && (
-                    <SliderCompare
-                      original={currentScreen.frame.src}
-                      revised={currentScreen.revision.image}
-                      annotations={currentScreen.annotations}
-                    />
-                  )}
-                  {compareMode === 'opacity' && (
-                    <OpacityOverlay
-                      original={currentScreen.frame.src}
-                      revised={currentScreen.revision.image}
-                      annotations={currentScreen.annotations}
-                    />
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Region zoom */}
-          {showRegionZoom && selectedAnnotation && (
-            <RegionZoom
-              original={currentScreen.frame.src}
-              revised={currentScreen.revision.image}
-              region={selectedAnnotation.region}
-              onClose={() => {
-                setShowRegionZoom(false)
-                setSelectedAnnotation(null)
-              }}
-            />
+          {design ? (
+            (() => {
+              const props = {
+                ratio: ratioOf(screen.frame),
+                original: design,
+                revised: revision.image,
+                annotations,
+                activeId: activeId || zoomId,
+                onPick: (a) => {
+                  setActiveId(a.id)
+                  setZoomId(a.id)
+                },
+              }
+              return view === 'slider' ? <SliderCompare {...props} /> : view === 'opacity' ? <OpacityOverlay {...props} /> : <SideBySide {...props} />
+            })()
+          ) : (
+            <p className="review-note">This screen has no screenshot to compare against.</p>
           )}
+          {zoom && <RegionZoom ratio={ratioOf(screen.frame)} original={design} revised={revision.image} annotation={zoom} onClose={() => setZoomId('')} />}
 
-          {/* Annotations with status */}
-          <div className="review-section">
-            <div className="review-section-title">Annotations</div>
-            <div className="review-annotation-list">
-              {currentScreen.annotations.map((ann) => {
-                const status = getEffectiveStatus(intent, ann)
-                const StatusIcon = statusIcons[status]
-                const verifications = getAnnotationVerifications(intent, ann.id)
-
-                return (
-                  <div key={ann.id} className="review-annotation-item">
-                    <div className="review-annotation-header">
-                      <span className="review-annotation-code">{ann.code}</span>
-                      <span className={`review-annotation-status status-${status}`}>
-                        <StatusIcon size={14} />
-                        {statusLabels[status]}
-                      </span>
-                    </div>
-                    <div className="review-annotation-text">{ann.text}</div>
-                    {verifications.length > 0 && (
-                      <div className="review-annotation-verifications">
-                        {verifications.slice(0, 1).map((v) => (
-                          <div key={v.id} className="review-verification-note">
-                            {v.note}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <div className="review-annotation-actions">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleVerify(ann.id, 'approved')}
-                      >
-                        <CheckCircle size={14} />
-                        Approve
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleVerify(ann.id, 'needs_adjustment')}
-                      >
-                        <AlertCircle size={14} />
-                        Needs Adjustment
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleVerify(ann.id, 'reopened')}
-                      >
-                        <RotateCcw size={14} />
-                        Reopen
-                      </Button>
-                      {status === 'approved' && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => handlePromoteToMemory(ann)}
-                        >
-                          <ArrowUp size={14} />
-                          Promote
+          <h3 className="review-h">
+            Annotations{' '}
+            <span className="review-progress" data-partial={progress.partial || undefined}>
+              {progress.approved} of {progress.total} approved{progress.partial ? ' (partial)' : ''}
+            </span>
+          </h3>
+          <input className="review-verdict-note" aria-label="Review note" placeholder="Result note (optional)" maxLength={200} value={note} onChange={(ev) => setNote(ev.target.value)} />
+          <ul className="review-list">
+            {reviewable.map((a) => {
+              const last = verificationsOf(intent, a.id)[0]
+              const rule = promotedRule(intent, a)
+              return (
+                <li key={a.id} data-annotation={a.code} data-status={a.status} className={activeId === a.id ? 'on' : ''}>
+                  <div className="review-line">
+                    <button type="button" className="review-code" onClick={() => (setActiveId(a.id), setZoomId(a.id))} aria-label={'Zoom to ' + a.code}>
+                      <ZoomIn size={14} aria-hidden="true" /> {a.code}
+                    </button>
+                    <span className={'review-status status-' + a.status}>{statusLabels[a.status] || a.status}</span>
+                  </div>
+                  <p className="review-text">{a.text || a.action}</p>
+                  {last?.note && <p className="review-note">{last.note}</p>}
+                  <div className="review-actions">
+                    <Button size="sm" aria-label={'Approve ' + a.code} onClick={() => settle(a, 'approved')} disabled={a.status === 'approved'}>
+                      <CheckCircle size={14} aria-hidden="true" /> Approve
+                    </Button>
+                    <Button size="sm" aria-label={'Needs adjustment ' + a.code} onClick={() => settle(a, 'needs_adjustment')} disabled={a.status === 'needs_adjustment'}>
+                      <CircleAlert size={14} aria-hidden="true" /> Needs adjustment
+                    </Button>
+                    <Button size="sm" aria-label={'Reopen ' + a.code} onClick={() => settle(a, 'reopened')} disabled={a.status === 'reopened'}>
+                      <RotateCcw size={14} aria-hidden="true" /> Reopen
+                    </Button>
+                    {a.status === 'approved' &&
+                      (rule ? (
+                        <span className="review-note" data-promoted={rule.code}>
+                          In design memory as {rule.code}
+                        </span>
+                      ) : (
+                        <Button size="sm" aria-label={'Promote ' + a.code + ' to design memory'} onClick={() => promote(a, 'project')}>
+                          <ArrowUp size={14} aria-hidden="true" /> Promote to design memory
                         </Button>
-                      )}
-                    </div>
+                      ))}
                   </div>
-                )
-              })}
-            </div>
-          </div>
+                </li>
+              )
+            })}
+            {!reviewable.length && <li className="review-note">No annotations on this screen.</li>}
+          </ul>
 
-          {/* Protected regions checklist */}
-          {currentScreen.protectedRegions.length > 0 && (
-            <div className="review-section">
-              <div className="review-section-title">Protected Regions</div>
-              <div className="review-checklist">
-                {currentScreen.protectedRegions.map((ann) => (
-                  <div key={ann.id} className="review-checklist-item">
-                    <input type="checkbox" id={`protect-${ann.id}`} />
-                    <label htmlFor={`protect-${ann.id}`}>
-                      <span className="review-checklist-code">{ann.code}</span>
-                      <span className="review-checklist-text">{ann.text}</span>
+          {protectedRegions.length > 0 && (
+            <>
+              <h3 className="review-h">Protected regions</h3>
+              <ul className="review-checks" aria-label="Protected regions">
+                {protectedRegions.map((a) => (
+                  <li key={a.id} data-check={protectKey(a.code)} className={activeId === a.id ? 'on' : ''}>
+                    <label>
+                      <input type="checkbox" checked={checked.has(protectKey(a.code))} onChange={(ev) => tick(protectKey(a.code), ev.target.checked)} />
+                      <span>
+                        <code>{a.code}</code> Still unchanged: {a.text || 'preserved region'}
+                      </span>
                     </label>
-                  </div>
+                    <Button size="sm" variant="ghost" onClick={() => setActiveId(activeId === a.id ? '' : a.id)} aria-label={'Highlight ' + a.code} aria-pressed={activeId === a.id}>
+                      Highlight
+                    </Button>
+                  </li>
                 ))}
-              </div>
-            </div>
+              </ul>
+            </>
           )}
 
-          {/* Export actions */}
-          <div className="review-section">
-            <div className="review-actions">
-              <Button onClick={handleExportUnresolved}>
-                <FileDown size={14} />
-                Export Unresolved Only
-              </Button>
-            </div>
-          </div>
+          <h3 className="review-h">
+            Acceptance checklist{' '}
+            <span className="review-progress">
+              {criteria.filter((c) => checked.has(acceptKey(c))).length} of {criteria.length}
+            </span>
+          </h3>
+          <ul className="review-checks" aria-label="Acceptance checklist">
+            {criteria.map((c) => (
+              <li key={acceptKey(c)} data-check={acceptKey(c)} data-code={c.source}>
+                <label>
+                  <input type="checkbox" checked={checked.has(acceptKey(c))} onChange={(ev) => tick(acceptKey(c), ev.target.checked)} />
+                  <span>
+                    <code>{c.source}</code> {c.text}
+                  </span>
+                </label>
+              </li>
+            ))}
+            {!criteria.length && <li className="review-note">No acceptance criteria yet.</li>}
+          </ul>
         </>
       )}
 
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        style={{ display: 'none' }}
-        onChange={handleFileChange}
-      />
-    </div>
+      <h3 className="review-h">Revision request</h3>
+      <Button className="row" aria-expanded={exporting} onClick={() => setExporting(!exporting)}>
+        <FileDown size={16} aria-hidden="true" /> Export unresolved only
+      </Button>
+      <p className="review-note">
+        {unresolved.length
+          ? unresolved.length + ' unresolved: ' + unresolved.map((a) => a.code).join(', ') + '.'
+          : 'Nothing unresolved. Every annotation is approved.'}
+      </p>
+      {exporting && (
+        <div className="review-export" data-export="revision">
+          <div className="compile-files" role="tablist" aria-label="Files">
+            {fileNames.map((n) => (
+              <Button key={n} role="tab" aria-selected={file === n} className={'row' + (file === n ? ' on' : '')} onClick={() => setFile(n)}>
+                {n}
+              </Button>
+            ))}
+          </div>
+          {out?.error && <p className="review-note">{out.error}</p>}
+          {out?.result && (
+            <>
+              <Button className="row copy" onClick={() => copy(file)}>
+                <Copy size={16} aria-hidden="true" /> Copy {file}
+              </Button>
+              <pre tabIndex={0} aria-label={file}>
+                {out.result.files[file]}
+              </pre>
+            </>
+          )}
+        </div>
+      )}
+    </section>
   )
 }

@@ -1,270 +1,198 @@
-// M7: Visual comparison components for implementation review
-import React, { useState, useRef, useEffect, memo } from 'react'
+// M7: Visual comparison for implementation review. Every view draws the same
+// frame-shaped stage, so a normalized annotation region lands on the same pixels
+// in the original and the revision. Annotations and protected regions are
+// overlays: they never move when a revision is added.
+import React, { useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
-import { ChevronLeft, ChevronRight, ZoomIn, Maximize2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 
-/** Side-by-side comparison of two images */
-export const SideBySide = memo(({ original, revised, annotations = [], onAnnotationClick }) => {
-  return (
-    <div className="compare-side-by-side">
-      <div className="compare-panel">
-        <div className="compare-label">Original</div>
-        <div className="compare-image-container">
-          <img src={original} alt="Original" />
-          {annotations.map((ann) => (
-            <div
-              key={ann.id}
-              className="compare-annotation"
-              style={{
-                left: `${ann.region[0] * 100}%`,
-                top: `${ann.region[1] * 100}%`,
-                width: `${ann.region[2] * 100}%`,
-                height: `${ann.region[3] * 100}%`,
-              }}
-              onClick={() => onAnnotationClick?.(ann)}
-            />
-          ))}
-        </div>
-      </div>
-      <div className="compare-panel">
-        <div className="compare-label">Revised</div>
-        <div className="compare-image-container">
-          <img src={revised} alt="Revised" />
-          {annotations.map((ann) => (
-            <div
-              key={ann.id}
-              className="compare-annotation"
-              style={{
-                left: `${ann.region[0] * 100}%`,
-                top: `${ann.region[1] * 100}%`,
-                width: `${ann.region[2] * 100}%`,
-                height: `${ann.region[3] * 100}%`,
-              }}
-              onClick={() => onAnnotationClick?.(ann)}
-            />
-          ))}
-        </div>
-      </div>
-    </div>
-  )
-})
+const pct = (n) => Math.max(0, Math.min(1, n)) * 100 + '%'
 
-/** Slider comparison with adjustable split position */
-export const SliderCompare = memo(({ original, revised, annotations = [] }) => {
-  const [position, setPosition] = useState(50)
-  const containerRef = useRef(null)
-  const isDragging = useRef(false)
-
-  const handleMouseDown = () => {
-    isDragging.current = true
-  }
-
-  const handleMouseUp = () => {
-    isDragging.current = false
-  }
-
-  const handleMouseMove = (e) => {
-    if (!isDragging.current || !containerRef.current) return
-    const rect = containerRef.current.getBoundingClientRect()
-    const x = e.clientX - rect.left
-    const newPosition = Math.max(0, Math.min(100, (x / rect.width) * 100))
-    setPosition(newPosition)
-  }
-
-  useEffect(() => {
-    document.addEventListener('mouseup', handleMouseUp)
-    document.addEventListener('mousemove', handleMouseMove)
-    return () => {
-      document.removeEventListener('mouseup', handleMouseUp)
-      document.removeEventListener('mousemove', handleMouseMove)
-    }
-  }, [])
-
-  return (
-    <div className="compare-slider" ref={containerRef}>
-      <div className="compare-slider-container">
-        <div className="compare-slider-original">
-          <img src={original} alt="Original" />
-          {annotations.map((ann) => (
-            <div
-              key={ann.id}
-              className="compare-annotation"
-              style={{
-                left: `${ann.region[0] * 100}%`,
-                top: `${ann.region[1] * 100}%`,
-                width: `${ann.region[2] * 100}%`,
-                height: `${ann.region[3] * 100}%`,
-              }}
-            />
-          ))}
-        </div>
-        <div className="compare-slider-revised" style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}>
-          <img src={revised} alt="Revised" />
-          {annotations.map((ann) => (
-            <div
-              key={ann.id}
-              className="compare-annotation"
-              style={{
-                left: `${ann.region[0] * 100}%`,
-                top: `${ann.region[1] * 100}%`,
-                width: `${ann.region[2] * 100}%`,
-                height: `${ann.region[3] * 100}%`,
-              }}
-            />
-          ))}
-        </div>
-      </div>
-      <div
-        className="compare-slider-handle"
-        style={{ left: `${position}%` }}
-        onMouseDown={handleMouseDown}
+/** Annotation and protected-region overlay. Preserve regions are drawn dashed. */
+export function Marks({ annotations = [], activeId = '', onPick }) {
+  return annotations.map((a) => {
+    const [x, y, w, h] = a.region
+    return (
+      <button
+        key={a.id}
+        type="button"
+        className={
+          'compare-mark' + (a.action === 'Preserve' ? ' protect' : '') + ' status-' + a.status + (a.id === activeId ? ' on' : '')
+        }
+        data-mark={a.code}
+        style={{ left: pct(x), top: pct(y), width: pct(w), height: pct(h) }}
+        aria-label={(a.action === 'Preserve' ? 'Protected region ' : 'Annotation ') + a.code}
+        title={a.code + ' ' + a.action}
+        disabled={!onPick}
+        onClick={() => onPick?.(a)}
       >
-        <div className="compare-slider-line" />
-        <div className="compare-slider-grip">
-          <ChevronLeft size={16} />
-          <ChevronRight size={16} />
+        <span>{a.code}</span>
+      </button>
+    )
+  })
+}
+
+/** A frame-shaped box: the stage every comparison draws in. */
+function Stage({ ratio, className = '', children, ...rest }) {
+  return (
+    <div className={'compare-stage ' + className} style={{ aspectRatio: String(ratio || 1) }} {...rest}>
+      {children}
+    </div>
+  )
+}
+
+export function SideBySide({ ratio, original, revised, annotations, activeId, onPick }) {
+  return (
+    <div className="compare-side-by-side" data-compare="side">
+      {[
+        ['Design', original],
+        ['Revision', revised],
+      ].map(([label, src]) => (
+        <figure key={label} className="compare-panel">
+          <figcaption className="compare-label">{label}</figcaption>
+          <Stage ratio={ratio}>
+            <img src={src} alt={label} draggable={false} />
+            <Marks annotations={annotations} activeId={activeId} onPick={onPick} />
+          </Stage>
+        </figure>
+      ))}
+    </div>
+  )
+}
+
+/** The revision to the left of the divider, the design to the right. */
+export function SliderCompare({ ratio, original, revised, annotations, activeId, onPick }) {
+  const [at, setAt] = useState(50)
+  const box = useRef(null)
+  const move = (ev) => {
+    const r = box.current.getBoundingClientRect()
+    if (r.width > 0) setAt(Math.max(0, Math.min(100, ((ev.clientX - r.left) / r.width) * 100)))
+  }
+  return (
+    <div className="compare-slider" data-compare="slider">
+      <Stage
+        ratio={ratio}
+        ref={box}
+        onPointerDown={(ev) => {
+          if (ev.target.closest('.compare-mark')) return
+          ev.currentTarget.setPointerCapture(ev.pointerId)
+          move(ev)
+        }}
+        onPointerMove={(ev) => ev.currentTarget.hasPointerCapture(ev.pointerId) && move(ev)}
+      >
+        <img src={original} alt="Design" draggable={false} />
+        <div className="compare-clip" style={{ clipPath: `inset(0 ${100 - at}% 0 0)` }}>
+          <img src={revised} alt="Revision" draggable={false} />
         </div>
+        <Marks annotations={annotations} activeId={activeId} onPick={onPick} />
+        <div className="compare-divider" style={{ left: at + '%' }} aria-hidden="true" />
+      </Stage>
+      <label className="compare-range">
+        <span>Split</span>
+        <input type="range" min="0" max="100" value={at} aria-label="Split position" onChange={(ev) => setAt(Number(ev.target.value))} />
+        <output>{Math.round(at)}%</output>
+      </label>
+    </div>
+  )
+}
+
+export function OpacityOverlay({ ratio, original, revised, annotations, activeId, onPick }) {
+  const [opacity, setOpacity] = useState(50)
+  return (
+    <div className="compare-opacity" data-compare="opacity">
+      <Stage ratio={ratio}>
+        <img src={original} alt="Design" draggable={false} />
+        <img src={revised} alt="Revision" draggable={false} className="compare-over" style={{ opacity: opacity / 100 }} />
+        <Marks annotations={annotations} activeId={activeId} onPick={onPick} />
+      </Stage>
+      <label className="compare-range">
+        <span>Revision opacity</span>
+        <input type="range" min="0" max="100" value={opacity} aria-label="Revision opacity" onChange={(ev) => setOpacity(Number(ev.target.value))} />
+        <output>{opacity}%</output>
+      </label>
+    </div>
+  )
+}
+
+/** The annotation's region, enlarged, in the design and the revision. */
+export function RegionZoom({ ratio, original, revised, annotation, onClose }) {
+  if (!annotation) return null
+  let [x, y, w, h] = annotation.region
+  // A pin has no size: show a window around it. Add a margin so context stays.
+  const padX = Math.max(0.04, w * 0.15),
+    padY = Math.max(0.04, h * 0.15)
+  x = Math.max(0, x - padX)
+  y = Math.max(0, y - padY)
+  w = Math.min(1 - x, Math.max(w + padX * 2, 0.12))
+  h = Math.min(1 - y, Math.max(h + padY * 2, 0.12))
+  const view = (src, alt) => (
+    <figure className="compare-panel">
+      <figcaption className="compare-label">{alt}</figcaption>
+      <div className="compare-zoom" style={{ aspectRatio: String(((ratio || 1) * w) / h) }}>
+        <img
+          src={src}
+          alt={alt + ' region ' + annotation.code}
+          draggable={false}
+          style={{ width: 100 / w + '%', height: 100 / h + '%', left: (-x / w) * 100 + '%', top: (-y / h) * 100 + '%' }}
+        />
+      </div>
+    </figure>
+  )
+  return (
+    <div className="compare-region" data-zoom={annotation.code} role="group" aria-label={'Zoom on ' + annotation.code}>
+      <div className="compare-region-head">
+        <strong>{annotation.code}</strong>
+        <span>{annotation.action}</span>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      <div className="compare-side-by-side">
+        {view(original, 'Design')}
+        {view(revised, 'Revision')}
       </div>
     </div>
   )
-})
+}
 
-/** Opacity overlay comparison */
-export const OpacityOverlay = memo(({ original, revised, annotations = [] }) => {
-  const [opacity, setOpacity] = useState(50)
-
+/** Revision history for one screen: pick a point in time. */
+export function TimelineScrubber({ revisions, index, onSelect, label = 'Revisions' }) {
+  if (!revisions.length) return null
   return (
-    <div className="compare-opacity">
-      <div className="compare-opacity-container">
-        <div className="compare-opacity-base">
-          <img src={original} alt="Original" />
-          {annotations.map((ann) => (
-            <div
-              key={ann.id}
-              className="compare-annotation"
-              style={{
-                left: `${ann.region[0] * 100}%`,
-                top: `${ann.region[1] * 100}%`,
-                width: `${ann.region[2] * 100}%`,
-                height: `${ann.region[3] * 100}%`,
-              }}
-            />
-          ))}
-        </div>
-        <div className="compare-opacity-overlay" style={{ opacity: opacity / 100 }}>
-          <img src={revised} alt="Revised" />
-        </div>
-      </div>
-      <div className="compare-opacity-controls">
+    <div className="compare-timeline">
+      <ol className="compare-track" aria-label={label}>
+        {revisions.map((r, i) => (
+          <li key={r.id}>
+            <button
+              type="button"
+              className={'compare-stop' + (i === index ? ' on' : '')}
+              aria-current={i === index ? 'step' : undefined}
+              data-rev={r.code}
+              title={r.note || r.code}
+              onClick={() => onSelect(i)}
+            >
+              <span className="compare-dot" />
+              <span>{r.code}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+      <div className="compare-nav">
+        <Button size="sm" variant="ghost" disabled={index <= 0} onClick={() => onSelect(index - 1)} aria-label="Earlier revision">
+          <ChevronLeft size={16} />
+        </Button>
         <input
           type="range"
           min="0"
-          max="100"
-          value={opacity}
-          onChange={(e) => setOpacity(Number(e.target.value))}
-          className="compare-opacity-slider"
+          max={revisions.length - 1}
+          value={index}
+          aria-label="Revision scrubber"
+          onChange={(ev) => onSelect(Number(ev.target.value))}
         />
-        <span className="compare-opacity-label">{opacity}%</span>
-      </div>
-    </div>
-  )
-})
-
-/** Region zoom - focuses on a specific annotation region */
-export const RegionZoom = memo(({ original, revised, region, onClose }) => {
-  const [mode, setMode] = useState('side-by-side')
-
-  if (!region) return null
-
-  const [x, y, w, h] = region
-  const style = {
-    clipPath: `inset(${y * 100}% ${(1 - x - w) * 100}% ${(1 - y - h) * 100}% ${x * 100}%)`,
-  }
-
-  return (
-    <div className="compare-region-zoom">
-      <div className="compare-region-header">
-        <div className="compare-region-title">Region Detail</div>
-        <div className="compare-region-actions">
-          <Button size="sm" variant="ghost" onClick={() => setMode('side-by-side')}>
-            Side by Side
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setMode('overlay')}>
-            Overlay
-          </Button>
-          {onClose && (
-            <Button size="sm" variant="ghost" onClick={onClose}>
-              Close
-            </Button>
-          )}
-        </div>
-      </div>
-      <div className="compare-region-content">
-        {mode === 'side-by-side' ? (
-          <div className="compare-region-side-by-side">
-            <div className="compare-region-panel">
-              <div className="compare-region-image" style={style}>
-                <img src={original} alt="Original region" />
-              </div>
-            </div>
-            <div className="compare-region-panel">
-              <div className="compare-region-image" style={style}>
-                <img src={revised} alt="Revised region" />
-              </div>
-            </div>
-          </div>
-        ) : (
-          <SliderCompare original={original} revised={revised} annotations={[]} />
-        )}
-      </div>
-    </div>
-  )
-})
-
-/** Timeline scrubber for navigating revision history */
-export const TimelineScrubber = memo(({ revisions, currentIndex, onSelect }) => {
-  if (!revisions || revisions.length === 0) return null
-
-  return (
-    <div className="compare-timeline">
-      <div className="compare-timeline-label">Revision History</div>
-      <div className="compare-timeline-track">
-        {revisions.map((rev, i) => (
-          <div
-            key={rev.id}
-            className={`compare-timeline-marker ${i === currentIndex ? 'active' : ''}`}
-            onClick={() => onSelect(i)}
-            title={`${rev.code}${rev.note ? `: ${rev.note}` : ''}`}
-          >
-            <div className="compare-timeline-dot" />
-            <div className="compare-timeline-code">{rev.code}</div>
-            {rev.note && <div className="compare-timeline-note">{rev.note}</div>}
-          </div>
-        ))}
-      </div>
-      <div className="compare-timeline-nav">
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={currentIndex <= 0}
-          onClick={() => onSelect(currentIndex - 1)}
-        >
-          <ChevronLeft size={16} />
-          Previous
-        </Button>
-        <span className="compare-timeline-current">
-          {currentIndex + 1} of {revisions.length}
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={currentIndex >= revisions.length - 1}
-          onClick={() => onSelect(currentIndex + 1)}
-        >
-          Next
+        <Button size="sm" variant="ghost" disabled={index >= revisions.length - 1} onClick={() => onSelect(index + 1)} aria-label="Later revision">
           <ChevronRight size={16} />
         </Button>
       </div>
     </div>
   )
-})
+}

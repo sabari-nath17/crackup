@@ -103,14 +103,17 @@ The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN
 
 ## Review implementation (preview)
 
-1. Open **Sketch menu → Implementation Review** to verify AI-built changes against your original intent.
-2. For each screen, upload a revision screenshot showing the implemented version. Each revision gets a code like `REV-001` and is added to a timeline.
-3. Compare original and revised screens side by side, with a split slider, or as an opacity overlay. Annotations appear on both views so you can see which changes were addressed.
-4. Mark each annotation as **Approved**, **Needs adjustment**, or **Reopened**. Approved annotations can be promoted to design memory as project rules.
-5. The protected-region checklist highlights every Preserve annotation to verify that protected areas stayed unchanged.
-6. Use **Export unresolved only** to compile a revision request containing only open, reopened, and needs-adjustment annotations. This filtered spec goes back to the agent for another round.
+Check what an agent built against what you drew.
 
-Revisions, verifications and annotation status save with the sketch and travel through `.crackup` files and cloud sync. Codes such as `REV-003` trace implementation iterations the same way `ANN-004` traces design intent.
+1. Open **Sketch menu → Implementation Review** and pick a screen.
+2. **Add revision** (or drop a screenshot on the panel) to attach a screenshot of the built screen. Each one gets a code like `REV-001` and joins that screen's timeline. PNG, JPEG, WebP, GIF, BMP and AVIF up to about 9 MB are accepted. Anything else, including an SVG renamed to `.png`, is refused. Your annotations stay where you drew them.
+3. Compare the design and the revision **side by side**, with a **split** slider or as an **overlay**, and scrub the timeline between revisions. Annotations and protected regions are drawn on the revision. Select one to zoom into its region.
+4. Mark each annotation **Approve**, **Needs adjustment** or **Reopen**, with an optional note. The panel shows partial approval, such as "1 of 2 approved". Each result is saved as a review record that names the revision, and sets the annotation's status.
+5. Tick the **Protected regions** list (one item per Preserve annotation, with a highlight on the revision) and the **Acceptance checklist** (the compiler's acceptance criteria, each marked with its code). Ticks save with the revision.
+6. **Export unresolved only** compiles a revision request for open, reopened and needs-adjustment annotations, so only work that is still open goes back to the agent. Preserve regions travel with it.
+7. On an approved annotation, **Promote to design memory** creates an approved rule.
+
+Revisions and results save with the sketch and travel in `.crackup` files. Every step is one undo step. Revision screenshots are stored in the sketch file, so a file with many large revisions grows accordingly.
 
 ## Find a layer
 
