@@ -122,44 +122,49 @@ function intersects(d, t, a, b) {
   }
   return false
 }
-export function erase(d, p, setGhost) {
-  const last = d.points.at(-1),
-    r = d.radius
-  const minX = Math.min(last.x, p.x) - r,
-    maxX = Math.max(last.x, p.x) + r
-  const minY = Math.min(last.y, p.y) - r,
-    maxY = Math.max(last.y, p.y) + r
-  for (const t of d.eligible) {
-    if (t.left > maxX || t.top > maxY || t.right < minX || t.bottom < minY) continue
-    const o = t.o
-    if (d.changes.get(o) === null) continue
-    const a = local(t, last),
-      b = local(t, p)
-    if (!intersects(d, t, a, b)) continue
-    d.rebuild = true
-    if (!d.partial) {
-      d.changes.set(o, null)
-      continue
-    }
-    const cuts = d.changes.get(o) ?? []
-    const w = o.w || 0.001,
-      h = o.h || 0.001
-    // Extend the previous cut while the sweep stays nearly straight, so a long
-    // gesture stores a few segments instead of one per pointer sample.
-    const run = (d.runs ??= new Map()).get(o)
-    if (run?.end === last && run.cut === cuts.at(-1) && straight(run, b, r)) {
-      run.cut[4] = b.x / w
-      run.cut[5] = b.y / h
-      run.via.push(b)
-    } else {
-      const cut = [a.x / w, a.y / h, r / w, r / h, b.x / w, b.y / h]
-      cuts.push(cut)
-      d.runs.set(o, { cut, from: a, via: [b] })
-    }
-    d.runs.get(o).end = p
-    d.built?.delete(o)
-    d.changes.set(o, cuts)
+// Sweep one segment from `last` to `p` across one target, recording a whole
+// erase (null) or appended cuts in d.changes.
+function sweepTarget(d, t, last, p) {
+  const r = d.radius
+  if (
+    t.left > Math.max(last.x, p.x) + r ||
+    t.top > Math.max(last.y, p.y) + r ||
+    t.right < Math.min(last.x, p.x) - r ||
+    t.bottom < Math.min(last.y, p.y) - r
+  )
+    return
+  const o = t.o
+  if (d.changes.get(o) === null) return
+  const a = local(t, last),
+    b = local(t, p)
+  if (!intersects(d, t, a, b)) return
+  d.rebuild = true
+  if (!d.partial) {
+    d.changes.set(o, null)
+    return
   }
+  const cuts = d.changes.get(o) ?? []
+  const w = o.w || 0.001,
+    h = o.h || 0.001
+  // Extend the previous cut while the sweep stays nearly straight, so a long
+  // gesture stores a few segments instead of one per pointer sample.
+  const run = (d.runs ??= new Map()).get(o)
+  if (run?.end === last && run.cut === cuts.at(-1) && straight(run, b, r)) {
+    run.cut[4] = b.x / w
+    run.cut[5] = b.y / h
+    run.via.push(b)
+  } else {
+    const cut = [a.x / w, a.y / h, r / w, r / h, b.x / w, b.y / h]
+    cuts.push(cut)
+    d.runs.set(o, { cut, from: a, via: [b] })
+  }
+  d.runs.get(o).end = p
+  d.built?.delete(o)
+  d.changes.set(o, cuts)
+}
+export function erase(d, p, setGhost) {
+  const last = d.points.at(-1)
+  for (const t of d.eligible) sweepTarget(d, t, last, p)
   d.points.push(p)
   // A host-only draft has no preview: skip the per-frame rebuild entirely.
   if (setGhost && d.rebuild && d.raf == null)
@@ -207,15 +212,17 @@ export function erasedItems(d) {
 }
 
 // Apply a finished gesture to the document as it is now, not as it was when
-// the gesture began. Layers added meanwhile stay. A layer changed meanwhile
-// keeps that change and also receives this gesture's cuts, unless it moved or
-// was resized, which would misplace them: those count as skipped.
+// the gesture began. Layers added meanwhile stay as they are. Each layer the
+// gesture touched is checked again: one that was removed stays removed, one
+// that became locked, hidden or otherwise ineligible is kept and counted in
+// `skipped`. One whose geometry or outline changed is tested again against the
+// whole recorded path in its new place, so a layer moved out of the sweep
+// survives and one moved under it is cut where the path now crosses it.
 export function rebaseErase(d, items) {
   if (!d.changes?.size) return { items, changed: false, skipped: 0 }
   if (items === d.start) return { items: erasedItems(d), changed: true, skipped: 0 }
   const edits = new Map()
   for (const [o, edit] of d.changes) edits.set(String(o.id), [o, edit])
-  const fixed = ['x', 'y', 'w', 'h', 'rotation']
   let changed = false,
     skipped = 0
   const result = []
@@ -225,18 +232,32 @@ export function rebaseErase(d, items) {
       result.push(o)
       continue
     }
-    const [original, edit] = hit
-    if (edit === null) {
-      changed = true
-      continue
-    }
-    if (o !== original && fixed.some((k) => o[k] !== original[k])) {
+    const [original, recorded] = hit
+    if (!eligibleForErase(o, d.objects)) {
       skipped++
       result.push(o)
       continue
     }
+    const edit = o === original || sameShape(o, original) ? recorded : retest(d, o)
+    if (edit === undefined) {
+      result.push(o)
+      continue
+    }
     changed = true
-    result.push({ ...o, cuts: [...(o.cuts || []), ...edit.map((c) => [...c])] })
+    if (edit !== null) result.push({ ...o, cuts: [...(o.cuts || []), ...edit.map((c) => [...c])] })
   }
   return { items: changed ? result : items, changed, skipped }
+}
+// Only added cuts leave the shape the gesture was tested against.
+function sameShape(o, original) {
+  const keys = new Set([...Object.keys(o), ...Object.keys(original)])
+  keys.delete('cuts')
+  for (const k of keys) if (o[k] !== original[k]) return false
+  return true
+}
+function retest(d, o) {
+  const one = { radius: d.radius, partial: d.partial, ctx: d.ctx, changes: new Map() }
+  const t = target(o)
+  for (let i = 1; i < d.points.length; i++) sweepTarget(one, t, d.points[i - 1], d.points[i])
+  return one.changes.get(o)
 }

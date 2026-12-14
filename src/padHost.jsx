@@ -25,22 +25,35 @@ function clear(s) {
 function receive(s, m) {
   const e = s.editor
   if (m.type === 'studio') {
+    // The pad is ready. Send the current view again in case the first one
+    // overtook the handshake.
     s.compact = true
+    s.cam = s.shown = null
+    share(s)
     return
   }
   if (m.type === 'edit') {
-    if (!Number.isSafeInteger(m.seq)) return s.send({ type: 'rejected', seq: m.seq })
+    const refuse = (reason) => {
+      s.dead.add(m.seq)
+      s.send({ type: 'rejected', seq: m.seq, reason })
+    }
+    if (!Number.isSafeInteger(m.seq)) return refuse()
     // A repeated request is idempotent.
     if (s.done.has('e' + m.seq) || s.held.some((o) => o.seq === m.seq)) return
-    // Capture the base now. If the Mac changes the sketch while this edit
-    // waits for it to become idle, the edit is merged rather than lost.
-    if (m.revision === s.revision && (m.parent == null || m.parent === s.previous) && !s.held.length)
-      try {
-        m.base = e.project
-        m.changes = applyDelta(e.project, m.delta)
-      } catch {
-        return s.send({ type: 'rejected', seq: m.seq })
-      }
+    // Rebuild the document this edit was made on: the tablet's own result of
+    // its previous edit, or the scene it last confirmed. Each held edit is
+    // replayed against that base later, so edits made while the Mac is busy
+    // survive independently.
+    if (s.dead.has(m.parent)) return refuse()
+    const base = m.parent != null ? s.targets.get(m.parent) : s.shared.get(m.revision)
+    if (!base) return refuse()
+    try {
+      m.changes = applyDelta(base, m.delta)
+    } catch {
+      return refuse()
+    }
+    m.base = base
+    remember(s.targets, m.seq, { ...base, ...m.changes })
     s.held.push(m)
     drain(s)
     return
@@ -146,7 +159,7 @@ function receive(s, m) {
     // Rebase onto the current layers instead of replaying the whole sweep.
     const result = d.eraser && rebaseErase(d.eraser, e.items)
     if (result?.changed) items = result.items
-    if (result?.skipped) e.notify('Some layers changed during the iPad erase and kept their new shape.')
+    if (result?.skipped) e.notify('Layers locked or hidden during the iPad erase were kept.')
   } else {
     const mark = (m.shape && recognized(d)) || toInk(d.points, d.tool, d.size, d.color, d.opacity)
     items = [...e.items, { ...mark, id: uid() }]
@@ -173,6 +186,13 @@ function drain(s) {
   while (s.held.length) {
     if (!s.send) return (s.held.length = 0)
     if (busy(e)) {
+      // A pad without held edits expects the old immediate refusal.
+      if (!s.caps?.hold) {
+        const m = s.held.shift()
+        s.dead.add(m.seq)
+        s.send({ type: 'rejected', seq: m.seq, busy: true })
+        continue
+      }
       if (s.told !== s.held[0].seq) s.send({ type: 'busy', seq: (s.told = s.held[0].seq) })
       s.waiting = setTimeout(() => drain(s), 200)
       return
@@ -181,41 +201,50 @@ function drain(s) {
   }
 }
 
+const fields = ['name', 'start', 'textStyles']
+function remember(map, key, value) {
+  map.set(key, value)
+  if (map.size > 32) map.delete(map.keys().next().value)
+}
+
+// Apply one held edit. If the Mac's sketch is still the edit's base, apply it
+// exactly. Otherwise merge it by layer id. Either way it gets its own
+// acknowledgement and its own undo entry. Merged acknowledgements carry the
+// resulting layers and the ids that conflicted.
 function apply(s, m) {
-  const e = s.editor
-  const refuse = () => s.send({ type: 'rejected', seq: m.seq })
-  if (m.parent != null && m.parent !== s.previous) return refuse()
+  const e = s.editor,
+    current = e.project
   let changes = m.changes,
-    merged = 0
-  if (m.revision === s.revision && e.project === m.base) {
-    // Unchanged base: exactly what the pad already shows.
-  } else if (m.revision === s.revision && !m.base) {
-    try {
-      changes = applyDelta(e.project, m.delta)
-    } catch {
-      return refuse()
+    conflicts = null
+  if (current.items !== m.base.items || fields.some((k) => current[k] !== m.base[k])) {
+    const result = mergeItems(m.base, m.changes, current)
+    if (result.over) {
+      s.dead.add(m.seq)
+      return s.send({ type: 'rejected', seq: m.seq, reason: 'limit' })
     }
-  } else if (m.base && changes) {
-    const result = mergeItems(m.base, changes, e.project)
     changes = result.changes
-    merged = 1 + result.conflicts
-    if (!Object.keys(changes).length) return s.send({ type: 'rejected', seq: m.seq, merged, conflicts: 1 })
-  } else return refuse()
+    conflicts = result.conflicts
+  } else if ((changes.items?.length ?? 0) > 20000) {
+    s.dead.add(m.seq)
+    return s.send({ type: 'rejected', seq: m.seq, reason: 'limit' })
+  }
   s.done.add('e' + m.seq)
-  if (!merged) s.previous = s.receipt = m.seq
+  s.previous = s.receipt = m.seq
+  s.merged = conflicts
   try {
-    flushSync(() => {
-      if (changes.items && e.ids.length) {
-        const ids = new Set(changes.items.filter((o) => !o.hidden).map((o) => o.id))
-        e.select(e.ids.filter((id) => ids.has(id)))
-      }
-      e.commit(changes)
-    })
+    if (!Object.keys(changes).length) share(s)
+    else
+      flushSync(() => {
+        if (changes.items && e.ids.length) {
+          const ids = new Set(changes.items.filter((o) => !o.hidden).map((o) => o.id))
+          e.select(e.ids.filter((id) => ids.has(id)))
+        }
+        e.commit(changes)
+      })
   } finally {
     s.receipt = undefined
+    s.merged = null
   }
-  // The merged scene went out with full layers. Replace the pad's pending copy.
-  if (merged) s.send({ type: 'rejected', seq: m.seq, merged, conflicts: merged - 1 })
 }
 
 function share(s) {
@@ -234,7 +263,7 @@ function share(s) {
     // The sender already owns all accepted bytes. Acknowledgements contain
     // no layers. Host-side moves reference the previous array by index.
     let patch = []
-    if (s.receipt == null && before !== items) {
+    if ((s.receipt == null || s.merged) && before !== items) {
       if (s.compact) patch = editDelta({ items: before }, { items })?.patch || []
       else
         items.forEach((item, i) => {
@@ -246,6 +275,8 @@ function share(s) {
       ack: s.ack ?? undefined,
       revision: s.revision,
       receipt: s.receipt,
+      merged: s.merged ? true : undefined,
+      conflicts: s.merged?.length ? s.merged : undefined,
       start: project.start,
       textStyles: project.textStyles,
       name: project.name,
@@ -257,6 +288,13 @@ function share(s) {
       redo: !!history.future.length,
     })
     s.ack = null
+    // Held edits can be based on any recent scene the pad confirmed.
+    remember(s.shared, s.revision, {
+      items,
+      name: project.name,
+      start: project.start,
+      textStyles: project.textStyles,
+    })
     Object.assign(s, {
       items,
       settings,
@@ -280,7 +318,9 @@ function share(s) {
       near = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b))
     if (!(v && near(v.x, view.x) && near(v.y, view.y) && near(v.scale, view.scale))) {
       s.send(view)
-      s.shown = view
+      // A pad mid-stroke applies the view only after lift, so do not assume
+      // it shows this one until then.
+      s.shown = s.draft ? null : view
     }
     Object.assign(s, { cam, w, h })
   }
@@ -290,7 +330,15 @@ export function usePadHost(editor) {
   const [state, set] = useState({ phase: 'idle' })
   const live = useRef(),
     tip = useRef()
-  const s = useRef({ live, tip, held: [], done: new Set() }).current
+  const s = useRef({
+    live,
+    tip,
+    held: [],
+    done: new Set(),
+    dead: new Set(),
+    shared: new Map(),
+    targets: new Map(),
+  }).current
   s.editor = editor
   useLayoutEffect(() => {
     share(s)
@@ -326,6 +374,10 @@ export function usePadHost(editor) {
           s.send = s.items = s.cam = s.previous = s.shown = s.ack = s.told = null
           s.held = []
           s.done = new Set()
+          s.dead = new Set()
+          s.shared = new Map()
+          s.targets = new Map()
+          s.caps = null
           s.compact = false
           if (phase === 'error' || phase === 'idle') s.stats?.stop()
         }
@@ -339,8 +391,9 @@ export function usePadHost(editor) {
       },
       health: (stalled) => s.mounted && set((v) => ({ ...v, stalled })),
       receive: (m) => receive(s, m),
-      ready(send) {
+      ready(send, caps) {
         s.send = send
+        s.caps = caps
         share(s)
       },
     })

@@ -62,17 +62,32 @@ async function localDescription(pc, description) {
 }
 
 // Both ends ship together. A mismatch means one tab runs a cached release.
-export const version = 2
+// Version 3: control channel and held edits. 14a3eaa and f0cd516 both said 2
+// with different messages, so neither may pair with this one.
+export const version = 3
+// What this build can do. Features turn on only when both ends agree.
+export const capabilities = { control: true, hold: true, merge: true }
 export const mismatch = 'Update both devices: reload this page on the iPad and on the Mac, then pair again.'
 // Camera, presence and probe messages do not depend on document order. They
 // use a separate control channel, or a priority lane on older hosts, so a large
 // photo transfer cannot delay them.
 const urgent = new Set(['view', 'ping', 'pong', 'presence'])
-// Liveness. Quiet for 5 s shows "reconnecting". The session ends only when the
+// Liveness. Quiet for 5 s shows "reconnecting". The session ends when the
 // transport reports failure, or when nothing at all arrives for the whole grace
-// period. The grace restarts at each transition: an ICE change, the page
-// becoming visible again or the peer reporting that it is hidden.
-export const liveness = { probe: 2000, stall: 5000, grace: 15000, hiddenGrace: 120000 }
+// period: 15 s, 30 s while this page is hidden and its timers are throttled,
+// or 2 min after the peer said it is going to sleep. The grace restarts at an
+// ICE change, a genuine resume (visibilitychange or pageshow) or a presence
+// message. A long gap between timer callbacks is not a resume. Independently,
+// no peer progress for `limit` ends the session however many transitions
+// happened, except within one grace period of a genuine resume.
+export const liveness = {
+  probe: 2000,
+  stall: 5000,
+  grace: 15000,
+  hiddenSelf: 30000,
+  hiddenGrace: 120000,
+  limit: 135000,
+}
 
 // Ordered WebRTC messages keep stroke endpoints and history commands in order.
 // Transfer the initial drawing in small frames with a bounded send buffer.
@@ -84,7 +99,8 @@ export function packets(channel, receive, fail, stats, heard) {
     fast = []
   let partial = '',
     queued = 0,
-    control
+    control,
+    useControl = false
   const max = 110 * 1024 * 1024
   channel.bufferedAmountLowThreshold = 64 * 1024
   function pump() {
@@ -103,11 +119,11 @@ export function packets(channel, receive, fail, stats, heard) {
       fail('Transfer interrupted. Pair again.')
     }
   }
-  function deliver(text) {
+  function deliver(text, control) {
     const value = JSON.parse(text)
     stats?.count('in', value.type, text.length)
     const t = performance.now()
-    receive(value)
+    receive(value, control)
     stats?.time('handler', performance.now() - t)
   }
   const frame =
@@ -117,7 +133,7 @@ export function packets(channel, receive, fail, stats, heard) {
         heard?.()
         if (typeof data !== 'string' || partial.length + data.length > max || !/^[.+!]/.test(data))
           throw Error()
-        if (data[0] === '!') return deliver(data.slice(1))
+        if (data[0] === '!') return deliver(data.slice(1), !bulk)
         if (!bulk) throw Error()
         partial += data.slice(1)
         if (data[0] === '.') {
@@ -132,7 +148,7 @@ export function packets(channel, receive, fail, stats, heard) {
   channel.onbufferedamountlow = pump
   channel.onmessage = frame(true)
   const send = (value) => {
-    const fastControl = control?.readyState === 'open'
+    const fastControl = useControl && control?.readyState === 'open'
     // Intermediate camera positions are obsolete when traffic catches up.
     if (
       value.type === 'view' &&
@@ -168,10 +184,14 @@ export function packets(channel, receive, fail, stats, heard) {
     }
     pump()
   }
-  send.attach = (ch) => {
+  // Listen on the control channel at once; send on it only once enabled,
+  // after both ends accepted the handshake and its capabilities.
+  send.attach = (ch, enable = true) => {
     control = ch
     ch.onmessage = frame(false)
+    if (enable) useControl = true
   }
+  send.enableControl = () => (useControl = true)
   // Bytes accepted by the browser but not yet sent, plus the app queue.
   send.backlog = () => channel.bufferedAmount + queued
   return send
@@ -189,6 +209,10 @@ export function connectPad({ host, secret, status, receive, ready, stats, health
     watch,
     heard = 0,
     since = 0,
+    resumed = -Infinity,
+    opened = false,
+    early = [],
+    caps = {},
     backlog = 0,
     probe = 0,
     peerHidden = false,
@@ -219,6 +243,7 @@ export function connectPad({ host, secret, status, receive, ready, stats, health
     if (linger) setTimeout(end, linger)
     else end()
     window.removeEventListener('pagehide', leave)
+    window.removeEventListener('pageshow', resume)
     document.removeEventListener('visibilitychange', visibility)
     status(error ? 'error' : 'idle', error)
   }
@@ -238,25 +263,28 @@ export function connectPad({ host, secret, status, receive, ready, stats, health
     since = performance.now()
     if (greeted) send({ type: 'ping', id: ++probe, t: since })
   }
+  function resume() {
+    if (!greeted || document.hidden) return
+    resumed = performance.now()
+    transition()
+  }
   function visibility() {
     if (!greeted) return
     send({ type: 'presence', hidden: document.hidden })
-    if (!document.hidden) transition()
+    resume()
   }
   function tick() {
     if (closed || !greeted) return
     const now = performance.now()
-    // Timers stop while a page sleeps. Waking is a transition with fresh grace.
-    if (now - (tick.at || now) > 3000) transition()
-    tick.at = now
     // A draining send buffer means the peer is still accepting bulk data.
     const left = send.backlog()
     if (left < backlog) heard = Math.max(heard, now)
     backlog = left
     if (['failed', 'closed'].includes(pc.connectionState) || pc.iceConnectionState === 'failed') return lost()
     if (channel.readyState !== 'open') return lost()
-    const grace = document.hidden || peerHidden ? liveness.hiddenGrace : liveness.grace
+    const grace = peerHidden ? liveness.hiddenGrace : document.hidden ? liveness.hiddenSelf : liveness.grace
     if (now - Math.max(heard, since) > grace) return lost()
+    if (now - heard > liveness.limit && now - resumed > liveness.grace) return lost()
     const silent = now - heard
     stall(
       silent > liveness.stall || (pc.iceConnectionState === 'disconnected' && silent > liveness.probe * 1.5),
@@ -266,17 +294,22 @@ export function connectPad({ host, secret, status, receive, ready, stats, health
       send({ type: 'ping', id: ++probe, t: now })
     }
   }
-  function greet() {
+  function greet(peer) {
     greeted = true
     clearTimeout(linkTimer)
     clearTimeout(connectTimer)
     cleanup()
+    caps = Object.fromEntries(Object.keys(capabilities).map((k) => [k, peer?.[k] === true]))
+    if (caps.control && control) send.enableControl()
     heard = since = performance.now()
     watch = setInterval(tick, 1000)
     document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pageshow', resume)
     status('live')
-    ready(send)
+    ready(send, caps)
     if (document.hidden) send({ type: 'presence', hidden: true })
+    // Control messages that overtook the handshake, in order.
+    for (const m of early.splice(0)) handle(m)
   }
   // A v1 pad cannot read v2 frames. Show it a v1 scene whose title says what
   // to do, then hang up.
@@ -301,24 +334,48 @@ export function connectPad({ host, secret, status, receive, ready, stats, health
       // The channel may already be closing.
     }
   }
+  function handle(m) {
+    if (m.type === 'ping') return send({ type: 'pong', id: m.id, t: m.t })
+    if (m.type === 'pong') {
+      if (Number.isFinite(m.t)) stats?.time('rtt', performance.now() - m.t)
+      return
+    }
+    if (m.type === 'presence') {
+      peerHidden = m.hidden === true
+      return transition()
+    }
+    if (m.type === 'hello') return
+    receive(m)
+  }
   function bind(ch) {
     if (closed) return ch.close()
     if (ch.label === 'ctl') {
       if (control) return ch.close()
       control = ch
-      if (send) send.attach(ch)
+      if (send) send.attach(ch, greeted && caps.control)
       return
     }
     if (channel || ch.label !== 'ink') return ch.close()
     channel = ch
     send = packets(
       ch,
-      (m) => {
+      (m, viaControl) => {
         if (closed) return
         if (!greeted) {
+          // The control channel can overtake the bulk hello. Hold its
+          // messages until the handshake is accepted.
+          if (viaControl) {
+            if (early.length < 32) early.push(m)
+            return
+          }
           if (m.type === 'hello' && m.v === version) {
-            if (host) send({ type: 'hello', v: version })
-            return greet()
+            if (host) send({ type: 'hello', v: version, caps: capabilities })
+            return greet(m.caps)
+          }
+          // A v2 pad reads a v3 hello and shows its own reload advice.
+          if (host && m.type === 'hello') {
+            send({ type: 'hello', v: version, caps: capabilities })
+            return close(mismatch, 5000)
           }
           if (host && m.type === 'studio') {
             explainToOldPad(ch)
@@ -326,17 +383,7 @@ export function connectPad({ host, secret, status, receive, ready, stats, health
           }
           return close(mismatch)
         }
-        if (m.type === 'ping') return send({ type: 'pong', id: m.id, t: m.t })
-        if (m.type === 'pong') {
-          if (Number.isFinite(m.t)) stats?.time('rtt', performance.now() - m.t)
-          return
-        }
-        if (m.type === 'presence') {
-          peerHidden = m.hidden === true
-          return transition()
-        }
-        if (m.type === 'hello') return
-        receive(m)
+        handle(m)
       },
       close,
       stats,
@@ -345,13 +392,17 @@ export function connectPad({ host, secret, status, receive, ready, stats, health
         if (stalled) stall(false)
       },
     )
-    if (control) send.attach(control)
-    ch.onclose = lost
-    ch.onerror = lost
+    if (control) send.attach(control, false)
+    // Hanging up right after opening, before any hello, is how an older Mac
+    // reacts to an unknown version.
+    const ended = () => (opened && !greeted && !host ? close(mismatch) : lost())
+    ch.onclose = ended
+    ch.onerror = ended
     ch.onopen = () => {
       if (closed) return
+      opened = true
       // The pad speaks first, so a v1 host's first scene marks a mismatch.
-      if (!host) send({ type: 'hello', v: version })
+      if (!host) send({ type: 'hello', v: version, caps: capabilities })
     }
   }
   async function run() {

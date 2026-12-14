@@ -136,14 +136,28 @@ test('a held tablet edit merges with newer Mac changes and reports conflicts', a
     t = { id: 't' }
   const merged = mergeItems(base, { items: [a, c, d] }, { name: 'S', items: [a, b, c, t] })
   assert.deepEqual(merged.changes.items, [a, c, d, t])
-  assert.equal(merged.conflicts, 0)
-  // Both sides changed c: the Mac's version wins and the conflict counts.
+  assert.deepEqual(merged.conflicts, [])
+  // Both sides changed c: the Mac's version wins and only c is reported.
   const c1 = { id: 'c', x: 1 },
     c2 = { id: 'c', x: 2 }
   const clash = mergeItems(base, { items: [a, b, c1] }, { name: 'S', items: [a, b, c2] })
-  assert.equal(clash.conflicts, 1)
+  assert.deepEqual(clash.conflicts, ['c'])
   assert.equal(clash.changes.items, undefined)
+  // The tablet cut a and b while the Mac deleted a: b's cut survives, a is a conflict.
+  const aCut = { id: 'a', cuts: [[0, 0, 1]] },
+    bCut = { id: 'b', cuts: [[0, 0, 1]] }
+  const vanished = mergeItems(base, { items: [aCut, bCut, c] }, { name: 'S', items: [b, c] })
+  assert.deepEqual(vanished.changes.items, [bCut, c])
+  assert.deepEqual(vanished.conflicts, ['a'])
+  // Two legal edits can together exceed the layer budget.
+  const many = Array.from({ length: 19999 }, (_, i) => ({ id: 'l' + i }))
+  const over = mergeItems(
+    { items: many },
+    { items: [...many, { id: 'pad' }] },
+    { items: [...many, { id: 'mac' }] },
+  )
+  assert.equal(over.over, true)
   // Renames merge when the Mac kept the old name.
   assert.deepEqual(mergeItems(base, { name: 'New' }, base).changes, { name: 'New' })
-  assert.equal(mergeItems(base, { name: 'New' }, { ...base, name: 'Mac' }).conflicts, 1)
+  assert.deepEqual(mergeItems(base, { name: 'New' }, { ...base, name: 'Mac' }).conflicts, ['name'])
 })

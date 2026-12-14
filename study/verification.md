@@ -2,6 +2,36 @@
 
 Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
 
+## Second review fixes, 14 December 2026
+
+A follow-up review of `f0cd516` reported seven new findings. The review's repro script (kept locally in `test-results/ipad-review/f0cd516/`, not committed) was rerun against port 5191. Its assertions describe the old failures, so they now fail by design. The new behaviour:
+
+| Finding | Before | After | Test |
+| --- | --- | --- | --- |
+| 1. Watchdog with throttled 5 s ticks | Hidden Mac still live after 151 s of silence | Hidden Mac with an unreachable pad closes between 25 and 35 s. A visible Mac with a sleeping pad is still live at 60 s and closed by 125 s. A long timer gap no longer counts as a resume. | `padResilience` throttled watchdog |
+| 2. Two Studio erases held while the Mac types | Second erase rolled back after the first merged | Both erases and the Mac text survive on both devices. Each erase has its own undo. | `padResilience` two held erases |
+| 3. Erase target moved or locked before lift | Deleted at its new place. A locked layer was cut or deleted. | Moved layers are kept. Locked layers are kept and reported. A reshaped layer is retested against the path. Covers whole and partial erase. | `padResilience` revalidation |
+| 4. Bulk hello delayed 1.5 s behind a control view | False version mismatch | Early control messages are held until the handshake. The view is applied and the next stroke commits. | `padResilience` delayed hello |
+| 5. Built `14a3eaa` pad, current Mac | Paired, then broke on a held edit | Refused at once. The old pad shows "different versions" and the Mac offers **Reload this page**. | `padResilience` with `PRIOR_DIST` |
+| 6. Pad edits a layer that the Mac removed | Not reported | Listed as a conflict. A merge above 20,000 layers is refused before commit. | `padEdits.test.mjs` |
+| 7. Mac zoom during a pad stroke | Pad stayed at 0.927× | Pad stays put until lift, then follows to 1.11× | `padResilience` zoom during stroke |
+
+The 60 s erase assertion now checks the lift p95 against 250 ms and allows one task up to 1 s. Correctness assertions stay exact. The cloud test's removal step waits out the background sync that a reload starts, then retries a click that landed while the button was disabled. Gate on port 5191, verified to serve this worktree:
+- `npm test`: 74 of 74 pass.
+- Build: succeeds.
+- Full Chrome suite with two workers: 91 of 91 pass, including cloud.
+- WebKit pad, eraser, touch, stylus and pen specs: 20 of 20 pass.
+
+The update script moved a `14a3eaa` install to this build with one reload in Chrome and WebKit. A 60 s erase run within that suite measured:
+- **Pad → Mac:** 40.8 messages/s and 11,937 bytes/s. Moves still go out at most one per frame. The pad now renders closer to 60 frames per second.
+- **Mac → pad:** 11,948 bytes/s.
+- **Max bufferedAmount:** 132,011.
+- **Lift → ack:** p50 96 ms, p95 291 ms.
+- **Longest pad frame gap:** 343 ms, with p95 49 ms.
+- **Longest Mac task:** 148 ms, with lift p95 146 ms.
+- **Disconnects:** none.
+- **Correctness:** same result as a standalone erase, with 162 layers and 3,497 cuts.
+
 ## Review fixes for the iPad pairing patch, 14 December 2026
 
 A separate review of `14a3eaa` found nine problems. The review scripts (kept locally in `test-results/ipad-review/`, which is not committed) were rerun on port 5191, after confirming that port served this worktree. [padResilience.spec.js](../tests/padResilience.spec.js) now covers each repro.

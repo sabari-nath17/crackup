@@ -25,7 +25,7 @@ import { padStats } from './padStats'
 import { validateProject } from './io'
 import { Scene, Scenery, Item } from './art'
 import { useCanvas } from './input'
-import { useCamera, matrix, gridStyle } from './camera'
+import { useCamera, matrix, gridStyle, followView } from './camera'
 import { penTools, purple, clamp } from './model'
 import { initialStyle } from './toolStyle'
 
@@ -203,7 +203,9 @@ function Session({ secret, auto, Editor, pair }) {
         // Same task as the scene below, so React paints both in one render.
         if (Number.isSafeInteger(m.ack)) acked(m.ack)
         const previous = items
-        if (!m.receipt && (m.patch.length || m.count !== items.length)) items = items.slice(0, m.count)
+        // A merged acknowledgement carries layers like any other scene.
+        const full = !m.receipt || m.merged === true
+        if (full && (m.patch.length || m.count !== items.length)) items = items.slice(0, m.count)
         const changed = []
         for (const [i, o] of m.patch) {
           if (!Number.isInteger(i) || i < 0 || i >= m.count) throw Error()
@@ -224,7 +226,7 @@ function Session({ secret, auto, Editor, pair }) {
           textStyles: m.textStyles,
           items: changed,
         })
-        if (!m.receipt && (items.length !== m.count || items.includes(undefined))) throw Error()
+        if (full && (items.length !== m.count || items.includes(undefined))) throw Error()
         items = link.queue.scene({
           items,
           name: m.name,
@@ -236,6 +238,8 @@ function Session({ secret, auto, Editor, pair }) {
           redo: m.redo,
           revision: m.revision,
           receipt: m.receipt,
+          merged: m.merged === true,
+          conflicts: Array.isArray(m.conflicts) ? m.conflicts : undefined,
         })
       },
     })
@@ -439,17 +443,15 @@ function Surface({ link, scene, view, ack, switchMode }) {
     setErased((prev) => (prev && prev.id > ack ? prev : null))
   }, [ack])
   camera.live.dragging = () => !!state.drag || state.touch.size > 0
-  useLayoutEffect(() => {
-    function match() {
-      if (camera.live.dragging()) return
-      const { clientWidth: w, clientHeight: h } = canvas.current
-      const z = clamp(view.scale * Math.min(w, h), 0.04, 6)
-      update({ x: w / 2 - view.x * z, y: h / 2 - view.y * z, z })
-    }
-    match()
-    window.addEventListener('resize', match)
-    return () => window.removeEventListener('resize', match)
-  }, [view])
+  useLayoutEffect(
+    () =>
+      followView(camera.live.dragging, () => {
+        const { clientWidth: w, clientHeight: h } = canvas.current
+        const z = clamp(view.scale * Math.min(w, h), 0.04, 6)
+        update({ x: w / 2 - view.x * z, y: h / 2 - view.y * z, z })
+      }),
+    [view],
+  )
   const ink = penTools.includes(tool)
   const label = (t) => t[0].toUpperCase() + t.slice(1)
   const grid = settings.gridColor || '#b9afe3'

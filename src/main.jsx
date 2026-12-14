@@ -32,7 +32,7 @@ import { initialStyle } from './toolStyle'
 import { canvasPrefs } from './padEdits'
 import { usePadHost } from './padHost'
 import Projects from './Projects'
-import { useCamera, matrix, gridStyle } from './camera'
+import { useCamera, matrix, gridStyle, followView } from './camera'
 const defaults = {
   step: 20,
   grid: 'Dots',
@@ -237,15 +237,14 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   useLayoutEffect(() => {
     if (!remoteView) return fit(items, true)
-    const match = () => {
-      if (camera.live.dragging?.()) return
-      const { clientWidth: w, clientHeight: h } = canvas.current
-      const z = clamp(remoteView.scale * Math.min(w, h), 0.04, 6)
-      updateCam({ x: w/2 - remoteView.x*z, y: h/2 - remoteView.y*z, z })
-    }
-    match()
-    window.addEventListener('resize', match)
-    return () => window.removeEventListener('resize', match)
+    return followView(
+      () => !!camera.live.dragging?.(),
+      () => {
+        const { clientWidth: w, clientHeight: h } = canvas.current
+        const z = clamp(remoteView.scale * Math.min(w, h), 0.04, 6)
+        updateCam({ x: w/2 - remoteView.x*z, y: h/2 - remoteView.y*z, z })
+      },
+    )
   }, [remoteView])
   useEffect(() => {
     if (guest) return

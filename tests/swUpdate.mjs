@@ -47,7 +47,15 @@ try {
             .find((p) => /\/assets\/index-.*\.js$/.test(p)),
         )
       await page.goto('http://localhost:4181' + route)
-      await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 20000 })
+      // Builds since 14a3eaa do not register the worker on the pad route, so
+      // that route always loads from the network.
+      const controlled = await page
+        .waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 15000 })
+        .then(
+          () => true,
+          () => false,
+        )
+      assert.ok(controlled || route !== '/', 'the editor route must be controlled by the old worker')
       assert.equal(await loaded(), '/' + bundle(dirs.old))
       root = dirs.next
       await page.reload()
@@ -55,7 +63,15 @@ try {
       const after = await loaded()
       assert.equal(after, '/' + bundle(dirs.next), engine.name() + ' ' + route + ' still runs ' + after)
       if (route === '/?pad') await page.getByLabel('Pairing link').waitFor({ timeout: 8000 })
-      console.log(engine.name(), route, 'one reload:', bundle(dirs.old), '->', after.slice(1))
+      console.log(
+        engine.name(),
+        route,
+        controlled ? 'controlled by the old worker,' : 'no worker,',
+        'one reload:',
+        bundle(dirs.old),
+        '->',
+        after.slice(1),
+      )
       await browser.close()
     }
   }

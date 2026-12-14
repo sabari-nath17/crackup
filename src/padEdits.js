@@ -123,20 +123,23 @@ export const canvasPrefs = (settings) =>
 
 // Three-way merge of a held tablet edit. `base` is the project the tablet
 // edited, `changes` its result and `current` the Mac's project now. Layers are
-// matched by id. A layer both sides changed keeps the Mac's version and counts
-// as a conflict, as does a reorder that cannot be replayed.
+// matched by id. `conflicts` lists the ids of layers the tablet changed that
+// the Mac also changed or removed: those keep the Mac's state. A reorder that
+// cannot be replayed is listed as 'order'. `over` reports a result above the
+// 20,000-layer budget, which the caller must not commit.
 export function mergeItems(base, changes, current) {
-  const out = {}
-  let conflicts = 0
+  const out = {},
+    conflicts = []
   for (const key of metadata)
     if (Object.hasOwn(changes, key)) {
       if (current[key] === base[key]) out[key] = changes[key]
-      else if (current[key] !== changes[key]) conflicts++
+      else if (current[key] !== changes[key]) conflicts.push(key)
     }
   if (changes.items) {
     const id = (o) => String(o.id)
     const before = new Map(base.items.map((o) => [id(o), o]))
     const after = new Map(changes.items.map((o) => [id(o), o]))
+    const now = new Set(current.items.map(id))
     const items = []
     for (const o of current.items) {
       const k = id(o),
@@ -144,30 +147,38 @@ export function mergeItems(base, changes, current) {
       const a = after.get(k)
       if (!b || a === b) items.push(o)
       else if (o !== b) {
-        conflicts++
+        conflicts.push(k)
         items.push(o)
       } else if (a) items.push(a)
     }
+    // The tablet changed a layer the Mac has since removed.
+    for (const [k, b] of before) if (!now.has(k) && after.has(k) && after.get(k) !== b) conflicts.push(k)
     const present = new Set(items.map(id))
+    const index = new Map(items.map((o, i) => [id(o), i]))
+    const additions = []
     changes.items.forEach((a, i) => {
       if (before.has(id(a)) || present.has(id(a))) return
       let at = 0
       for (let j = i - 1; j >= 0; j--) {
-        const p = items.findIndex((o) => id(o) === id(changes.items[j]))
-        if (p >= 0) {
+        const p = index.get(id(changes.items[j]))
+        if (p != null) {
           at = p + 1
           break
         }
       }
-      items.splice(at, 0, a)
-      present.add(id(a))
+      additions.push([at, i, a])
     })
-    const order = (list) => list.map(id).filter((k) => before.has(k) && after.has(k))
-    if (order(base.items).join() !== order(changes.items).join()) conflicts++
+    // Insert from the back so earlier positions stay valid, keeping the
+    // tablet's order among additions at the same position.
+    additions.sort((x, y) => y[0] - x[0] || y[1] - x[1])
+    for (const [at, , a] of additions) items.splice(at, 0, a)
+    const order = (list) => list.map(id).filter((k) => before.has(k) && after.has(k) && now.has(k))
+    if (order(base.items).join() !== order(changes.items).join()) conflicts.push('order')
     if (items.length !== current.items.length || items.some((o, i) => o !== current.items[i]))
       out.items = items
   }
-  return { changes: out, conflicts }
+  const over = (out.items || current.items).length > 20000
+  return { changes: out, conflicts, over }
 }
 
 // Pipeline up to eight edits on the ordered channel while the Mac validates
@@ -196,7 +207,11 @@ export function studioQueue(send, display, notify) {
     scene(incoming) {
       confirmed = incoming
       if (edits.length && incoming.receipt === edits[0].request.seq) {
-        incoming.items = edits.shift().items
+        // A merged acknowledgement carries the Mac's result, not our copy.
+        const done = edits.shift()
+        if (!incoming.merged) incoming.items = done.items
+        else if (incoming.conflicts?.length)
+          notify('Some layers also changed on the Mac and kept the Mac version.')
         flight--
         // Accepted changes are applied as sent. Preserve reference identity so an
         // acknowledgement cannot interrupt the next stroke or object drag.
@@ -211,14 +226,15 @@ export function studioQueue(send, display, notify) {
     reject(m) {
       if (!edits.length || m.seq !== edits[0].request.seq) return
       const dropped = edits.length > 1
-      if (m.merged)
-        reset(
-          m.conflicts || dropped
-            ? 'Merged with changes from the Mac. Some of your edits conflicted and were not applied.'
-            : 'Merged with changes made on the Mac.',
-        )
+      const later = dropped ? ' Later edits were also undone.' : ''
+      if (m.reason === 'limit')
+        reset('This sketch is limited to 20,000 layers. Your edit was not applied.' + later)
       else
-        reset(m.busy ? 'Mac is editing. Please try again.' : 'Edit not applied. The Mac copy was restored.')
+        reset(
+          m.busy
+            ? 'Mac is editing. Please try again.'
+            : 'Edit not applied. The Mac copy was restored.' + later,
+        )
     },
     // The Mac holds the edit until it is idle. Keep showing it.
     busy(m) {

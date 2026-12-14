@@ -406,3 +406,279 @@ test('the Pencil starts in the edge gutter, touch does not, and the badge is ine
   await pad.close()
   await mac.close()
 })
+
+// Drive the Mac's watchdog by hand: each call advances the clock and runs
+// one throttled timer callback.
+function throttle() {
+  let elapsed = 0,
+    watcher,
+    hidden = false
+  const now = performance.now.bind(performance)
+  performance.now = () => now() + elapsed
+  const interval = window.setInterval
+  window.setInterval = (fn, delay, ...args) => {
+    if (delay === 1000) {
+      watcher = fn
+      return 987654
+    }
+    return interval(fn, delay, ...args)
+  }
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  window.setHidden = (v) => {
+    hidden = v
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  window.advance = (ms, step = 5000) => {
+    for (let t = 0; t < ms; t += step) {
+      elapsed += step
+      watcher?.()
+    }
+  }
+}
+const live = (mac) => mac.evaluate(() => !!document.querySelector('.remote-ink'))
+
+test('throttled 5 s watchdog ticks still end a session on time, visible or hidden', async ({ context }) => {
+  test.setTimeout(120000)
+  // A visible Mac with an iPad that went to sleep: long grace, then a hard end.
+  let ctx = await session(context)
+  await ctx.mac.addInitScript(throttle)
+  await ctx.mac.reload()
+  await btn(ctx.mac, 'Projects').click()
+  await btn(ctx.mac, 'New sketch').click()
+  let pad = await pair(ctx, safari)
+  await pad.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await ctx.mac.waitForTimeout(500)
+  await ctx.mac.evaluate(() => {
+    window.blackhole = true
+    window.advance(60000)
+  })
+  expect(await live(ctx.mac)).toBe(true)
+  await expect(ctx.mac.locator('.pad-stalled')).toBeVisible()
+  await ctx.mac.evaluate(() => window.advance(65000))
+  await expect(ctx.mac.locator('.remote-ink')).toHaveCount(0)
+  await pad.close()
+  await ctx.mac.close()
+  // A hidden Mac with an unreachable iPad: 30 s, not forever.
+  ctx = await session(context)
+  await ctx.mac.addInitScript(throttle)
+  await ctx.mac.reload()
+  await btn(ctx.mac, 'Projects').click()
+  await btn(ctx.mac, 'New sketch').click()
+  pad = await pair(ctx, safari)
+  await ctx.mac.evaluate(() => {
+    window.setHidden(true)
+    window.blackhole = true
+    window.advance(25000)
+  })
+  expect(await live(ctx.mac)).toBe(true)
+  await ctx.mac.evaluate(() => window.advance(10000))
+  await expect(ctx.mac.locator('.remote-ink')).toHaveCount(0)
+  await pad.close()
+  await ctx.mac.close()
+})
+
+test('control messages that overtake a delayed bulk hello do not break pairing', async ({ context }) => {
+  test.setTimeout(90000)
+  const ctx = await session(context)
+  await ctx.mac.evaluate(() => {
+    const send = RTCDataChannel.prototype.send
+    const held = []
+    let holding = true
+    RTCDataChannel.prototype.send = function (data) {
+      if (holding && this.label === 'ink') {
+        held.push([this, data])
+        if (held.length === 1)
+          setTimeout(() => {
+            holding = false
+            for (const [ch, text] of held) if (ch.readyState === 'open') send.call(ch, text)
+          }, 1500)
+        return
+      }
+      return send.call(this, data)
+    }
+  })
+  const pad = await pair(ctx, safari)
+  // The view arrived first, was held, and applied after the handshake.
+  await expect.poll(() => pad.locator('.board > g[transform]').first().getAttribute('transform')).toBeTruthy()
+  await pen(pad, [
+    ['down', 300, 300],
+    ['move', 380, 320],
+    ['up', 420, 330],
+  ])
+  await expect(count(ctx.mac)).toHaveCount(1)
+  await pad.close()
+  await ctx.mac.close()
+})
+
+test('two Studio erases held while the Mac types both apply, each with its own undo', async ({ context }) => {
+  test.setTimeout(120000)
+  const project = {
+    name: 'Held',
+    id: 'held2',
+    updated: 1,
+    items: [frame, card, { ...card, id: 'card2', x: 300 }],
+  }
+  const ctx = await session(context, { project })
+  const { mac } = ctx
+  await expect(mac.locator('.board [data-id="card"]')).toHaveCount(1)
+  const pad = await pair(ctx, safari)
+  await btn(pad, 'Studio').click()
+  await btn(pad, 'Eraser').click()
+  if (!(await pad.getByRole('switch', { name: 'Include objects' }).isVisible()))
+    await btn(pad, 'Eraser').click()
+  const objects = pad.getByRole('switch', { name: 'Include objects' })
+  if ((await objects.getAttribute('aria-checked')) !== 'true') await objects.click()
+  await btn(pad, 'Close panel').click()
+  await mac.keyboard.press('t')
+  await world(mac, [
+    ['down', 275, 350],
+    ['up', 275, 350],
+  ])
+  const text = mac.getByRole('textbox', { name: 'Text content' })
+  await text.fill('Concurrent Mac text')
+  await world(pad, [
+    ['down', 113, 107],
+    ['up', 113, 107],
+  ])
+  await expect(pad.locator('.toast')).toContainText('Waiting for the Mac')
+  await world(pad, [
+    ['down', 343, 107],
+    ['up', 343, 107],
+  ])
+  await expect(pad.locator('.board [data-id="card2"]')).toHaveCount(0)
+  await text.press('Enter')
+  for (const p of [mac, pad]) {
+    await expect(p.locator('.board [data-id="card"]')).toHaveCount(0)
+    await expect(p.locator('.board [data-id="card2"]')).toHaveCount(0)
+    await expect(p.locator('.board').getByText('Concurrent Mac text')).toHaveCount(1)
+  }
+  await expect(pad.locator('.toast')).not.toContainText('not applied')
+  // One undo per gesture: the second erase first.
+  await btn(mac, 'Undo').click()
+  await expect(mac.locator('.board [data-id="card2"]')).toHaveCount(1)
+  await expect(mac.locator('.board [data-id="card"]')).toHaveCount(0)
+  await btn(mac, 'Undo').click()
+  await expect(mac.locator('.board [data-id="card"]')).toHaveCount(1)
+  await expect(mac.locator('.board').getByText('Concurrent Mac text')).toHaveCount(1)
+  await pad.close()
+  await mac.close()
+})
+
+test('an erase is revalidated on lift against moved, locked and reshaped layers', async ({ page }) => {
+  await page.goto('/tests/mount.js')
+  const result = await page.evaluate(async () => {
+    const { startErase, erase, rebaseErase } = await import('/src/eraser.js')
+    const ink = (id, x, y) => ({
+      id,
+      type: 'ink',
+      x,
+      y,
+      w: 200,
+      h: 20,
+      vw: 200,
+      vh: 20,
+      d: 'M0 0H200V20H0Z',
+      fill: '#111',
+    })
+    const a = ink('a', 0, 0),
+      b = ink('b', 0, 100)
+    const sweep = (partial) => {
+      const d = { points: [{ x: 100, y: -20 }], start: [a, b] }
+      startErase(d, [a, b], 10, { partial })
+      for (let y = -20; y <= 140; y += 5) erase(d, { x: 100, y })
+      return d
+    }
+    const out = {}
+    for (const partial of [false, true]) {
+      const d = sweep(partial)
+      const key = partial ? 'partial' : 'whole'
+      // a moved far away during the gesture; b became locked.
+      const moved = { ...a, x: 1000 },
+        locked = { ...b, locked: true }
+      const r = rebaseErase(d, [moved, locked])
+      // a reshaped so it still crosses the path at a different place.
+      const wide = { ...a, x: 50, w: 400, vw: 200 }
+      const r2 = rebaseErase(d, [wide, b])
+      out[key] = {
+        movedKept: r.items[0] === moved,
+        lockedKept: r.items[1] === locked,
+        skipped: r.skipped,
+        reshaped: r2.items.find((o) => o.id === 'a')
+          ? (r2.items.find((o) => o.id === 'a').cuts?.length ?? 0)
+          : 'erased',
+        untouchedErased: partial
+          ? !!r2.items.find((o) => o.id === 'b').cuts
+          : !r2.items.some((o) => o.id === 'b'),
+      }
+    }
+    return out
+  })
+  expect(result.whole).toEqual({
+    movedKept: true,
+    lockedKept: true,
+    skipped: 1,
+    reshaped: 'erased',
+    untouchedErased: true,
+  })
+  expect(result.partial.movedKept && result.partial.lockedKept && result.partial.untouchedErased).toBe(true)
+  expect(result.partial.skipped).toBe(1)
+  expect(result.partial.reshaped).toBeGreaterThan(0)
+})
+
+test('a pad that was drawing catches up with a Mac zoom after lift', async ({ context }) => {
+  test.setTimeout(90000)
+  const ctx = await session(context)
+  const pad = await pair(ctx, safari)
+  const scale = (p) =>
+    p
+      .locator('.board > g[transform]')
+      .first()
+      .evaluate((g) => g.getScreenCTM().a)
+  const before = await scale(pad)
+  await pen(pad, [
+    ['down', 200, 450],
+    ['move', 280, 500],
+  ])
+  await ctx.mac.keyboard.press('=')
+  await ctx.mac.waitForTimeout(400)
+  expect(await scale(pad)).toBeCloseTo(before, 5)
+  await pen(pad, [['up', 380, 500]])
+  await expect(count(ctx.mac)).toHaveCount(1)
+  await expect.poll(() => scale(pad)).toBeGreaterThan(before * 1.1)
+  await pad.close()
+  await ctx.mac.close()
+})
+
+test('a 14a3eaa-era v2 pad is refused with reload advice on both sides', async ({ context }) => {
+  test.skip(!process.env.PRIOR_DIST, 'Set PRIOR_DIST to a build of 14a3eaa')
+  test.setTimeout(90000)
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const ctx = await session(context)
+  ctx.prior = true
+  const { mac } = ctx
+  await btn(mac, 'Pair iPad').click()
+  await btn(mac, 'Create pairing code').click()
+  const link = await mac.getByLabel('Pairing link').inputValue({ timeout: 17000 })
+  const pad = await safari.newPage({
+    viewport: { width: 1340, height: 900 },
+    hasTouch: true,
+    serviceWorkers: 'block',
+  })
+  await pad.route('**/*', (route) => {
+    const p = new URL(route.request().url()).pathname
+    const file = path.join(process.env.PRIOR_DIST, p === '/' ? 'index.html' : p)
+    if (p.startsWith('/api/') || !fs.existsSync(file)) return route.continue()
+    return route.fulfill({ path: file })
+  })
+  await pad.goto(link)
+  await btn(pad, 'Connect to Mac').tap()
+  await expect(pad.locator('.pad-welcome')).toContainText('different versions', { timeout: 35000 })
+  await expect(mac.locator('.pairing [role=alert]')).toContainText('Update both devices')
+  await expect(btn(mac, 'Reload this page')).toBeVisible()
+  await pad.close()
+  await mac.close()
+})

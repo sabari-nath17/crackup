@@ -683,7 +683,7 @@ export function useCanvas(E) {
     if (d.changes?.size) {
       const { items: next, changed, skipped } = rebaseErase(d, items)
       if (changed) commit({ items: next })
-      if (skipped) E.notify?.('Some layers changed during this erase and kept their new shape.')
+      if (skipped) E.notify?.('Layers that were locked or hidden during this erase were kept.')
       return
     }
     let t = d.tool
