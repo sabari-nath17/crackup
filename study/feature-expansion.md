@@ -464,6 +464,48 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **For M8 (MCP).** Serve `compile()` output unchanged. Issue `target` IDs are internal, so expose codes only.
 
+## Milestone 8 contract
+
+**Agent skill** (`agent-skill/SKILL.md`). An open-source skill with frontmatter (name, description, when to use it) that teaches AI coding agents to consume Crackup handover packages. It covers:
+- Interpreting annotations: codes, normalized regions (`0..1`), actions, strictness, priority, status
+- Applying only the `adopt` traits from references (never copy the whole reference blindly)
+- Respecting scope and Preserve constraints with scopes (`visual`, `layout`, `logic`, `accessibility`) and properties
+- Applying design rules per the precedence hierarchy (`project` → `group` → `screen` → `region`)
+- Implementing motion fields when present (duration, easing, reduced-motion fallback)
+- Stopping on ambiguity and flagging conflicts or missing dependencies
+- Self-checking against acceptance criteria before reporting completion
+- Reporting status keyed by annotation code (`completed`, `blocked`, `skipped`)
+
+The skill is concise, with detailed schema documentation in `references/`: `intent-schema.md`, `annotation-actions.md`, `design-rules.md`, and `mcp-tools.md`.
+
+**MCP server** (`mcp/`). A local stdio JSON-RPC 2.0 server in Node 26+ that imports `src/intent.ts` and `src/compiler.ts` directly (erasable TS) with no duplicated schema. Uses `@modelcontextprotocol/sdk`.
+- Reads a project from a `.crackup` file passed as CLI argument
+- Tools: `list_projects`, `get_project_context`, `list_screens`, `get_screen`, `get_annotations`, `get_references`, `get_component_spec` (returns "not available until M9"), `get_design_rules`, `get_protected_regions`, `get_pending_changes`, `report_implementation`, `submit_review_artifact`
+- Authentication: per-project token (generated via `token.mjs`, stored in `.token` file) required on every call
+- Write isolation: writes only to `<project>.reports.json` (implementation reports) and `<project>.staging/` (review artifact images), never to the project file itself
+- Redaction: `get_screen` must bake redaction masks into returned images (placeholder error for M6)
+- Security proven in tests: hash project file before and after all write operations
+
+**App side** (`src/agentReports.js`). Import utilities that read `.reports.json` and apply statuses via `applyIntent`:
+- `parseAgentReport(content)`: validates and parses JSON
+- `applyAgentReport(project, report)`: updates annotation statuses (`completed` → `in_review`, `blocked`/`skipped` → `open` with notes)
+- `importAgentReportFile(file, project)`: async file import
+- `importReviewArtifacts(project, stagingDir)`: M7 integration hook (review artifacts become revisions only if M7's `revisions` array exists)
+
+The app functions are utilities; a full UI import action would be added in a later refinement pass.
+
+**Tests** (`tests/mcp.test.mjs`). Node tests drive the MCP server over stdio, covering:
+- Authentication (valid token succeeds, invalid fails)
+- Every MCP tool
+- Write isolation proof (project file hash unchanged after `report_implementation` and `submit_review_artifact`)
+- Redaction (error when masks exist, since M6 baking not yet implemented)
+- Report import into the app (via utilities)
+
+**Deferred to later milestones:**
+- M6: Redaction baking in `get_screen`
+- M7: Review artifact import creates `Revision` nodes with `supersedes` edges
+- M9: `get_component_spec` returns real component metadata
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.

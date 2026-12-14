@@ -101,6 +101,27 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
 
 The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
 
+### Connect an AI agent directly via MCP
+
+For direct agent connectivity without manual file exports, use the Crackup MCP server:
+
+```sh
+cd mcp
+npm install
+
+# Generate a secure token for your project
+node token.mjs /path/to/project.crackup
+
+# Start the MCP server (stdio JSON-RPC 2.0)
+node server.mjs /path/to/project.crackup
+```
+
+The server provides tools for agents to query design intent, fetch screens and annotations, retrieve design rules, and submit implementation reports. All reads are authenticated with the per-project token. Agents can only write to staging files (`.reports.json` for status updates, `.staging/` for review artifacts), never to the project file itself.
+
+**Agent skill:** See `agent-skill/SKILL.md` for comprehensive instructions teaching AI coding agents to interpret Crackup visual direction packages. The skill covers annotation actions, reference property mapping, protected regions, design rules, and MCP tool usage.
+
+**Security:** Each project requires its own token. The server never modifies project files directly - all agent writes go to isolated staging files that must be manually imported through the app.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.

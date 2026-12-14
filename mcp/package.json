@@ -1,0 +1,23 @@
+{
+  "name": "crackup-mcp-server",
+  "version": "1.0.0",
+  "description": "Crackup MCP server for AI agent connectivity",
+  "main": "server.mjs",
+  "type": "module",
+  "bin": {
+    "crackup-mcp": "./cli.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "token": "node token.mjs"
+  },
+  "keywords": ["mcp", "crackup", "design", "intent"],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}
