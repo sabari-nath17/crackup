@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 
-const baseURL = process.env.STRESS_URL || 'http://localhost:5173'
+const baseURL = process.env.STRESS_URL || `http://localhost:${process.env.PW_PORT || 5173}`
 test.use({ baseURL, hasTouch: true, isMobile: true, serviceWorkers: 'block' })
 const button = (p, name) => p.getByRole('button', { name, exact: true })
 const panel = (p) => p.locator('aside.layers')

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 test.use({
-  baseURL: process.env.STRESS_URL || 'http://localhost:5173',
+  baseURL: process.env.STRESS_URL || `http://localhost:${process.env.PW_PORT || 5173}`,
   viewport: { width: 1194, height: 834 },
   deviceScaleFactor: 2,
   hasTouch: true,
