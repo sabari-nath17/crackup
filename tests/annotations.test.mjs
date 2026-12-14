@@ -471,8 +471,18 @@ test('budgets cover the canonical project, and near capacity frames still delete
     groups: Array.from({ length: 16000 }, () => ({ data: Array(19).fill(0) })),
   }
   assert.ok(entries(sparse, 1e6) < limits.total)
-  assert.equal(validIntent(sparse, items), false)
-  await assert.rejects(readProject(new Blob([JSON.stringify(base(items, sparse))])), /Invalid/)
+  // An older file that cannot be upgraded within budget stays readable as it
+  // is, read-only. The same records in the current schema are refused.
+  const { isOpaqueIntent } = await import('../src/intent.ts')
+  assert.equal(validIntent(sparse, items), true)
+  assert.equal(isOpaqueIntent(sparse), true)
+  const kept = await readProject(new Blob([JSON.stringify(base(items, sparse))]))
+  assert.deepEqual(kept.intent, sparse)
+  assert.equal(validIntent({ ...sparse, schemaVersion: 3 }, items), false)
+  await assert.rejects(
+    readProject(new Blob([JSON.stringify(base(items, { ...sparse, schemaVersion: 3 }))])),
+    /Invalid/,
+  )
   // A fixture just under the canonical budget survives every boundary.
   const [one] = addAnnotation(coded(items), { screen: 'f' })
   const per = entries({ x: [one] }) - 1

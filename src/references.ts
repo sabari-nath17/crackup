@@ -5,10 +5,13 @@ import {
   edges,
   ensureScreens,
   isCanonical,
-  isFutureIntent,
+  isOpaqueIntent,
   normalizeIntent,
   screenInfo,
   traits,
+  effectiveLinks,
+  screenRole,
+  variantsOf,
   type Annotation,
   type Intent,
   type Item,
@@ -17,10 +20,9 @@ import {
   type Reference,
   type Trait,
 } from './intent.ts'
-import { inFrame } from './model.js'
 
 const view = (p: ProjectLike): Intent => {
-  if (isFutureIntent(p.intent)) return normalizeIntent(p.intent)
+  if (isOpaqueIntent(p.intent)) return normalizeIntent(p.intent)
   const i = isCanonical(p.intent) ? p.intent : normalizeIntent(p.intent, p.items)
   try {
     return ensureScreens({ ...p, intent: i })
@@ -58,7 +60,8 @@ export function targetLabel(p: ProjectLike, target: Link['target'], intent = vie
 }
 
 /** The sentence a link stands for, for people and for agents. Traits appear in
- * canonical order, so the same link always reads the same. */
+ * canonical order, so the same link always reads the same. A variant-scoped
+ * link names the variants it reaches, exactly as edges() applies it. */
 export function describeLink(p: ProjectLike, link: Link): string {
   const intent = view(p)
   const r = intent.references.find((o) => o.id === link.ref)
@@ -70,125 +73,155 @@ export function describeLink(p: ProjectLike, link: Link): string {
   else if (adopt.length === traits.length)
     out = 'Adopt every listed property from ' + from + ' for ' + to + '.'
   else out = 'Adopt ' + listOf(adopt) + ' from ' + from + '. Preserve all other properties of ' + to + '.'
-  if (link.scope === 'variants') out += ' Apply this to its variants too.'
+  if (link.scope === 'variants' && link.target.kind === 'screen') {
+    const vs = variantsOf(p, intent, link.target.id)
+      .map((id) => targetLabel(p, { kind: 'screen', id }, intent))
+      .sort()
+    out += vs.length
+      ? ' This also applies to its variant' + (vs.length > 1 ? 's ' : ' ') + listOf(vs) + '.'
+      : ' This will also apply to its variants, which it has none of yet.'
+  }
   if (link.note) out += ' Note: ' + link.note
   return out
 }
 
 export interface Conflict {
-  /** The more specific target, where the conflict shows. */
+  /** The target where the conflict shows: the more specific one for containment. */
   target: Link['target']
   trait: Trait
-  /** Reference IDs adopting the trait, sorted. */
+  /** Reference IDs adopting the trait there, sorted. */
   refs: string[]
   /** The links involved, sorted. */
   links: string[]
-  /** 'same' when both links aim at one target. 'contained' when one aims at a
-   * screen and the other at an annotation on it, which is more specific. */
+  /** 'same' when the links reach one target (directly or through variants).
+   * 'contained' when one reaches a screen and another an annotation on it. */
   kind: 'same' | 'contained'
-  /** For 'contained': the more specific (annotation) link. */
-  specific?: string
+  /** For 'contained': the more specific (annotation-level) links. */
+  specific?: string[]
 }
 
-/** Targets where two different references adopt the same trait, including a
- * screen-level link against an annotation-level link on that screen. */
+const tkey = (t: Link['target']) => t.kind + ':' + t.id
+/** Targets where two different references adopt the same trait, from the
+ * effective links (live targets only, variant scope applied). One entry per
+ * target and trait, built from an index: linear in effective links. */
 export function linkConflicts(p: ProjectLike): Conflict[] {
   const intent = view(p)
-  const live = new Set(intent.references.filter((r) => !r.orphaned).map((r) => r.id))
   const notes = new Map(intent.annotations.map((a) => [a.id, a]))
-  const groups = new Map<string, Link[]>()
-  const key = (t: Link['target']) => t.kind + '\n' + t.id
-  for (const l of intent.links) {
-    if (!live.has(l.ref) || !l.adopt.length) continue
-    const k = key(l.target)
-    if (groups.has(k)) groups.get(k)!.push(l)
-    else groups.set(k, [l])
+  // target -> trait -> ref -> link IDs
+  const index = new Map<string, { target: Link['target']; traits: Map<Trait, Map<string, string[]>> }>()
+  for (const e of effectiveLinks(p, intent)) {
+    if (!e.link.adopt.length) continue
+    const k = tkey(e.target)
+    let slot = index.get(k)
+    if (!slot) index.set(k, (slot = { target: e.target, traits: new Map() }))
+    for (const t of e.link.adopt) {
+      let refs = slot.traits.get(t)
+      if (!refs) slot.traits.set(t, (refs = new Map()))
+      if (!refs.has(e.link.ref)) refs.set(e.link.ref, [])
+      refs.get(e.link.ref)!.push(e.link.id)
+    }
   }
   const out: Conflict[] = []
-  const add = (c: Conflict) => out.push(c)
-  for (const list of groups.values())
-    for (const trait of traits) {
-      const using = list.filter((l) => l.adopt.includes(trait))
-      const refs = [...new Set(using.map((l) => l.ref))].sort()
-      if (refs.length > 1)
-        add({ target: using[0].target, trait, refs, links: using.map((l) => l.id).sort(), kind: 'same' })
+  const flat = (m: Map<string, string[]>) => [...m.values()].flat()
+  for (const slot of index.values()) {
+    for (const [trait, refs] of slot.traits)
+      if (refs.size > 1)
+        out.push({
+          target: slot.target,
+          trait,
+          refs: [...refs.keys()].sort(),
+          links: flat(refs).sort(),
+          kind: 'same',
+        })
+    // An annotation-level link is more specific than its screen's.
+    if (slot.target.kind !== 'annotation') continue
+    const a = notes.get(slot.target.id)
+    const outer = a && index.get('screen:' + a.screen)
+    if (!outer) continue
+    for (const [trait, refs] of slot.traits) {
+      const above = outer.traits.get(trait)
+      if (!above) continue
+      const all = new Set([...refs.keys(), ...above.keys()])
+      if (all.size < 2) continue
+      out.push({
+        target: slot.target,
+        trait,
+        refs: [...all].sort(),
+        links: [...flat(refs), ...flat(above)].sort(),
+        kind: 'contained',
+        specific: flat(refs).sort(),
+      })
     }
-  // Containment: an annotation link is more specific than its screen's link.
-  for (const list of groups.values()) {
-    const t = list[0].target
-    if (t.kind !== 'annotation') continue
-    const a = notes.get(t.id) as Annotation | undefined
-    if (!a || a.orphaned) continue
-    const outer = groups.get(key({ kind: 'screen', id: a.screen })) || []
-    for (const trait of traits)
-      for (const inner of list.filter((l) => l.adopt.includes(trait)))
-        for (const o of outer.filter((l) => l.adopt.includes(trait) && l.ref !== inner.ref))
-          add({
-            target: t,
-            trait,
-            refs: [inner.ref, o.ref].sort(),
-            links: [inner.id, o.id].sort(),
-            kind: 'contained',
-            specific: inner.id,
-          })
   }
   const k = (c: Conflict) =>
-    [c.target.kind, c.target.id, traits.indexOf(c.trait), c.kind, c.links.join()].join('\n')
+    [c.target.kind, c.target.id, String(traits.indexOf(c.trait)).padStart(2, '0'), c.kind].join('\n')
   return out.sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0))
 }
 
 export interface FocusSet {
   screen: string
-  /** Layer IDs to keep visible: the frame, its contents, linked reference
-   * layers and their contents. */
+  /** Layer IDs to keep visible: the frame, everything it owns (nested frames
+   * included, rotation aware), linked reference layers and what they own. */
   items: Set<string>
   annotations: Set<string>
   references: Set<string>
 }
 
-/** What Focus Mode keeps for one screen, derived from edges(): its contents,
- * its annotations and every reference linked to it or to its annotations.
- * Works for plain frames without intent. Later relations (components, rules)
- * join through the same edges. */
+/** What Focus Mode keeps for one screen, derived from edges(). A frame used as
+ * a reference is not a screen and gives an empty set. Works for plain frames. */
 export function focusSet(p: ProjectLike, screenId: string): FocusSet {
   const items = new Set<string>(),
     annotations = new Set<string>(),
     references = new Set<string>()
-  const f = p.items.find((o) => o.type === 'frame' && String(o.id) === String(screenId))
   const out = { screen: String(screenId), items, annotations, references }
-  if (!f) return out
-  items.add(String(f.id))
-  for (const e of edges(p, { type: 'contains', from: f.id, fromKind: 'screen' })) items.add(e.to)
-  for (const e of edges(p, { type: 'targets', to: f.id, toKind: 'screen' })) annotations.add(e.from)
-  const reached = edges(p, { type: 'references' }).filter(
-    (e) =>
-      (e.toKind === 'screen' && e.to === String(f.id)) ||
-      (e.toKind === 'annotation' && annotations.has(e.to)),
-  )
   const intent = view(p)
-  for (const e of reached) {
+  const f = p.items.find((o) => o.type === 'frame' && String(o.id) === String(screenId))
+  if (!f || !screenRole(p, intent).screen(String(f.id))) return out
+  // Ownership, so nested frames come with their contents.
+  const kids = new Map<string, string[]>()
+  for (const e of edges(p, { type: 'contains' })) {
+    if (!kids.has(e.from)) kids.set(e.from, [])
+    kids.get(e.from)!.push(e.to)
+  }
+  const own = (id: string) => {
+    const stack = [id]
+    while (stack.length) {
+      const k = stack.pop()!
+      if (items.has(k)) continue
+      items.add(k)
+      stack.push(...(kids.get(k) || []))
+    }
+  }
+  own(String(f.id))
+  for (const e of edges(p, { type: 'targets', to: f.id, toKind: 'screen' })) annotations.add(e.from)
+  for (const e of edges(p, { type: 'references' })) {
+    if (!(
+      (e.toKind === 'screen' && e.to === String(f.id)) ||
+      (e.toKind === 'annotation' && annotations.has(e.to))
+    ))
+      continue
     references.add(e.from)
     const r = intent.references.find((o) => o.id === e.from)
-    if (!r) continue
-    items.add(r.item)
-    const layer = p.items.find((o) => String(o.id) === r.item)
-    if (layer?.type === 'frame') for (const o of p.items) if (inFrame(o, layer)) items.add(String(o.id))
+    if (r) own(r.item)
   }
   return out
 }
 
 /** Which targets each reference reaches and which references reach each
- * target, for hover highlighting. Keys are reference IDs and target IDs. */
-export function linkIndex(intent: Intent) {
+ * target, for hover highlighting, from the effective links. Targets are keyed
+ * by kind and ID ('screen:a', 'annotation:a'), never by ID alone. */
+export function linkIndex(p: ProjectLike, intent: Intent) {
   const byRef = new Map<string, Link['target'][]>(),
     byTarget = new Map<string, string[]>()
-  for (const l of intent.links) {
-    if (!byRef.has(l.ref)) byRef.set(l.ref, [])
-    byRef.get(l.ref)!.push(l.target)
-    if (!byTarget.has(l.target.id)) byTarget.set(l.target.id, [])
-    byTarget.get(l.target.id)!.push(l.ref)
+  for (const e of effectiveLinks(p, intent)) {
+    if (!byRef.has(e.link.ref)) byRef.set(e.link.ref, [])
+    if (!byRef.get(e.link.ref)!.some((t) => tkey(t) === tkey(e.target))) byRef.get(e.link.ref)!.push(e.target)
+    const k = tkey(e.target)
+    if (!byTarget.has(k)) byTarget.set(k, [])
+    if (!byTarget.get(k)!.includes(e.link.ref)) byTarget.get(k)!.push(e.link.ref)
   }
   return { byRef, byTarget }
 }
+export const targetKey = tkey
 
 export type { Item }

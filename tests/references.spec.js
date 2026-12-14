@@ -229,7 +229,8 @@ test('Focus Mode isolates a screen and what links to it, and exits cleanly', asy
   expect(await ids()).toEqual(['img', 's1', 'txt'])
   await btn(p, 'Exit focus').click()
   expect(await ids()).toEqual(['img', 'img2', 's1', 's2', 'txt'])
-  // A plain frame with nothing linked focuses on itself.
+  // The earlier selection comes back after Focus. Clear it, then focus a plain frame.
+  await p.keyboard.press('Escape')
   await pickFrame(p, 's2')
   await btn(p, 'Close panel').click()
   await p.keyboard.press('f')
@@ -326,4 +327,160 @@ test('orphans, export isolation, Prototype hotspots and the existing tools', asy
   await p.keyboard.press('Enter')
   expect((await download(p)).intent.links.map((l) => l.target.kind).sort()).toEqual(['annotation', 'screen'])
   await expect(note(p, 'ANN-001')).toBeVisible()
+})
+
+// M3 review fixes.
+test('1 and 6: popover links round trip, history closes drafts, Cancel and Escape cancel', async ({
+  page: p,
+}) => {
+  await upload(p, await sketch(p))
+  await mark(p, 'img')
+  // An annotation target made through the popover survives export and re-import.
+  await p.keyboard.press('n')
+  const f = await frameBox(p, 's2')
+  await p.mouse.move(f.x + 40, f.y + 100)
+  await p.mouse.down()
+  await p.mouse.move(f.x + 200, f.y + 250, { steps: 5 })
+  await p.mouse.up()
+  await p.keyboard.press('Enter')
+  await p.keyboard.press('v')
+  await connect(p, 'REF-001', 's2', 120 / f.width, 175 / f.height)
+  await expect(linkBar(p)).toContainText('ANN-001 on SCR-002')
+  // Variant scope is offered for screens only.
+  await expect(linkBar(p).getByLabel('Apply to')).toHaveCount(0)
+  await chip(p, 'radius').click()
+  await p.keyboard.press('Enter')
+  await connect(p, 'REF-001', 's1')
+  await expect(linkBar(p).getByLabel('Apply to')).toBeVisible()
+  await chip(p, 'colors').click()
+  await p.keyboard.press('Enter')
+  // Undo while a draft is open closes the draft, so it cannot save a dead link.
+  await connect(p, 'REF-001', 's2', 0.9, 0.9)
+  await p.keyboard.press('Control+z')
+  await expect(linkBar(p)).toHaveCount(0)
+  await p.keyboard.press('Control+Shift+z')
+  expect((await download(p)).intent.links).toHaveLength(2)
+  const data = await download(p)
+  expect(data.intent.links.map((l) => l.target.kind).sort()).toEqual(['annotation', 'screen'])
+  await upload(p, { ...data, name: 'Again' })
+  expect((await download(p)).intent.links).toEqual(data.intent.links)
+
+  // Enter on Cancel cancels.
+  await connect(p, 'REF-001', 's2', 0.9, 0.9)
+  await chip(p, 'layout').click()
+  await linkBar(p).getByRole('button', { name: 'Cancel link' }).focus()
+  await p.keyboard.press('Enter')
+  await expect(linkBar(p)).toHaveCount(0)
+  expect((await download(p)).intent.links).toHaveLength(2)
+  // Escape from outside the popover cancels a new link, and focus returns to its opener.
+  await selectLayer(p, 'img')
+  await btn(p, 'Style').click()
+  await p.locator('.ref-meta summary', { hasText: 'Link to' }).click()
+  const opener = p.locator('.link-to .row', { hasText: 'SCR-002 Detail' }).first()
+  await opener.focus()
+  await p.keyboard.press('Enter')
+  await expect(linkBar(p)).toBeVisible()
+  await btn(p, 'Zoom in').focus()
+  await p.keyboard.press('Escape')
+  await expect(linkBar(p)).toHaveCount(0)
+  expect((await download(p)).intent.links).toHaveLength(2)
+  await opener.click()
+  await linkBar(p).getByRole('button', { name: 'Cancel link' }).click()
+  await expect(opener).toBeFocused()
+})
+
+test('3: Focus never edits artwork the user cannot see', async ({ page: p }) => {
+  const loose = {
+    id: 'loose',
+    type: 'rect',
+    name: 'Loose layer',
+    x: 2000,
+    y: 1200,
+    w: 80,
+    h: 80,
+    fill: '#111111',
+  }
+  await upload(p, await sketch(p, [loose]))
+  // Select the loose layer through Layers, close the panel, focus, then try every edit.
+  await btn(p, 'Layers').click()
+  await p.getByRole('searchbox', { name: 'Search layers' }).fill('Loose')
+  await p.locator('.layer-entry .row').first().click()
+  await btn(p, 'Close panel').click()
+  await p.keyboard.press('f')
+  await expect(btn(p, 'Exit focus')).toBeVisible()
+  await expect(p.locator('.board g[data-id="loose"]')).toHaveCount(0)
+  for (const k of ['Delete', 'Backspace', 'ArrowRight', 'Shift+ArrowDown', 'Control+d', 'Control+g']) {
+    await p.keyboard.press(k)
+  }
+  await p.keyboard.press('Control+a')
+  await p.keyboard.press('Delete')
+  await btn(p, 'Exit focus').click()
+  const data = await download(p)
+  expect(data.items.find((o) => o.id === 'loose')).toMatchObject({ x: 2000, y: 1200 })
+  expect(data.items).toHaveLength(5)
+  // The earlier selection comes back when Focus ends.
+  await expect(btn(p, 'Style')).toBeVisible()
+})
+
+test('7 and 8: typed connectors, and sources shown exactly as they link', async ({ page: p }) => {
+  // A frame and an annotation that share the ID `a`.
+  const base = await sketch(p)
+  base.items[0].id = 'a'
+  await upload(p, {
+    ...base,
+    intent: {
+      schemaVersion: 3,
+      annotations: [{ id: 'a', code: 'ANN-001', screen: 's2', region: [0.1, 0.1, 0.4, 0.2] }],
+      references: [{ id: 'r', code: 'REF-001', item: 'img', kind: 'website', title: '' }],
+      links: [
+        { id: 'to-screen', ref: 'r', target: { kind: 'screen', id: 'a' }, adopt: ['layout'] },
+        { id: 'to-note', ref: 'r', target: { kind: 'annotation', id: 'a' }, adopt: ['motion'] },
+      ],
+    },
+  })
+  await expect(p.locator('[data-link]')).toHaveCount(2)
+  const keys = await p
+    .locator('[data-link]')
+    .evaluateAll((els) => els.map((e) => [e.dataset.link, e.dataset.linkTo]).sort())
+  expect(keys).toEqual([
+    ['to-note', 'annotation:a'],
+    ['to-screen', 'screen:a'],
+  ])
+  // http:example.test is refused inline. A valid source shows its exact host and links there.
+  await selectLayer(p, 'img')
+  await btn(p, 'Style').click()
+  const source = p.locator('.panel').getByLabel('Source URL', { exact: true })
+  await source.fill('http:example.test')
+  await source.press('Enter')
+  await expect(p.locator('.field-problem')).toContainText('full address')
+  expect((await download(p)).intent.references[0].source).toBeUndefined()
+  await source.fill('HTTPS://Example.TEST:8443/Pricing')
+  await source.press('Enter')
+  const a = p.locator('.ref-meta a.kit-reference')
+  await expect(a).toHaveText('example.test:8443 ↗')
+  await expect(a).toHaveAttribute('href', 'https://example.test:8443/Pricing')
+  await expect(a).toHaveAttribute('rel', 'noopener noreferrer')
+  expect((await download(p)).intent.references[0].source).toBe('https://example.test:8443/Pricing')
+})
+
+test('4: a variant-scoped link reaches the variant on the canvas and in its inspector', async ({
+  page: p,
+}) => {
+  await upload(p, {
+    ...(await sketch(p)),
+    intent: {
+      schemaVersion: 3,
+      screens: { s1: { code: 'SCR-001' }, s2: { code: 'SCR-002', variantOf: 's1' } },
+      references: [{ id: 'r', code: 'REF-001', item: 'img', kind: 'image', title: '' }],
+      links: [
+        { id: 'v', ref: 'r', target: { kind: 'screen', id: 's1' }, adopt: ['layout'], scope: 'variants' },
+      ],
+    },
+  })
+  await expect(p.locator('[data-link-to="screen:s2"][data-inherited]')).toHaveCount(1)
+  await p.locator('[data-ref-mark] g[data-id="img"]').first().hover()
+  await expect(p.locator('[data-hl-screen="s2"]')).toHaveClass(/hl/)
+  await pickFrame(p, 's2')
+  await expect(p.locator('.linked-refs')).toContainText('Inherited from SCR-001 Home')
+  await expect(p.locator('.linked-refs')).toContainText('This also applies to its variant SCR-002 Detail.')
 })

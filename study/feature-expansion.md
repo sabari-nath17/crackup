@@ -206,11 +206,46 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 - Nothing from the overlay reaches export or Preview.
 - Focus Mode hides everything outside the focus set until it is exited.
 
-**Not yet.**
-- Copying a reference layer does not copy its reference.
-- Component and state targets have no editor yet (M9).
-- Canvas references are not Tab stops, so keyboard users go through Link to… and the References panel.
-- The pad never receives intent (M11).
+**Review fixes (round 1).**
+- **One persistence rule.** `applyIntent` refuses opaque intent, both newer and non-upgradable older intent. It then applies exactly the import rule: `validIntent`, the shared generic data check `checkIntentData` (`src/safeData.js`, also used by `io.js`), and canonicalization, which must keep every annotation, reference and link. It returns the canonical result, so what commits is what re-imports. `addLink` refuses dead or reserved targets.
+- **History closes drafts.** Undo and Redo close any open annotation or link draft.
+- **Migration 2 → 3 is deterministic and lossless.**
+  - IDs are reserved first.
+  - ID-less and repeated references get `ref-N`, and migrated links get `link-N`, all collision-free. Every link keeps its original target.
+  - A v2 field named `links` was an extension and moves to `v2links`.
+- **Opaque older intent.** Older intent that would lose records or exceed the budget on upgrade is kept as it is, readable and read-only, through `isOpaqueIntent` and `upgradesCleanly`.
+- **Variant scope.**
+  - `scope: 'variants'` applies to screen targets only, and propagates through `variantOf`, transitively.
+  - `effectiveLinks(project, intent)` is the single source for `edges('references')`, conflicts, hover, inspectors and Focus. Inherited edges carry `data.via`, the screen the link names, and a direct link wins over an inherited one.
+  - `describeLink` names the variants it reaches.
+- **Ownership.**
+  - `ownership(items)` gives each layer to the smallest frame holding its centre as drawn, rotation included. Nested frames belong to their parent.
+  - `contains` edges and `focusSet` use it, and `focusSet` is transitive.
+- **Reference role.** `screenRole` is the live reference-frame predicate. Annotations on a reference frame, and links into it, stay stored but are dormant. They have no edges, are not drawn, and cannot be Focus roots, so Undo and **Stop using as reference** restore them.
+- **Focus edits only what you see.**
+  - In Focus Mode the selection is limited to visible members.
+  - Delete, nudge, align, style, duplicate, copy and Ctrl+A act only on visible layers.
+  - The prior selection returns on exit.
+  - Backspace never navigates the page.
+- **Popover keys.** Enter on Cancel cancels. Escape anywhere cancels a draft link. Focus returns to the control that opened the popover.
+- **Typed keys.** Hover and connector lookups use typed keys (`screen:a`, `annotation:a`). Each connector carries its own link ID.
+- **Sources.**
+  - A source must be an absolute http(s) URL with an authority (`http:example.test` is refused) and a host.
+  - Any Unicode space, C0 or C1 control or invisible format character is refused.
+  - The normalized `href` is stored, and the display shows `URL.host` exactly.
+- **Conflicts.**
+  - `linkConflicts` reads effective links only, so deleted and dormant targets never conflict.
+  - It indexes by target, trait and reference, and returns one entry per target and trait. `specific` is now a list of the more specific link IDs.
+  - It is linear in effective links: 500 references and 2,000 links with every trait resolve in milliseconds.
+
+**Deferred, with the milestone that owns each.**
+- M9: editing for component and state link targets. The kinds are reserved and validated, and `addLink` refuses them until then.
+- M10: a Duplicate as reference workflow, if capture workflows need it. Copying a reference layer copies only the artwork.
+- M11: the pad never receives intent.
+- M12:
+  - Direct canvas Tab stops for references and annotations. Keyboard users get there through Layers, Style, Link to… and the References panel.
+  - Optional dimming in Focus Mode instead of hiding.
+  - A phone layout for the link popover so it does not cover the Style panel.
 
 ## Working method
 
@@ -222,13 +257,13 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | --- | --- | --- |
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
-| 3 | Done, awaiting review | db65d27 |
+| 3 | Done (review fixes) | db65d27, see `git log` for the review fixes |
 | 4 | Planned | |
 | 5 | Planned | |
 | 6 | Planned | |
 | 7 | Planned | |
 | 8 | Planned | |
-| 9 | Planned | |
-| 10 | Planned | |
+| 9 | Planned. Component and state link-target editing deferred from M3. | |
+| 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
 | 11 | Planned | |
-| 12 | Planned | |
+| 12 | Planned. Canvas Tab stops, optional Focus dimming and the phone link-popover layout deferred from M3. | |

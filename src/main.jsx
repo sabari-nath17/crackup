@@ -24,7 +24,7 @@ import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui
 import { Panel } from './panels'
 import {
   ensureScreens,
-  isFutureIntent,
+  isOpaqueIntent,
   isCanonical,
   normalizeIntent,
   raiseSeq,
@@ -193,7 +193,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   const [cam, updateCam] = useState({ x: 0, y: 0, z: 1 }),
     [localLock, setLocalLock] = useState(false),
     [focus, setFocus] = useState(false)
-  const [ids, select] = useState([]),
+  const [allIds, select] = useState([]),
     [multi, setMulti] = useState(false),
     [mode, setMode] = useState('Design'),
     [protoTarget, target] = useState(null)
@@ -239,6 +239,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   const style = styles[tool] || initialStyle(tool),
     items = project.items,
+    // In Focus Mode only visible layers count as selected, so no edit, nudge,
+    // delete or shortcut reaches artwork the user cannot see.
+    ids = useMemo(
+      () => (focus?.set ? allIds.filter((id) => focus.set.items.has(String(id))) : allIds),
+      [allIds, focus],
+    ),
     selectedIds = useMemo(() => new Set(ids), [ids]),
     selected = useMemo(
       () => (ids.length ? items.filter((o) => selectedIds.has(o.id)) : []),
@@ -248,7 +254,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     frames = useMemo(() => items.filter((o) => o.type === 'frame' && !o.hidden), [items]),
     // Intent from a newer build stays opaque and read-only. Older projects get
     // codes on their next edit. Until then they are derived.
-    future = isFutureIntent(project.intent),
+    future = isOpaqueIntent(project.intent),
     intent = useMemo(() => {
       if (guest || future) return null
       try {
@@ -272,10 +278,10 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     return { x: (p.x - c.x) / c.z, y: (p.y - c.y) / c.z }
   }
   const viewport = () => ({ x: canvas.current.clientWidth / 2, y: canvas.current.clientHeight / 2 })
-  function fit(list = items, opening = false) {
+  function fit(list = items, opening = false, whole = false) {
     const { clientWidth: w, clientHeight: h } = canvas.current
     const fs = list.filter((o) => o.type === 'frame' && !o.hidden),
-      b = box(fs.length ? (opening && w < 600 ? fs.slice(0, 1) : fs) : list)
+      b = box(whole ? list.map(worldBounds) : fs.length ? (opening && w < 600 ? fs.slice(0, 1) : fs) : list)
     const small = w <= 760,
       landscape = window.matchMedia('(max-height: 540px) and (min-width: 500px)').matches,
       top = landscape ? 27 : small ? 58 : Math.min(86, h * 0.093),
@@ -364,7 +370,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       const next = { ...from.pop(), settings, updated: Date.now() }
       // The code counter is not undoable: a restored state keeps its own frames'
       // codes, but codes issued on the branch being left are never reissued.
-      if (intent && !isFutureIntent(next.intent))
+      if (intent && !isOpaqueIntent(next.intent))
         try {
           next.intent = raiseSeq(ensureScreens(next), intent.seq)
         } catch {
@@ -377,6 +383,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     select([])
     setNote(null)
     setDraft(null)
+    setLinkDraft(null)
     target(null)
     if (!['layers', 'annotations', 'references'].includes(panel)) setPanel(null)
   }
@@ -584,12 +591,15 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }, [intent?.references])
   // Frames used as references are not screens: they never take annotations or links.
   const screenFrames = useMemo(() => frames.filter((f) => !refByItem.has(String(f.id))), [frames, refByItem])
-  const index = useMemo(() => linkIndex(intent || { links: [] }), [intent?.links])
-  function openLink(ref, target, existing) {
+  const index = useMemo(
+    () => (intent ? linkIndex({ ...project, intent }, intent) : { byRef: new Map(), byTarget: new Map() }),
+    [intent, items],
+  )
+  function openLink(ref, target, existing, opener) {
     if (!intent) return
     setNote(null)
     const l = existing || intent.links.find((o) => o.ref === ref && o.target.kind === target.kind && o.target.id === target.id)
-    setLinkDraft({ ref, target, adopt: l ? [...l.adopt] : [], scope: l?.scope || 'target', note: l?.note || '', id: l?.id, key: uid() })
+    setLinkDraft({ ref, target, adopt: l ? [...l.adopt] : [], scope: l?.scope || 'target', note: l?.note || '', id: l?.id, key: uid(), opener })
   }
   function keepLink(d = linkDraft) {
     setLinkDraft(null)
@@ -630,43 +640,55 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     if (!root || !kind) return
     const q = (sel) => lit.current.push(...root.querySelectorAll(sel))
     const esc = (v) => CSS.escape(String(v))
-    const refs = kind === 'ref' ? [id] : index.byTarget.get(String(id)) || []
+    // Targets are always keyed by kind and ID.
+    const mark = (t) => q(t.kind === 'screen' ? `[data-hl-screen="${esc(t.id)}"]` : `[data-note="${esc(t.id)}"]`)
+    const refs = kind === 'ref' ? [id] : index.byTarget.get(kind + ':' + id) || []
     for (const r of refs) {
       q(`[data-ref-mark="${esc(r)}"]`)
       for (const t of index.byRef.get(r) || []) {
-        if (kind !== 'ref' && t.id !== String(id)) continue
-        q(t.kind === 'screen' ? `[data-hl-screen="${esc(t.id)}"]` : `[data-note="${esc(t.id)}"]`)
-        q(`[data-link-ref="${esc(r)}"][data-link-to="${esc(t.id)}"]`)
+        if (kind !== 'ref' && !(t.kind === kind && t.id === String(id))) continue
+        mark(t)
+        q(`[data-link-ref="${esc(r)}"][data-link-to="${esc(t.kind + ':' + t.id)}"]`)
       }
     }
-    if (kind !== 'ref') q(kind === 'screen' ? `[data-hl-screen="${esc(id)}"]` : `[data-note="${esc(id)}"]`)
+    if (kind !== 'ref') mark({ kind, id: String(id) })
     for (const el of lit.current) el.classList.add('hl')
   }
   function hoverAt(el) {
     const ref = el?.closest?.('[data-ref-mark],[data-link-ref]')
     if (ref) return highlight('ref', ref.dataset.refMark || ref.dataset.linkRef)
     const n = el?.closest?.('[data-note]')
-    if (n) return highlight('note', n.dataset.note)
+    if (n) return highlight('annotation', n.dataset.note)
     const label = el?.closest?.('[data-screen-label]')
     if (label) return highlight('screen', label.dataset.screenLabel)
     highlight(null)
   }
   // Focus Mode isolates one screen and what the graph links to it.
   function focusOn() {
-    if (focus) return setFocus(false)
+    if (focus) return exitFocus()
     const at = world(viewport())
-    const owner = (o) => frames.find((f) => inScreen(o, f))
+    // Only screens can be roots: a frame used as a reference never is.
+    const owner = (o) =>
+      screenFrames.filter((f) => f !== o && inScreen({ ...o, type: 'layer' }, f)).sort((a, b) => a.w * a.h - b.w * b.h)[0]
+    const isScreen = (f) => screenFrames.includes(f)
     const root =
-      (first?.type === 'frame' && first) ||
+      (first?.type === 'frame' && isScreen(first) && first) ||
       (first && owner(first)) ||
-      (selectedNote && frames.find((f) => String(f.id) === selectedNote.screen)) ||
+      (selectedNote && screenFrames.find((f) => String(f.id) === selectedNote.screen)) ||
       [...screenFrames].sort(
         (a, b) => Math.hypot(center(a).x - at.x, center(a).y - at.y) - Math.hypot(center(b).x - at.x, center(b).y - at.y),
       )[0]
     if (!root) return setFocus(true)
     const set = focusSet({ ...project, intent: intent || project.intent }, String(root.id))
-    setFocus({ screen: String(root.id), set })
-    if (!locked) fit(items.filter((o) => set.items.has(String(o.id))))
+    // The selection outside the set is set aside and restored on exit.
+    setFocus({ screen: String(root.id), set, prior: allIds })
+    // Fit everything in the set, linked references included, not only frames.
+    if (!locked) fit(items.filter((o) => set.items.has(String(o.id)) && !o.hidden), false, true)
+  }
+  function exitFocus() {
+    const prior = focus?.prior
+    setFocus(false)
+    if (prior) select(prior.filter((id) => items.some((o) => o.id === id)))
   }
   const replacer = useRef()
   replacer.current = replaceWith
@@ -696,7 +718,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   function members() {
     const fs = selected.filter((o) => o.type === 'frame')
-    return items.filter((o) => selectedIds.has(o.id) || fs.some((f) => inFrame(o, f)))
+    const seen = (o) => !focus?.set || focus.set.items.has(String(o.id))
+    return items.filter((o) => (selectedIds.has(o.id) || fs.some((f) => inFrame(o, f))) && seen(o))
   }
   function alignmentUnits() {
     const groups = new Map()
@@ -1006,7 +1029,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     locked,
     setLocked,
     focus,
-    setFocus,
+    setFocus: (v) => (v ? focusOn() : exitFocus()),
     canvas,
     live,
     history,
@@ -1091,6 +1114,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   useEffect(() => {
     function key(e) {
       if (batch) return
+      // Escape discards a new link from anywhere too.
+      if (linkDraft && e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault()
+        setLinkDraft(null)
+        return
+      }
       // Escape discards a new annotation from anywhere, even after tabbing out of its bar.
       if (draft && e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault()
@@ -1107,7 +1136,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         mod = e.ctrlKey || e.metaKey
       if (k === 'escape') {
         if (preview) play(false)
-        else if (focus) setFocus(false)
+        else if (focus) exitFocus()
         else {
           setPanel(null)
           target(null)
@@ -1144,7 +1173,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
             select(
               items
                 .filter(
-                  (i) => !i.locked && !i.hidden && (!i.hotspot || mode === 'Prototype') && i.type !== 'frame',
+                  (i) =>
+                    !i.locked &&
+                    !i.hidden &&
+                    (!i.hotspot || mode === 'Prototype') &&
+                    i.type !== 'frame' &&
+                    (!focus?.set || focus.set.items.has(String(i.id))),
                 )
                 .map((i) => i.id),
             )
@@ -1157,6 +1191,8 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
         }
         return
       }
+      // Backspace never navigates away from the editor, even with nothing selected.
+      if (['delete', 'backspace'].includes(k)) e.preventDefault()
       if (['delete', 'backspace'].includes(k) && ids.length) {
         e.preventDefault()
         act('delete')

@@ -6,6 +6,7 @@
 // validIntent and canonicalProject. After that, in-memory intent is canonical,
 // so ensureScreens can take a cheap fast path on every commit.
 import { uid, clamp, inFrame } from './model.js'
+import { checkIntentData } from './safeData.js'
 
 export const schemaVersion = 3
 export const kinds = ['SCR', 'ANN', 'REF', 'RUL', 'REV', 'CMP'] as const
@@ -352,6 +353,29 @@ export function routeProblem(v: unknown) {
 }
 
 /** True for intent written by a newer build. It is kept as opaque data. */
+const clean = new WeakMap<object, boolean>()
+/** True when older intent migrates without dropping anything and its canonical
+ * form fits the budget. Cached per object. */
+export function upgradesCleanly(raw: unknown): boolean {
+  if (!plain(raw)) return true
+  const v = Number.isInteger(raw.schemaVersion) ? (raw.schemaVersion as number) : 0
+  if (v >= schemaVersion) return true
+  if (clean.has(raw)) return clean.get(raw)!
+  let ok = true
+  try {
+    const m = migrateIntent(raw)
+    for (const k of ['annotations', 'references', 'links'])
+      if (Array.isArray(m[k]) && (m[k] as unknown[]).length > limits.list) ok = false
+    if (ok) ok = intentCost(normalizeIntent(raw)) <= limits.total
+  } catch {
+    ok = false
+  }
+  clean.set(raw, ok)
+  return ok
+}
+/** Intent this build must keep as it is and show read-only: written by a newer
+ * build, or older intent that would lose data or exceed the budget on upgrade. */
+export const isOpaqueIntent = (raw: unknown) => isFutureIntent(raw) || !upgradesCleanly(raw)
 export const isFutureIntent = (raw: unknown) =>
   plain(raw) && Number.isInteger(raw.schemaVersion) && (raw.schemaVersion as number) > schemaVersion
 
@@ -378,18 +402,44 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
   // v2 reserved references as loose records aimed by `target` or `targets`.
   // v3 gives each one an item (unknown here, so it is orphaned until linked to
   // a layer) and turns each target into a link that adopts nothing yet.
+  // Every ID is deterministic and unique, so migrating the same file twice, or
+  // on two devices, gives the same result, and no relationship is redirected.
+  // v2 had no `links`: a field of that name was an extension and moves aside.
   2: (raw) => {
-    if (!Array.isArray(raw.references)) return { ...raw, schemaVersion: 3 }
-    const links: Raw[] = Array.isArray(raw.links) ? [...raw.links] : []
-    const references = raw.references.map((o, i) => {
+    const out: Raw = { ...raw, schemaVersion: 3 }
+    if (Object.hasOwn(raw, 'links')) {
+      let key = 'v2links'
+      while (Object.hasOwn(raw, key)) key += '_'
+      out[key] = raw.links
+      delete out.links
+    }
+    if (!Array.isArray(raw.references)) return out
+    const used = new Set<string>()
+    for (const o of raw.references) if (plain(o) && validKey(o.id)) used.add(o.id)
+    const taken = new Set<string>()
+    let n = 0
+    const fresh = (prefix: string, pool: Set<string>) => {
+      let id: string
+      do id = prefix + ++n
+      while (pool.has(id))
+      pool.add(id)
+      return id
+    }
+    const links: Raw[] = []
+    const linkIds = new Set<string>()
+    out.references = raw.references.map((o) => {
       if (!plain(o)) return o
       const { target, targets, ...rest } = o
-      const id = validKey(o.id) ? o.id : 'ref-' + (i + 1)
+      // The first record keeps a valid ID. Repeats and ID-less records get fresh ones.
+      const id = validKey(o.id) && !taken.has(o.id) ? o.id : fresh('ref-', used)
+      taken.add(id)
       const aims = [target, ...(Array.isArray(targets) ? targets : [])].filter((t) => t != null)
-      for (const t of aims) links.push({ ref: id, target: { kind: 'screen', id: String(t) } })
+      for (const t of aims)
+        links.push({ id: fresh('link-', linkIds), ref: id, target: { kind: 'screen', id: String(t) } })
       return { ...rest, id }
     })
-    return { ...raw, schemaVersion: 3, references, links }
+    out.links = links
+    return out
   },
 }
 
@@ -455,8 +505,13 @@ const propertyList = (v: unknown) =>
 export function sourceProblem(v: unknown) {
   if (typeof v !== 'string') return 'Source must be text.'
   if (v.length > limits.source) return 'Use ' + limits.source + ' characters or fewer.'
-  if (/[\u0000-\u0020\u007f]/.test(v)) return 'Remove spaces and control characters.'
+  // Any Unicode space, C0 or C1 control, or invisible format character.
+  if (/[\s\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/.test(v))
+    return 'Remove spaces and control characters.'
   if (/url\s*\(|javascript\s*:/i.test(v)) return 'This address is not allowed.'
+  // An absolute URL with an authority: `http:example.test` is refused, even
+  // though a browser would resolve it, because it reads as something else.
+  if (!/^https?:\/\//i.test(v)) return 'Enter a full address starting with https://'
   let u: URL
   try {
     u = new URL(v)
@@ -464,8 +519,18 @@ export function sourceProblem(v: unknown) {
     return 'Enter a full address starting with https://'
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'Only http and https addresses are allowed.'
+  if (!u.host) return 'The address needs a host name.'
   if (u.username || u.password) return 'Remove the user name or password from the address.'
+  if (u.href.length > limits.source) return 'Use ' + limits.source + ' characters or fewer.'
+  if (/url\s*\(|javascript\s*:/i.test(u.href)) return 'This address is not allowed.'
   return ''
+}
+/** The stored form of a valid source: the parsed, normalized href. */
+export const normalSource = (v: string) => new URL(v).href
+/** The host to show for a stored source, exactly as parsed, or ''. */
+export function sourceHost(v: unknown) {
+  if (typeof v !== 'string' || sourceProblem(v)) return ''
+  return new URL(v).host
 }
 /** A crop rect with positive size, clamped. Null otherwise. */
 const cleanCrop = (v: unknown): NRect | null => {
@@ -487,7 +552,7 @@ export function cleanReference(o: Raw, items?: Set<string>): Reference {
     created: finiteTime(o.created),
     updated: finiteTime(o.updated),
   }
-  if (typeof o.source === 'string' && !sourceProblem(o.source)) out.source = o.source
+  if (typeof o.source === 'string' && !sourceProblem(o.source)) out.source = normalSource(o.source)
   const crop = cleanCrop(o.crop)
   if (crop) out.crop = crop
   if (!item || (items ? !items.has(item) : o.orphaned === true)) out.orphaned = true
@@ -517,6 +582,8 @@ export function cleanLink(o: Raw): Link {
     adopt: traitList(o.adopt),
     scope: has(linkScopes, o.scope) ? o.scope : 'target',
   }
+  // Variant scope applies to screens only, until annotations map across variants.
+  if (out.target.kind !== 'screen') out.scope = 'target'
   const note = text(o.note, limits.notes)
   if (note) out.note = note
   return out
@@ -876,8 +943,11 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   }
   if (raw.links != null) {
     const list = raw.links
-    if (!Array.isArray(list) || list.length > limits.list) return false
-    if ((v as number) >= 3) {
+    if ((v as number) < 3) {
+      // Before schema 3, `links` was an extension field. Migration moves it aside.
+      if (entries(list, limits.extra) + 1 > limits.extra) return false
+    } else if (!Array.isArray(list) || list.length > limits.list) return false
+    else {
       const ids = new Set<unknown>(),
         pairs = new Set<string>()
       for (const o of list) {
@@ -888,7 +958,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
         if (pairs.has(linkKey(k))) return false
         pairs.add(linkKey(k))
       }
-    } else if (!list.every(plain)) return false
+    }
   }
   const lists: [string, Kind | null][] = [
     ...(Object.entries(entityLists) as [string, Kind][]),
@@ -914,6 +984,9 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     extra += 1 + entries(v, limits.extra)
     if (extra > limits.extra) return false
   }
+  // An older document that cannot be upgraded without loss stays as it is,
+  // readable and read-only (see isOpaqueIntent), within the raw budget.
+  if ((v as number) < schemaVersion && !upgradesCleanly(raw)) return true
   // The budget covers what the project becomes: defaults filled, screens coded
   // and annotations reconciled, so an accepted file always exports and syncs.
   try {
@@ -950,7 +1023,7 @@ export const isCanonical = (i: unknown): i is Intent =>
 /** Boundary repair for a validated project. Returns the same object when its
  * intent is absent, from a newer schema, or already canonical. */
 export function canonicalProject<P extends ProjectLike>(p: P): P {
-  if (p?.intent == null || isFutureIntent(p.intent)) return p
+  if (p?.intent == null || isOpaqueIntent(p.intent)) return p
   const intent = normalizeIntent(p.intent, p.items)
   return equal(intent, p.intent) ? p : { ...p, intent }
 }
@@ -1211,7 +1284,7 @@ const frameOf = (p: ProjectLike, id: Id) => p.items.find((o) => same(o.id, id) &
 const readView = (p: ProjectLike): Intent =>
   isCanonical(p.intent)
     ? p.intent
-    : isFutureIntent(p.intent)
+    : isOpaqueIntent(p.intent)
       ? normalizeIntent(p.intent)
       : normalizeIntent(p.intent, p.items)
 const aims = (o: Entity | Annotation, id: Id) =>
@@ -1259,7 +1332,7 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
  * arrives in a later milestone return no edges yet; names and shape are fixed. */
 export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
   let intent = readView(p)
-  if (!isFutureIntent(p.intent))
+  if (!isOpaqueIntent(p.intent))
     try {
       intent = ensureScreens({ ...p, intent })
     } catch {
@@ -1281,9 +1354,15 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
     if (data) e.data = data
     out.push(e)
   }
-  if (want('contains'))
-    for (const f of frames)
-      for (const o of p.items) if (inFrame(o, f)) push('contains', screen(f.id), layer(o.id))
+  if (want('contains')) {
+    // Each layer belongs to the smallest frame holding its centre as drawn,
+    // rotation included. A nested frame belongs to its parent like any layer.
+    const owners = ownership(p.items)
+    for (const o of p.items) {
+      const f = owners.get(o)
+      if (f) push('contains', screen(f.id), layer(o.id))
+    }
+  }
   if (want('navigates_to')) {
     const links = new Map<string, { items: string[]; transitions: string[] }>()
     for (const o of p.items) {
@@ -1311,13 +1390,16 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
   if (want('variant_of')) {
     // Never report a cycle, even from intent that skipped a boundary.
     const cyclic = variantCycles(intent.screens)
+    const roles = screenRole(p, intent)
     for (const [key, s] of Object.entries(intent.screens))
-      if (s.variantOf && live.has(key) && live.has(s.variantOf) && !cyclic.has(key))
+      if (s.variantOf && roles.screen(key) && roles.screen(s.variantOf) && !cyclic.has(key))
         push('variant_of', screen(key), screen(s.variantOf))
   }
+  const roles = screenRole(p, intent)
   if (want('targets') || want('protects'))
     for (const a of intent.annotations) {
-      if (!a || a.orphaned || !live.has(String(a.screen))) continue
+      // Annotations on a frame used as a reference are dormant, not deleted.
+      if (!a || a.orphaned || !roles.screen(String(a.screen))) continue
       const from: End = a.code
         ? { kind: 'annotation', id: String(a.id), code: a.code }
         : { kind: 'annotation', id: String(a.id) }
@@ -1335,23 +1417,20 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
   if (want('references')) {
     const refs = new Map(intent.references.map((r) => [r.id, r]))
     const notes = new Map(intent.annotations.map((a) => [a.id, a]))
-    const frameIds = new Set(frames.map((f) => String(f.id)))
-    for (const l of intent.links) {
-      const r = refs.get(l.ref)
-      if (!r || r.orphaned) continue
+    for (const e of effectiveLinks(p, intent)) {
+      const r = refs.get(e.link.ref)!
       let to: End
-      if (l.target.kind === 'screen') {
-        if (!frameIds.has(l.target.id)) continue
-        to = screen(l.target.id)
-      } else if (l.target.kind === 'annotation') {
-        const a = notes.get(l.target.id)
-        if (!a || a.orphaned || !frameIds.has(a.screen)) continue
+      if (e.target.kind === 'screen') to = screen(e.target.id)
+      else if (e.target.kind === 'annotation') {
+        const a = notes.get(e.target.id)!
         to = a.code ? { kind: 'annotation', id: a.id, code: a.code } : { kind: 'annotation', id: a.id }
-      } else to = { kind: l.target.kind, id: l.target.id }
+      } else to = { kind: e.target.kind, id: e.target.id }
       const from: End = r.code
         ? { kind: 'reference', id: r.id, code: r.code }
         : { kind: 'reference', id: r.id }
+      const l = e.link
       const data: Record<string, unknown> = { link: l.id, item: r.item, adopt: [...l.adopt], scope: l.scope }
+      if (e.via) data.via = e.via
       if (r.crop) data.crop = [...r.crop]
       push('references', from, to, data)
     }
@@ -1745,8 +1824,16 @@ export function addLink(
     id?: string
   },
 ): [Link, Intent] {
-  if (!intent.references.some((r) => r.id === fields.ref)) throw new Error('Unknown reference.')
+  if (!intent.references.some((r) => r.id === fields.ref && !r.orphaned))
+    throw new Error('Unknown reference.')
   const l = cleanLink({ ...fields, id: fields.id || uid() })
+  // The target must exist now: a live screen record or a live annotation.
+  if (l.target.kind === 'component' || l.target.kind === 'state')
+    throw new Error('Component and state links arrive in a later version.')
+  if (l.target.kind === 'screen' && (!intent.screens[l.target.id] || intent.screens[l.target.id].deleted))
+    throw new Error('That screen no longer exists.')
+  if (l.target.kind === 'annotation' && !intent.annotations.some((a) => a.id === l.target.id && !a.orphaned))
+    throw new Error('That annotation no longer exists.')
   if (!l.target.id) throw new Error('Choose a target to link to.')
   const same = intent.links.find((o) => linkKey(o) === linkKey(l))
   if (same) return [same, intent]
@@ -1786,22 +1873,121 @@ export type Applied =
  * within budget and would re-import. The editor's commit path, every lifecycle
  * helper's caller and later the MCP server and browser extension use it. */
 export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) => Intent)): Applied {
+  const refuse = (message: string): Applied => ({ ok: false, reason: 'invalid', message })
   try {
+    if (isOpaqueIntent(project.intent))
+      return refuse('This sketch keeps intent from another version of Crackup, which is read-only here.')
     const current = isCanonical(project.intent)
       ? project.intent
       : normalizeIntent(project.intent, project.items)
     const proposed = typeof next === 'function' ? next(current) : next
     const intent = ensureScreens({ ...project, intent: proposed })
     if (intentCost(intent) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
+    // Exactly the import rule: the boundary validation, the generic data checks,
+    // then canonicalization, which must not drop a record the edit kept.
     if (!validIntent(intent, project.items))
-      return {
-        ok: false,
-        reason: 'invalid',
-        message: 'This change would make the sketch unreadable, so it was not applied.',
-      }
-    return { ok: true, intent }
+      return refuse('This change would make the sketch unreadable, so it was not applied.')
+    try {
+      checkIntentData(intent)
+    } catch {
+      return refuse('This change would make the sketch unreadable, so it was not applied.')
+    }
+    const saved = normalizeIntent(intent, project.items)
+    for (const k of ['annotations', 'references', 'links'] as const)
+      if (saved[k].length !== intent[k].length)
+        return refuse('Something this change refers to no longer exists, so it was not applied.')
+    if (intentCost(saved) > limits.total) return { ok: false, reason: 'budget', message: budget().message }
+    return { ok: true, intent: saved }
   } catch (error) {
     const e = error as Error
     return { ok: false, reason: e.name === 'IntentCapacity' ? 'budget' : 'error', message: e.message }
   }
+}
+
+/** Each layer's owner: the smallest frame holding its centre as drawn. Frames
+ * can own frames, but never themselves or a frame at least as large. */
+export function ownership(items: Item[]): Map<Item, Item> {
+  const frames = items.filter((o) => o.type === 'frame').sort((a, b) => a.w * a.h - b.w * b.h)
+  const out = new Map<Item, Item>()
+  for (const o of items)
+    for (const f of frames) {
+      if (f === o || (o.type === 'frame' && f.w * f.h <= o.w * o.h)) continue
+      if (insideLocal(toLocal(middle(o), f), f)) {
+        out.set(o, f)
+        break
+      }
+    }
+  return out
+}
+
+/** Which frames are screens. A frame with a live reference is a reference, not
+ * a screen: its annotations and inbound links stay stored but are dormant. */
+export function screenRole(p: ProjectLike, intent: Intent) {
+  const frames = new Set(p.items.filter((o) => o.type === 'frame').map((o) => String(o.id)))
+  const refs = new Set(intent.references.filter((r) => !r.orphaned).map((r) => r.item))
+  return { screen: (id: string) => frames.has(id) && !refs.has(id), frames, refs }
+}
+
+/** Variants of a screen, through variantOf, transitively and without cycles. */
+export function variantsOf(p: ProjectLike, intent: Intent, screenId: string): string[] {
+  const roles = screenRole(p, intent)
+  const back = new Map<string, string[]>()
+  for (const [k, s] of Object.entries(intent.screens))
+    if (s.variantOf && roles.screen(k)) {
+      if (!back.has(s.variantOf)) back.set(s.variantOf, [])
+      back.get(s.variantOf)!.push(k)
+    }
+  const out: string[] = [],
+    seen = new Set([screenId]),
+    stack = [screenId]
+  while (stack.length)
+    for (const k of back.get(stack.pop()!) || [])
+      if (!seen.has(k)) {
+        seen.add(k)
+        out.push(k)
+        stack.push(k)
+      }
+  return out.sort()
+}
+
+export interface Effective {
+  link: Link
+  target: Link['target']
+  /** Set when the link reaches this target through variant scope: the screen it names. */
+  via?: string
+}
+/** Links as they apply: live references only, live screen and annotation
+ * targets only (never reference frames), and variant scope expanded to every
+ * variant screen. A direct link wins over an inherited one for the same pair. */
+export function effectiveLinks(p: ProjectLike, intent: Intent): Effective[] {
+  const roles = screenRole(p, intent)
+  const live = new Set(intent.references.filter((r) => !r.orphaned).map((r) => r.id))
+  const notes = new Map(intent.annotations.map((a) => [a.id, a]))
+  const out: Effective[] = [],
+    direct = new Set<string>(),
+    inherited: Effective[] = []
+  const key = (ref: string, t: Link['target']) => ref + '\n' + t.kind + '\n' + t.id
+  for (const l of intent.links) {
+    if (!live.has(l.ref)) continue
+    const t = l.target
+    if (t.kind === 'screen') {
+      if (!roles.screen(t.id)) continue
+      if (l.scope === 'variants')
+        for (const v of variantsOf(p, intent, t.id))
+          inherited.push({ link: l, target: { kind: 'screen', id: v }, via: t.id })
+    } else if (t.kind === 'annotation') {
+      const a = notes.get(t.id)
+      if (!a || a.orphaned || !roles.screen(a.screen)) continue
+    }
+    direct.add(key(l.ref, t))
+    out.push({ link: l, target: t })
+  }
+  const added = new Set<string>()
+  for (const e of inherited) {
+    const k = key(e.link.ref, e.target)
+    if (direct.has(k) || added.has(k)) continue
+    added.add(k)
+    out.push(e)
+  }
+  return out
 }

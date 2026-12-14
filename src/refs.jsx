@@ -10,6 +10,8 @@ import {
   traits,
   limits,
   sourceProblem,
+  sourceHost,
+  effectiveLinks,
   setReference,
   removeReference,
   markReference,
@@ -36,13 +38,8 @@ const kindNames = {
   rule: 'Rule',
   code: 'Code',
 }
-export const domainOf = (src) => {
-  try {
-    return new URL(src).hostname
-  } catch {
-    return ''
-  }
-}
+// The host exactly as parsed from the stored, normalized source.
+export const domainOf = (src) => sourceHost(src)
 
 // Where a connector lands: the top centre of a screen, or an annotation's corner.
 function endOf(e, t, frames) {
@@ -105,8 +102,15 @@ const Mark = memo(function Mark({ r, o, z, interactive, ends }) {
           data-ref-crop={r.id}
         />
       )}
-      {ends.map(([id, to, x, y]) => (
-        <g key={id} data-link={id} data-link-ref={r.id} data-link-to={to} className="ref-link">
+      {ends.map(([id, to, x, y, inherited]) => (
+        <g
+          key={id}
+          data-link={id.split('@')[0]}
+          data-link-ref={r.id}
+          data-link-to={to}
+          data-inherited={inherited ? '' : undefined}
+          className="ref-link"
+        >
           <path
             d={`M${hx} ${hy} C${(hx + x) / 2} ${hy} ${(hx + x) / 2} ${y} ${x} ${y}`}
             fill="none"
@@ -180,16 +184,28 @@ export function RefLayer({ E: e, display }) {
     r.x <= view.x + view.w && r.x + r.w >= view.x && r.y <= view.y + view.h && r.y + r.h >= view.y
   const halos = new Set()
   const marks = []
-  const pair = new Map(e.intent.links.map((l) => [l.ref + '\n' + l.target.id, l.id]))
+  // Effective links: live targets only, variant scope applied. Each connector
+  // carries its own link ID and a typed target key ('screen:a', 'annotation:a').
+  const byRef = new Map()
+  for (const x of effectiveLinks({ ...e.project, intent: e.intent }, e.intent)) {
+    if (!byRef.has(x.link.ref)) byRef.set(x.link.ref, [])
+    byRef.get(x.link.ref).push(x)
+  }
   for (const r of e.intent.references) {
     const o = !r.orphaned && layers.get(r.item)
     if (!o || o.hidden) continue
     const ends = []
-    for (const t of e.linkIndex.byRef.get(r.id) || []) {
-      const p = endOf(e, t, frames)
+    for (const x of byRef.get(r.id) || []) {
+      const p = endOf(e, x.target, frames)
       if (!p) continue
-      if (t.kind === 'screen') halos.add(t.id)
-      ends.push([pair.get(r.id + '\n' + t.id) || t.id, t.id, p.x, p.y])
+      if (x.target.kind === 'screen') halos.add(x.target.id)
+      ends.push([
+        x.link.id + (x.via ? '@' + x.target.id : ''),
+        x.target.kind + ':' + x.target.id,
+        p.x,
+        p.y,
+        x.via ? 1 : 0,
+      ])
     }
     const b = worldBounds(o)
     if (!seen(b) && !ends.some(([, , x, y]) => seen({ x, y, w: 0, h: 0 }))) continue
@@ -278,7 +294,8 @@ export function LinkBar({ E: e }) {
     document.addEventListener('pointerdown', away, true)
     return () => {
       document.removeEventListener('pointerdown', away, true)
-      const prior = before.current
+      // Back to the control that opened the popover, even where a click did not focus it.
+      const prior = d.opener?.isConnected ? d.opener : before.current
       if (prior && prior !== document.body && prior.isConnected) prior.focus?.({ preventScroll: true })
     }
   }, [])
@@ -326,7 +343,13 @@ export function LinkBar({ E: e }) {
           ev.preventDefault()
           ev.stopPropagation()
           e.cancelLink()
-        } else if (ev.key === 'Enter' && !ev.nativeEvent.isComposing && ev.target.tagName !== 'SELECT') {
+        } else if (
+          ev.key === 'Enter' &&
+          !ev.nativeEvent.isComposing &&
+          ev.target.tagName !== 'SELECT' &&
+          // Other buttons, such as Cancel, keep their own activation.
+          !(ev.target.tagName === 'BUTTON' && !ev.target.classList.contains('chip'))
+        ) {
           ev.preventDefault()
           ev.stopPropagation()
           dirty.current = true
@@ -342,13 +365,17 @@ export function LinkBar({ E: e }) {
         {sentence}
       </p>
       <div className="link-bar-row">
-        <label>
-          Apply to
-          <select value={d.scope} onChange={(ev) => set({ scope: ev.target.value })}>
-            <option value="target">This target</option>
-            <option value="variants">It and its variants</option>
-          </select>
-        </label>
+        {d.target.kind === 'screen' ? (
+          <label>
+            Apply to
+            <select value={d.scope} onChange={(ev) => set({ scope: ev.target.value })}>
+              <option value="target">This screen</option>
+              <option value="variants">It and its variants</option>
+            </select>
+          </label>
+        ) : (
+          <span className="link-bar-spacer" />
+        )}
         <button
           type="button"
           className="note-keep"
@@ -405,7 +432,7 @@ function LinkTo({ E: e, r }) {
       <ul>
         {shown.map((t) => (
           <li key={t.target.kind + t.target.id}>
-            <Button className="row" onClick={() => e.openLink(r.id, t.target)}>
+            <Button className="row" onClick={(ev) => e.openLink(r.id, t.target, undefined, ev.currentTarget)}>
               <span>{t.label}</span>
             </Button>
           </li>
@@ -537,7 +564,7 @@ export function ReferenceSection({ E: e, o }) {
                   .map((x) => e.intent.references.find((o) => o.id === x)?.code)
                   .join(', ')}
                 {c.kind === 'contained' &&
-                  (c.specific === l.id
+                  (c.specific?.includes(l.id)
                     ? ' (this link is more specific)'
                     : ' (the annotation link is more specific)')}
               </span>
@@ -564,8 +591,12 @@ export function ReferenceSection({ E: e, o }) {
 export function LinkedReferences({ E: e, target }) {
   if (!e.intent) return null
   const p = { ...e.project, intent: e.intent }
-  const links = e.intent.links.filter((l) => l.target.kind === target.kind && l.target.id === target.id)
+  const reach = effectiveLinks(p, e.intent).filter(
+    (x) => x.target.kind === target.kind && x.target.id === target.id,
+  )
+  const links = reach.map((x) => x.link)
   if (!links.length) return null
+  const via = new Map(reach.filter((x) => x.via).map((x) => [x.link.id, x.via]))
   const conflicts = linkConflicts(p).filter((c) => c.target.kind === target.kind && c.target.id === target.id)
   return (
     <div className="linked-refs">
@@ -583,6 +614,9 @@ export function LinkedReferences({ E: e, target }) {
           onPointerEnter={() => e.highlight('ref', l.ref)}
           onPointerLeave={() => e.highlight(null)}
         >
+          {via.has(l.id) && (
+            <>Inherited from {targetLabel(p, { kind: 'screen', id: via.get(l.id) }, e.intent)}: </>
+          )}
           {describeLink(p, l)}
         </p>
       ))}

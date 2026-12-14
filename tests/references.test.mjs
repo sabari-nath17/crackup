@@ -208,7 +208,7 @@ test('schema 3 migrates loose v2 references into references and links', () => {
   }
   const m = migrateIntent(v2)
   assert.equal(m.schemaVersion, 3)
-  assert.deepEqual(m.links, [{ ref: 'old', target: { kind: 'screen', id: 's1' } }])
+  assert.deepEqual(m.links, [{ id: 'link-1', ref: 'old', target: { kind: 'screen', id: 's1' } }])
   const list = items()
   assert.ok(validIntent(v2, list))
   const p = canonicalProject(validateProject(base(list, v2)))
@@ -321,7 +321,7 @@ test('the references edge is typed, carries traits and is deterministic', () => 
   assert.deepEqual(
     e.map((x) => [x.from, x.fromCode, x.toKind, x.toCode, x.data.adopt, x.data.scope]),
     [
-      [r1.id, 'REF-001', 'annotation', 'ANN-001', ['spacing', 'motion'], 'variants'],
+      [r1.id, 'REF-001', 'annotation', 'ANN-001', ['spacing', 'motion'], 'target'],
       [r2.id, 'REF-002', 'screen', 'SCR-001', ['colors'], 'target'],
     ].sort((x, y) => (x[0] < y[0] ? -1 : 1)),
   )
@@ -371,7 +371,7 @@ test('describeLink covers every class of sentence', () => {
   )
   assert.equal(
     say({ adopt: ['colors'], scope: 'variants', note: 'Ignore the logo.' }),
-    'Adopt colors from REF-001 Stripe. Preserve all other properties of SCR-001 Frame s1. Apply this to its variants too. Note: Ignore the logo.',
+    'Adopt colors from REF-001 Stripe. Preserve all other properties of SCR-001 Frame s1. This will also apply to its variants, which it has none of yet. Note: Ignore the logo.',
   )
   // Annotation targets, cropped references, untitled and missing references.
   const cropped = setReference(intent, r1.id, { crop: [0, 0, 0.5, 0.5], title: '' })
@@ -418,7 +418,7 @@ test('linkConflicts finds shared traits on a target and across containment', () 
   assert.deepEqual(
     c.map((x) => [x.target.kind, x.trait, x.kind, x.specific]),
     [
-      ['annotation', 'motion', 'contained', inner.id],
+      ['annotation', 'motion', 'contained', [inner.id]],
       ['screen', 'layout', 'same', undefined],
     ],
   )
@@ -488,4 +488,332 @@ test('duplicating a screen copies links into it and its annotations', () => {
   assert.ok(next.links.some((l) => l.target.id === 's3' && l.adopt[0] === 'layout'))
   assert.ok(next.links.some((l) => l.target.id === copy.id && l.adopt[0] === 'motion'))
   assert.equal(new Set(next.links.map((l) => l.id)).size, 4)
+})
+
+// M3 review fixes.
+const legacyLayer = () => [
+  frame('base'),
+  frame('variant', 450),
+  frame('third', 900),
+  img('shot', 1400, { src: png }),
+  img('shot2', 1800, { src: png }),
+]
+function variantFixture() {
+  const layer = legacyLayer()
+  let i = ensureScreens(base(layer))
+  i = setScreen(i, 'variant', { variantOf: 'base' })
+  i = setScreen(i, 'third', { variantOf: 'variant' })
+  let r1, r2, n, v
+  ;[r1, i] = markReference(i, 'shot', { id: 'r1' })
+  ;[r2, i] = markReference(i, 'shot2', { id: 'r2' })
+  ;[n, i] = addAnnotation(i, { id: 'note', screen: 'variant' })
+  ;[v, i] = addLink(i, {
+    id: 'v',
+    ref: 'r1',
+    target: { kind: 'screen', id: 'base' },
+    scope: 'variants',
+    adopt: ['motion', 'layout'],
+  })
+  ;[, i] = addLink(i, { id: 'd', ref: 'r2', target: { kind: 'screen', id: 'variant' }, adopt: ['layout'] })
+  ;[, i] = addLink(i, { id: 'n', ref: 'r2', target: { kind: 'annotation', id: n.id }, adopt: ['motion'] })
+  return { layer, intent: i, v, n }
+}
+
+test('1: what the guard accepts survives export, import and cloud, for every target kind', async () => {
+  const { createCode, exchange } = await import('../src/cloud.js')
+  const { list, intent, r1, a } = setup()
+  const p = base(list, intent)
+  const step = (i, target) =>
+    applyIntent(base(list, i), (x) => addLink(x, { ref: r1.id, target, adopt: ['layout'] })[1])
+  let res = step(intent, { kind: 'screen', id: 's1' })
+  assert.equal(res.ok, true)
+  res = step(res.intent, { kind: 'annotation', id: a.id })
+  assert.equal(res.ok, true)
+  // A deleted screen keeps its tombstone link through the boundary.
+  const gone = list.filter((o) => o.id !== 's2')
+  const [, toS2] = addLink(res.intent, { ref: r1.id, target: { kind: 'screen', id: 's2' } })
+  res = applyIntent(base(gone, toS2), (x) => x)
+  assert.equal(res.ok, true)
+  const saved = base(gone, res.intent)
+  const back = await readProject(new Blob([JSON.stringify(saved)]))
+  assert.deepEqual(back.intent, res.intent)
+  let sealed
+  globalThis.fetch = async (_, { method, body }) =>
+    method === 'PUT'
+      ? ((sealed = body), new Response(null, { status: 204, headers: { 'X-Revision': '1' } }))
+      : new Response(sealed, { headers: { 'X-Revision': '1' } })
+  const code = createCode()
+  await exchange({ code }, 'PUT', [back])
+  assert.deepEqual((await exchange({ code }, 'GET')).projects[0].intent, res.intent)
+  assert.equal(res.intent.links.length, 3)
+  // Reserved kinds and dead endpoints are refused, never accepted then dropped.
+  assert.throws(
+    () => addLink(intent, { ref: r1.id, target: { kind: 'component', id: 'btn' } }),
+    /later version/,
+  )
+  assert.throws(
+    () => addLink(intent, { ref: r1.id, target: { kind: 'annotation', id: 'gone' } }),
+    /no longer exists/,
+  )
+  const stale = {
+    ...intent,
+    links: [
+      { id: 'lost', ref: r1.id, target: { kind: 'annotation', id: 'gone' }, adopt: [], scope: 'target' },
+    ],
+  }
+  assert.deepEqual([applyIntent(p, stale).ok, applyIntent(p, stale).reason], [false, 'invalid'])
+  // The generic data rule is the import rule: a reserved key is refused here too.
+  assert.equal(applyIntent(p, { ...intent, widget: { href: 'https://example.test' } }).ok, false)
+  // Opaque newer intent is never mutated.
+  const future = base(list, { schemaVersion: 4, references: [{ id: 'f', title: { plain: 'kept' } }] })
+  assert.equal(applyIntent(future, (x) => x).ok, false)
+})
+
+test('2: the v2 migration keeps every relationship, deterministically', async () => {
+  const layer = legacyLayer()
+  const legacy = {
+    schemaVersion: 2,
+    references: [
+      { code: 'REF-001', target: 'base' },
+      { id: 'ref-1', code: 'REF-002', target: 'variant' },
+    ],
+  }
+  const once = await readProject(new Blob([JSON.stringify(base(layer, legacy))]))
+  const twice = await readProject(new Blob([JSON.stringify(base(layer, legacy))]))
+  const refs = once.intent.references
+  assert.deepEqual(
+    refs.map((r) => [r.code, r.id]),
+    [
+      ['REF-001', 'ref-2'],
+      ['REF-002', 'ref-1'],
+    ],
+  )
+  const owner = (l) => refs.find((r) => r.id === l.ref).code
+  assert.deepEqual(once.intent.links.map((l) => [owner(l), l.target.id]).sort(), [
+    ['REF-001', 'base'],
+    ['REF-002', 'variant'],
+  ])
+  assert.deepEqual(twice.intent, once.intent)
+  // Too many relationships to upgrade: the file stays readable and untouched.
+  const many = Array.from({ length: 1000 }, (_, i) => ({
+    id: 'legacy' + i,
+    targets: Array.from({ length: 21 }, (_, k) => 's' + k),
+  }))
+  const frames = Array.from({ length: 21 }, (_, i) => frame('s' + i, i * 450))
+  const big = base(frames, { schemaVersion: 2, references: many })
+  const read = await readProject(new Blob([JSON.stringify(big)]))
+  assert.deepEqual(read.intent, big.intent)
+  const { isOpaqueIntent } = await import('../src/intent.ts')
+  assert.equal(isOpaqueIntent(read.intent), true)
+  assert.equal(applyIntent(read, (x) => x).ok, false)
+  // A v2 extension named links is preserved under another name.
+  const ext = await readProject(
+    new Blob([JSON.stringify(base(layer, { schemaVersion: 2, links: { old: true }, references: [] }))]),
+  )
+  assert.deepEqual([ext.intent.v2links, ext.intent.links], [{ old: true }, []])
+})
+
+test('4: variant scope reaches every variant in edges, focus, conflicts and the sentence', () => {
+  const { layer, intent, v, n } = variantFixture()
+  const p = base(layer, intent)
+  const e = edges(p, { type: 'references', from: 'r1' })
+  assert.deepEqual(
+    e.map((x) => [x.to, x.data.via]),
+    [
+      ['base', undefined],
+      ['third', 'base'],
+      ['variant', 'base'],
+    ],
+  )
+  assert.ok(focusSet(p, 'variant').references.has('r1'))
+  assert.ok(focusSet(p, 'third').references.has('r1'))
+  const c = linkConflicts(p).map((x) => [x.target.kind, x.target.id, x.trait, x.kind])
+  assert.deepEqual(c, [
+    ['annotation', n.id, 'motion', 'contained'],
+    ['screen', 'variant', 'layout', 'same'],
+  ])
+  assert.equal(
+    describeLink(p, v),
+    'Adopt layout and motion from REF-001 Shot shot. Preserve all other properties of SCR-001 Frame base. This also applies to its variants SCR-002 Frame variant and SCR-003 Frame third.',
+  )
+  // Without variant scope nothing propagates.
+  const plain = setLink(intent, 'v', { scope: 'target' })
+  assert.deepEqual(
+    edges(base(layer, plain), { type: 'references', from: 'r1' }).map((x) => x.to),
+    ['base'],
+  )
+  // Variant scope is for screens only.
+  assert.equal(
+    addLink(intent, { ref: 'r1', target: { kind: 'annotation', id: n.id }, scope: 'variants' })[0].scope,
+    'target',
+  )
+})
+
+test('5: focus and the graph use rotated ownership and the reference role', () => {
+  const rect = (id, more) => ({
+    id,
+    type: 'rect',
+    name: id,
+    x: 20,
+    y: 20,
+    w: 20,
+    h: 20,
+    fill: '#222222',
+    ...more,
+  })
+  const items = [
+    frame('rot', 0, { rotation: 90 }),
+    frame('nested', 50, { y: 100, w: 150, h: 450 }),
+    rect('in-wing', { x: 490, y: 300 }),
+    rect('outside', { x: 300, y: 90 }),
+    rect('in-nested', { x: 100, y: 300 }),
+  ]
+  const f = focusSet(base(items), 'rot')
+  assert.deepEqual([...f.items].sort(), ['in-nested', 'in-wing', 'nested', 'rot'])
+  assert.deepEqual([...focusSet(base(items), 'nested').items].sort(), ['in-nested', 'nested'])
+  // A screen marked as a reference: its annotations and inbound links go dormant.
+  const { layer, intent } = variantFixture()
+  const [, converted] = markReference(intent, 'variant', { id: 'new-ref' })
+  const p = base(layer, converted)
+  assert.deepEqual(
+    edges(p, { type: 'references' }).filter((e) => e.to === 'variant' || e.to === 'note'),
+    [],
+  )
+  assert.deepEqual(edges(p, { type: 'targets', to: 'variant' }), [])
+  assert.equal(focusSet(p, 'variant').items.size, 0)
+  // Records stay for undo and role restoration.
+  assert.equal(converted.links.length, intent.links.length)
+  const back = removeReference(converted, 'new-ref')
+  assert.ok(edges(base(layer, back), { type: 'targets', to: 'variant' }).length > 0)
+})
+
+test('7: link lookups are keyed by kind and ID', async () => {
+  const { linkIndex } = await import('../src/references.ts')
+  const items = [frame('a'), img('i1', 1000, { src: png })]
+  let i = ensureScreens(base(items))
+  let r
+  ;[r, i] = markReference(i, 'i1')
+  ;[, i] = addAnnotation(i, { id: 'a', screen: 'a' })
+  ;[, i] = addLink(i, { ref: r.id, target: { kind: 'screen', id: 'a' }, adopt: ['layout'] })
+  ;[, i] = addLink(i, { ref: r.id, target: { kind: 'annotation', id: 'a' }, adopt: ['motion'] })
+  const idx = linkIndex(base(items, i), i)
+  assert.deepEqual([...idx.byTarget.keys()].sort(), ['annotation:a', 'screen:a'])
+  assert.deepEqual(
+    idx.byRef
+      .get(r.id)
+      .map((t) => t.kind)
+      .sort(),
+    ['annotation', 'screen'],
+  )
+})
+
+test('8: sources are absolute http(s) URLs with a host, stored normalized', async () => {
+  const { sourceHost, normalSource } = await import('../src/intent.ts')
+  for (const bad of [
+    'http:example.test',
+    'https:example.test',
+    'https:/example.test',
+    'https://example.test/a b',
+    'https://example.test/a\u0085b',
+    'https://example.test/a​b',
+    'https://example.test/a b',
+    '//example.test',
+  ])
+    assert.notEqual(sourceProblem(bad), '', JSON.stringify(bad))
+  assert.equal(normalSource('HTTPS://Example.TEST:443/a'), 'https://example.test/a')
+  assert.equal(sourceHost('http://example.test:8080/x'), 'example.test:8080')
+  assert.equal(sourceHost('https://bücher.example/'), 'xn--bcher-kva.example')
+  const { list, intent, r1 } = setup()
+  const s = setReference(intent, r1.id, { source: 'HTTPS://Stripe.com/Pricing' })
+  assert.equal(s.references[0].source, 'https://stripe.com/Pricing')
+  // Import normalizes older stored spellings too.
+  const raw = {
+    ...intent,
+    references: [{ ...intent.references[0], source: 'HTTPS://STRIPE.COM' }, intent.references[1]],
+  }
+  assert.equal(canonicalProject(base(list, raw)).intent.references[0].source, 'https://stripe.com/')
+})
+
+test('9: conflicts ignore dead targets and stay linear on dense projects', () => {
+  const { layer, intent } = variantFixture()
+  const [, extra] = addLink(intent, {
+    id: 'x',
+    ref: 'r1',
+    target: { kind: 'screen', id: 'variant' },
+    adopt: ['layout'],
+  })
+  const gone = layer.filter((o) => o.id !== 'variant')
+  assert.deepEqual(linkConflicts(base(gone, ensureScreens(base(gone, extra)))), [])
+  // Codex's fixture: 36 references on a screen and two annotations, all traits.
+  const refs = Array.from({ length: 36 }, (_, i) => ({
+    id: 'd' + i,
+    code: 'REF-' + String(i + 1).padStart(3, '0'),
+    item: 'm' + i,
+    kind: 'image',
+    title: '',
+    created: 0,
+    updated: 0,
+  }))
+  const notes = [0, 1].map((i) => ({
+    id: 'a' + i,
+    code: 'ANN-00' + (i + 1),
+    screen: 'base',
+    region: [0, 0, 1, 1],
+    action: 'Change',
+    text: '',
+    strict: false,
+    priority: 'normal',
+    status: 'open',
+    affects: [],
+    protects: [],
+    protectedProperties: [],
+    ink: [],
+    created: 0,
+    updated: 0,
+  }))
+  const targetsOf = [{ kind: 'screen', id: 'base' }, ...notes.map((n) => ({ kind: 'annotation', id: n.id }))]
+  const links = refs.flatMap((r) =>
+    targetsOf.map((target, i) => ({
+      id: r.id + 'l' + i,
+      ref: r.id,
+      target,
+      adopt: [...traits],
+      scope: 'target',
+    })),
+  )
+  const dense = base([frame('base'), ...refs.map((r) => img(r.item, 1000, { src: png }))], {
+    ...emptyIntent(),
+    references: refs,
+    annotations: notes,
+    links,
+  })
+  const c = linkConflicts(dense)
+  assert.equal(c.length, 3 * 12 + 2 * 12)
+  // 500 references and 2,000 links with every trait, in well under a second.
+  const R = Array.from({ length: 500 }, (_, i) => ({
+    id: 'q' + i,
+    code: 'REF-' + String(i + 1).padStart(3, '0'),
+    item: 'n' + i,
+    kind: 'image',
+    title: '',
+    created: 0,
+    updated: 0,
+  }))
+  const S = Array.from({ length: 50 }, (_, i) => frame('s' + i, i * 450))
+  const L = Array.from({ length: 2000 }, (_, i) => ({
+    id: 'L' + i,
+    ref: 'q' + (i % 500),
+    target: { kind: 'screen', id: 's' + ((Math.floor(i / 500) * 13 + i) % 50) },
+    adopt: [...traits],
+    scope: 'target',
+  }))
+  const big = base([...S, ...R.map((r) => img(r.item, 30000, { src: png }))], {
+    ...emptyIntent(),
+    references: R,
+    links: L,
+  })
+  const t = performance.now()
+  const out = linkConflicts(big)
+  assert.ok(performance.now() - t < 1000, 'took ' + (performance.now() - t))
+  assert.ok(out.length <= 50 * 12)
 })

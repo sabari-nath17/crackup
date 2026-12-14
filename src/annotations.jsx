@@ -174,7 +174,8 @@ export function NoteLayer({ E: e, display, ghost }) {
   const draft = e.draft && frames.get(e.draft.screen)
   const shapes = []
   for (const a of e.intent.annotations) {
-    const f = !a.orphaned && frames.get(a.screen)
+    // Annotations on a frame used as a reference are dormant and not drawn.
+    const f = !a.orphaned && !e.refByItem?.has(a.screen) && frames.get(a.screen)
     if (!f) continue
     const selected = e.note === a.id
     const live = ghost?.note?.id === a.id ? ghost.note.region : null

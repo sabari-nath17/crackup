@@ -1,4 +1,6 @@
 import { validIntent, canonicalProject } from './intent.ts'
+import { reservedKeys, requireValid, checkData, checkImage, isRaster, checkIntentData } from './safeData.js'
+export { isRaster }
 const backupKey = 'crackup.projects.v1'
 const recoveryKey = 'crackup.pending.v1'
 let recovered
@@ -201,81 +203,12 @@ export function downloadProject(project) {
 }
 
 const itemTypes = new Set(['frame', 'rect', 'ellipse', 'line', 'arrow', 'text', 'image', 'icon', 'ink'])
-const reservedKeys = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'dangerouslySetInnerHTML',
-  'srcDoc',
-  'href',
-  'xlinkHref',
-])
 const fileLimit = 100 * 1024 * 1024
-// Shown only as React text or form values, never as attributes or CSS.
-const plainText = new Set(['text', 'name', 'src'])
-
-function requireValid(condition) {
-  if (!condition) throw new Error('Invalid or unsupported Crackup project.')
-}
-
 function validId(id) {
   return (
     Number.isSafeInteger(id) ||
     (typeof id === 'string' && /^[\w.-]{1,128}$/.test(id) && !reservedKeys.has(id))
   )
-}
-
-// Preserve editor-specific metadata, but never pass through prototype setters,
-// raw HTML, unbounded nesting, non-finite numbers, or external paint servers.
-// Names and text are plain strings for React text nodes, never HTML.
-function checkData(value, depth = 0) {
-  requireValid(depth <= 20)
-  if (Array.isArray(value)) {
-    for (const child of value) checkData(child, depth + 1)
-  } else if (value && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value)) {
-      requireValid(!reservedKeys.has(key))
-      if (key === 'src') {
-        requireValid(value.type === 'image')
-        checkImage(child)
-      }
-      if (typeof child === 'string' && !plainText.has(key)) {
-        requireValid(!/url\s*\(|javascript\s*:/i.test(child))
-      }
-      checkData(child, depth + 1)
-    }
-  } else if (typeof value === 'number') {
-    requireValid(Number.isFinite(value))
-  }
-}
-
-// Require both a raster MIME type and matching magic bytes. In particular, a
-// base64 SVG must not become importable by changing its declared media type.
-export function isRaster(src) {
-  try {
-    checkImage(src)
-    return true
-  } catch {
-    return false
-  }
-}
-function checkImage(src) {
-  requireValid(typeof src === 'string')
-  const match = /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.exec(src)
-  requireValid(match)
-  const encoded = src.slice(match[0].length)
-  requireValid(encoded.length >= 16 && encoded.length % 4 === 0 && /^[a-z0-9+/]+={0,2}$/i.test(encoded))
-  const header = atob(encoded.slice(0, 16))
-  const signatures = {
-    png: /^\x89PNG\r\n\x1a\n/,
-    jpg: /^\xff\xd8\xff/,
-    jpeg: /^\xff\xd8\xff/,
-    gif: /^GIF8[79]a/,
-    webp: /^RIFF[\s\S]{4}WEBP/,
-    bmp: /^BM/,
-    avif: /^[\s\S]{4}ftypavi[fs]/,
-  }
-  requireValid(signatures[match[1].toLowerCase()].test(header))
 }
 
 /** Accept a single project, up to 100 MiB and 20,000 items. Validate its
@@ -392,42 +325,9 @@ export function validateProject(project) {
 
 // Same guards as checkData, except that screen routes and notes are plain text
 // shown only in form fields, so CSS-like words are allowed there and nowhere else.
-// Plain-text fields of supported records: shown only in form fields and React
-// text nodes, never as markup, attributes or CSS. Each is a string when present.
-const plainFields = { annotations: { 2: ['text'], 3: ['text'] }, references: { 3: ['title'] }, links: { 3: ['note'] } }
 function checkIntent(intent, items) {
   requireValid(validIntent(intent, items))
-  const { screens, annotations, references, links, ...rest } = intent
-  checkData(rest, 1)
-  // Legacy records before migration and opaque newer ones get the generic checks.
-  const v = intent.schemaVersion
-  for (const [key, list] of Object.entries({ annotations, references, links })) {
-    const exempt = plainFields[key][v]
-    if (!exempt || !Array.isArray(list)) {
-      checkData(list, 2)
-      continue
-    }
-    for (const o of list) {
-      if (o && typeof o === 'object' && !Array.isArray(o)) {
-        const fields = { ...o }
-        for (const k of exempt) {
-          requireValid(fields[k] == null || typeof fields[k] === 'string')
-          delete fields[k]
-        }
-        checkData(fields, 3)
-      } else checkData(o, 3)
-    }
-  }
-  if (screens && typeof screens === 'object' && !Array.isArray(screens)) {
-    for (const [key, screen] of Object.entries(screens)) {
-      requireValid(!reservedKeys.has(key))
-      if (screen && typeof screen === 'object' && !Array.isArray(screen)) {
-        const { route, notes, ...meta } = screen
-        for (const v of [route, notes]) requireValid(v == null || typeof v !== 'object')
-        checkData(meta, 3)
-      } else checkData(screen, 3)
-    }
-  } else checkData(screens, 2)
+  checkIntentData(intent)
 }
 
 function normalizeFamily(name) {
