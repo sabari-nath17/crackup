@@ -35,6 +35,7 @@ import {
 } from './intent.ts'
 import { describeLink, linkConflicts } from './references.ts'
 import { isRaster } from './safeData.js'
+import { staleRedactions } from './redact.ts'
 
 export const modes = ['quick', 'screen', 'component', 'project', 'responsive', 'motion', 'revision', 'rules'] as const
 export type Mode = (typeof modes)[number]
@@ -518,6 +519,22 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
           { kind: 'annotation', id: a.id },
         )
       }
+  }
+
+  // M6 privacy: a mask drawn before its screenshot moved, was cropped or replaced
+  // may no longer cover what it hid. Every export of the screen waits for review.
+  const stale = new Map<string, string[]>()
+  for (const r of staleRedactions(intent, p.items || []))
+    if (scopeScreens.has(r.screen)) stale.set(r.screen, [...(stale.get(r.screen) || []), r.code])
+  for (const id of [...stale.keys()].sort((a, b) => codeOrder(code(a), code(b)))) {
+    const masks = stale.get(id)!.sort()
+    issue(
+      'E-REDACTION-REVIEW',
+      'error',
+      [code(id), ...masks],
+      'The screenshot on ' + code(id) + ' moved, was cropped or replaced after ' + masks.join(', ') + ' was drawn. Check that the redactions still cover it, then confirm them in Redactions.',
+      { kind: 'screen', id },
+    )
   }
 
   // Outdated screenshots: the M2 alignment warning, while not dismissed.

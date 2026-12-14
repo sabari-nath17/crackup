@@ -5,6 +5,9 @@ import { unzipSync, strFromU8 } from 'fflate'
 import {
   normalizeRedactionRegion,
   addRedaction,
+  redactionBasis,
+  staleRedactions,
+  confirmRedactions,
   setRedaction,
   removeRedaction,
   redactionsForScreen,
@@ -109,7 +112,7 @@ describe('Redaction records', () => {
     const c = cleanRedaction({ id: 'red-1', code: 'RED-001', screen: 'frame-1', region: [1.5, -0.5, 0.3, 0.8], style: 'blur', created: 1000, updated: 2000 })
     assert.deepEqual(c.region, [1, 0, 0, 0.8])
     assert.equal(c.style, 'blur')
-    assert.equal(cleanRedaction({ style: 'pwn', region: 'x', screen: { a: 1 } }).style, 'blur')
+    assert.equal(cleanRedaction({ style: 'pwn', region: 'x', screen: { a: 1 } }).style, 'solid')
     assert.deepEqual(cleanRedaction({ region: 'x' }).region, [0, 0, 1, 1])
   })
 })
@@ -141,7 +144,8 @@ describe('Intent integration and the survival invariant', () => {
   test('hostile redaction records cannot widen or smuggle fields', () => {
     const n = normalizeIntent(raw([{ id: '__proto__', screen: '<script>', region: [-5, 9, 99, 99], style: '<img onerror=1>', evil: 1 }]))
     const r = n.redactions[0]
-    assert.equal(r.style, 'blur')
+    // An unknown style falls back to solid, the safe default.
+    assert.equal(r.style, 'solid')
     assert.ok(r.region.every((v) => v >= 0 && v <= 1))
     assert.equal(Object.hasOwn(r, 'evil'), false)
     assert.notEqual(r.id, '__proto__')
@@ -305,7 +309,8 @@ describe('Handover package', () => {
   }
   const withMask = () => {
     const p = project()
-    const intent = addRedaction(canonicalIntent(p), 'home', [0.1, 0.1, 0.3, 0.3], 'solid')
+    const home = p.items.find((o) => o.id === 'home')
+    const intent = addRedaction(canonicalIntent(p), 'home', [0.1, 0.1, 0.3, 0.3], 'solid', 1, redactionBasis(p.items, home))
     return { ...p, intent }
   }
 
@@ -414,5 +419,75 @@ describe('Handover package', () => {
     const r = ready(p)
     const legacy = { ...p, intent: { ...emptyIntent(), schemaVersion: 3, redactions: [{ id: 'o', odd: 1, screen: 'home', region: [0, 0, 1, 1] }] } }
     await assert.rejects(buildPackage(legacy, r, {}, fakeRaster()), /read-only/)
+  })
+})
+
+// Integrator (M6 privacy): masks are normalized to the frame, so a screenshot
+// that moves, is cropped or replaced inside its frame can slide out from under
+// one. Such a mask is stale, and every export waits until it is reviewed.
+describe('Stale redactions', () => {
+  const masked = () => {
+    const p = project()
+    const home = p.items.find((o) => o.id === 'home')
+    return { ...p, intent: addRedaction(canonicalIntent(p), 'home', [0.1, 0.1, 0.3, 0.3], 'solid', 1, redactionBasis(p.items, home)) }
+  }
+  const withShot = (p, patch) => ({ ...p, items: p.items.map((o) => (o.id === 'shot' ? { ...o, ...patch } : o)) })
+  const moveAll = (p, dx, dy) => ({ ...p, items: p.items.map((o) => (o.id === 'refimg' ? o : { ...o, x: o.x + dx, y: o.y + dy })) })
+
+  test('moving the frame with its screenshot, or touching other screens, keeps masks current', () => {
+    const p = masked()
+    assert.deepEqual(staleRedactions(p.intent, p.items), [])
+    assert.deepEqual(staleRedactions(p.intent, moveAll(p, 300, -40).items), [])
+    assert.deepEqual(staleRedactions(p.intent, [...p.items, image('elsewhere', 600, 10)]), [])
+  })
+
+  test('moving, resizing, rotating, cropping or replacing the screenshot, or resizing the frame, makes them stale', () => {
+    const p = masked()
+    // A replacement of the same length differs in the sampled characters.
+    const other = png.slice(0, -6) + (png.slice(-6, -5) === 'A' ? 'B' : 'A') + png.slice(-5)
+    for (const [what, q] of [
+      ['move', withShot(p, { x: 60 })],
+      ['resize', withShot(p, { w: 140 })],
+      ['rotate', withShot(p, { rotation: 15 })],
+      ['crop', withShot(p, { crop: [0.2, 0, 0.8, 1] })],
+      ['replace', withShot(p, { src: other })],
+      ['hide', withShot(p, { hidden: true })],
+      ['new layer', { ...p, items: [...p.items, image('late', 20, 20)] }],
+      ['frame resize', { ...p, items: p.items.map((o) => (o.id === 'home' ? { ...o, w: 300 } : o)) }],
+    ]) {
+      assert.notEqual(other, png, 'the replacement differs')
+      assert.deepEqual(staleRedactions(q.intent, q.items).map((r) => r.code), ['RED-001'], what)
+    }
+  })
+
+  test('a mask without a basis is stale, and confirming or editing it records the current one', () => {
+    const p = project()
+    const bare = { ...p, intent: addRedaction(canonicalIntent(p), 'home', [0.1, 0.1, 0.3, 0.3], 'solid') }
+    assert.equal(staleRedactions(bare.intent, bare.items).length, 1)
+    const moved = withShot(masked(), { x: 60 })
+    const ok = confirmRedactions(moved.intent, moved.items, 'home', 7)
+    assert.deepEqual(staleRedactions(ok, moved.items), [])
+    assert.equal(ok.redactions[0].updated, 7)
+    // Confirming another screen changes nothing.
+    assert.equal(confirmRedactions(moved.intent, moved.items, 'cart'), moved.intent)
+    // The basis survives the storage boundary and the guard.
+    assert.equal(canonicalIntent({ ...moved, intent: ok }).redactions[0].basis, ok.redactions[0].basis)
+    assert.equal(validIntent({ ...ok, redactions: [{ ...ok.redactions[0], basis: 'x'.repeat(9) }] }, moved.items), false)
+  })
+
+  test('the compiler blocks handover while a mask in scope is stale', async () => {
+    const p = masked()
+    const fine = compile(p, { mode: 'project' })
+    assert.equal(fine.errors.some((e) => e.code === 'E-REDACTION-REVIEW'), false)
+    const moved = withShot(p, { x: 60 })
+    const r = compile(moved, { mode: 'project' })
+    const e = r.errors.find((x) => x.code === 'E-REDACTION-REVIEW')
+    assert.deepEqual(e.refs, ['RED-001', 'SCR-001'])
+    assert.equal(r.ready, false)
+    await assert.rejects(buildPackage(moved, r, {}, { screen: async () => null, layer: async () => null }), /Not ready/)
+    // A screen out of scope does not block a scope without it.
+    assert.equal(compile(moved, { mode: 'screen', screens: ['cart'] }).errors.some((x) => x.code === 'E-REDACTION-REVIEW'), false)
+    const confirmed = { ...moved, intent: confirmRedactions(moved.intent, moved.items, 'home') }
+    assert.equal(compile(confirmed, { mode: 'project' }).errors.some((x) => x.code === 'E-REDACTION-REVIEW'), false)
   })
 })

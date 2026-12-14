@@ -1179,9 +1179,14 @@ export interface Redaction {
   screen: string
   region: NRect
   style: 'blur' | 'solid'
+  /** Fingerprint of the screen's raster layers (box in the frame, rotation,
+   * crop, image digest) when the mask was drawn or last confirmed. Export is
+   * blocked while it differs from the screen as it is now (`redactionBasis`). */
+  basis?: string
   created: number
   updated: number
 }
+export const basisPattern = /^v\d:[0-9a-f]{8,64}$/
 
 export function cleanRedaction(o: Raw, frames?: Set<string>, code?: string): Redaction {
   const screen = validKey(o.screen) ? o.screen : ''
@@ -1190,7 +1195,9 @@ export function cleanRedaction(o: Raw, frames?: Set<string>, code?: string): Red
     code: code || (typeof o.code === 'string' ? o.code : ''),
     screen,
     region: clampRegion(o.region),
-    style: o.style === 'solid' ? 'solid' : 'blur',
+    // Solid is the default: a mosaic can be partly reversible, so it is opt-in.
+    style: o.style === 'blur' ? 'blur' : 'solid',
+    ...(typeof o.basis === 'string' && basisPattern.test(o.basis) ? { basis: o.basis } : {}),
     created: finiteTime(o.created),
     updated: finiteTime(o.updated),
   }
@@ -1238,6 +1245,7 @@ function redactionOk(o: Raw) {
     (o.region == null ||
       (Array.isArray(o.region) && o.region.length === 4 && o.region.every((n) => typeof n === 'number'))) &&
     (o.style == null || o.style === 'blur' || o.style === 'solid') &&
+    (o.basis == null || (typeof o.basis === 'string' && basisPattern.test(o.basis))) &&
     [o.created, o.updated].every((n) => n == null || (typeof n === 'number' && n >= 0))
   )
 }

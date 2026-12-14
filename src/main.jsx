@@ -51,7 +51,7 @@ import {
 } from './intent.ts'
 import { NoteLayer, ActionBar } from './annotations'
 import { MaskLayer, MaskExport } from './redactions' // M6
-import { addRedaction, setRedaction, removeRedaction } from './redact.ts' // M6
+import { addRedaction, setRedaction, removeRedaction, redactionBasis, staleRedactions, confirmRedactions } from './redact.ts' // M6
 import { RefLayer, LinkBar, ScreenHalos } from './refs'
 import { linkIndex, focusSet } from './references.ts'
 import '@fontsource-variable/caveat'
@@ -546,7 +546,9 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   function addMask(frameId, region) {
     if (!intent) return notify(readOnly || readOnlyMessages.newer)
     try {
-      const next = addRedaction(intent, frameId, region, settings.maskStyle === 'solid' ? 'solid' : 'blur')
+      const frame = frames.find((f) => String(f.id) === frameId)
+      const basis = frame ? redactionBasis(items, frame) : undefined
+      const next = addRedaction(intent, frameId, region, settings.maskStyle === 'blur' ? 'blur' : 'solid', Date.now(), basis)
       if (next === intent) return
       const made = next.redactions[next.redactions.length - 1]
       if (commit({ intent: next })) setMask(made.id)
@@ -556,7 +558,17 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   function editMask(id, changes) {
     if (!intent) return
-    const next = setRedaction(intent, id, changes)
+    // Editing a mask is a review of it: it takes the screen's current basis.
+    const m = intent.redactions.find((r) => r.id === id)
+    const frame = m && frames.find((f) => String(f.id) === m.screen)
+    const next = setRedaction(intent, id, frame ? { ...changes, basis: redactionBasis(items, frame) } : changes)
+    if (next !== intent) commit({ intent: next })
+  }
+  const staleMasks = useMemo(() => staleRedactions(intent, items), [intent, items])
+  // Confirm that a screen's masks still cover what they hid after its screenshot changed.
+  function confirmMasks(screen) {
+    if (!intent) return
+    const next = confirmRedactions(intent, items, screen)
     if (next !== intent) commit({ intent: next })
   }
   function deleteMask(id) {
@@ -1126,6 +1138,13 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       setPanel(null)
       return
     }
+    // A mask drawn before its screenshot moved, was cropped or replaced may no
+    // longer cover what it hid, so no pixels leave until it is reviewed.
+    const stale = staleMasks
+    if (stale.length) {
+      setPanel('masks')
+      return notify('Review redactions first: ' + stale.map((r) => r.code).join(', ') + ' may no longer cover what they hid.')
+    }
     setBusy(true)
     try {
       await new Promise((resolve) => requestAnimationFrame(resolve))
@@ -1245,8 +1264,10 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     editMask,
     deleteMask,
     jumpMask,
+    confirmMasks,
+    staleMasks,
     showMasks: settings.masks !== false,
-    maskStyle: settings.maskStyle === 'solid' ? 'solid' : 'blur',
+    maskStyle: settings.maskStyle === 'blur' ? 'blur' : 'solid',
     draft,
     setDraft,
     openDraft,

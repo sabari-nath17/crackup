@@ -119,6 +119,7 @@ async function setup(p, extra) {
   const src = await checker(p)
   await upload(p, sketch(src, extra))
   await btn(p, 'Redact').click()
+  await btn(p, 'Mosaic').click()
   await draw(p, 'a', BLUR)
   await expect(masks(p)).toHaveCount(1)
   await btn(p, 'Solid').click()
@@ -132,15 +133,17 @@ test('draw masks with the Redact tool, undo/redo, toggle the overlay, save and r
   await upload(p, sketch(src))
   await btn(p, 'Redact').click()
   await expect(btn(p, 'Redact')).toHaveAttribute('aria-pressed', 'true')
-  await draw(p, 'a', BLUR)
+  // Solid is the default; a mosaic is opt-in, since it can be partly reversible.
+  await expect(btn(p, 'Solid')).toHaveAttribute('aria-pressed', 'true')
+  await draw(p, 'a', SOLID)
   await expect(masks(p)).toHaveCount(1)
-  await expect(masks(p).first()).toHaveAttribute('data-style', 'blur')
+  await expect(masks(p).first()).toHaveAttribute('data-style', 'solid')
   await expect(masks(p).first()).toHaveAttribute('data-code', 'RED-001')
   // The style button sets the style of new masks.
-  await btn(p, 'Solid').click()
-  await draw(p, 'a', SOLID)
+  await btn(p, 'Mosaic').click()
+  await draw(p, 'a', BLUR)
   await expect(masks(p)).toHaveCount(2)
-  await expect(masks(p).nth(1)).toHaveAttribute('data-style', 'solid')
+  await expect(masks(p).nth(1)).toHaveAttribute('data-style', 'blur')
   await expect(masks(p).nth(1)).toHaveAttribute('data-code', 'RED-002')
   // A tap hides nothing and adds nothing.
   await drag(p, 'a', [0.8, 0.9])
@@ -168,9 +171,11 @@ test('draw masks with the Redact tool, undo/redo, toggle the overlay, save and r
     expect(r.screen).toBe('a')
     expect(r.region.every((n) => n >= 0 && n <= 1)).toBe(true)
     expect(['blur', 'solid']).toContain(r.style)
+    // Each mask records what its screen's screenshot looked like when it was drawn.
+    expect(r.basis).toMatch(/^v1:[0-9a-f]{16}$/)
   }
   expect(saved.intent.redactions.map((r) => r.code)).toEqual(['RED-001', 'RED-002'])
-  expect(saved.intent.redactions[0].region[0]).toBeCloseTo(BLUR[0], 1)
+  expect(saved.intent.redactions[0].region[0]).toBeCloseTo(SOLID[0], 1)
 
   // .crackup round trip: import the saved file, the masks come back identical.
   await upload(p, { ...saved, id: 'copy', name: 'Copy' })
@@ -495,6 +500,61 @@ test('the Export panel bakes masks into PNG, ZIP and PDF', async ({ page: p }) =
   const imgs = pdfImages(pdf)
   expect(imgs.length).toBe(2)
   await expectMasked(p, await toPng(p, imgs[0]), 'export pdf page 1', undefined, 50)
+})
+
+// Integrator (M6 privacy): masks are frame-relative, so a screenshot moved inside
+// its frame after masking could slide its sensitive pixels out from under them.
+// Every export path refuses until the masks are reviewed, and then bakes them.
+test('a screenshot moved after masking blocks every export until the masks are confirmed', async ({ page: p }) => {
+  await setup(p)
+  const saved = await download(p)
+  // The screenshot slides down 120 px (0.15 of the frame) inside frame a.
+  const moved = { ...saved, id: 'moved', name: 'Moved', items: saved.items.map((o) => (o.id === 'shot' ? { ...o, y: o.y + 120 } : o)) }
+  await upload(p, moved)
+  await expect(masks(p)).toHaveCount(2)
+
+  // The Export panel refuses and opens Redactions; nothing is downloaded.
+  let downloads = 0
+  p.on('download', () => downloads++)
+  await p.locator('header').getByRole('button', { name: 'Export', exact: true }).click()
+  await p.locator('.panel').getByLabel('Area').selectOption('each')
+  await btn(p, 'Export PNG').click()
+  await expect(p.locator('.toast')).toContainText('Review redactions first: RED-001, RED-002')
+  const stale = p.locator('[data-stale-screen="SCR-001"]')
+  await expect(stale).toBeVisible()
+  await expect(p.locator('[data-mask-row][data-stale]')).toHaveCount(2)
+
+  // The handover is blocked by a compile error naming the masks.
+  await openCompile(p)
+  await compileProject(p)
+  await expect(p.locator('.compile-issues')).toContainText('E-REDACTION-REVIEW')
+  await expect(p.locator('.handover-controls').getByRole('button', { name: 'Download ZIP' })).toBeDisabled()
+  expect(downloads).toBe(0)
+
+  // Confirming the masks is one undo step and lifts every block.
+  await closePanel(p)
+  await btn(p, 'Sketch menu').click()
+  await p.locator('.panel').getByRole('button', { name: 'Redactions' }).click()
+  await p.locator('[data-stale-screen="SCR-001"]').getByRole('button', { name: 'Masks still cover it' }).click()
+  await expect(p.locator('[data-stale-screen]')).toHaveCount(0)
+  await btn(p, 'Undo').click()
+  await expect(p.locator('[data-stale-screen="SCR-001"]')).toBeVisible()
+  await btn(p, 'Redo').click()
+  await expect(p.locator('[data-stale-screen]')).toHaveCount(0)
+
+  // The export now bakes both masks where they are drawn.
+  await closePanel(p)
+  await p.locator('header').getByRole('button', { name: 'Export', exact: true }).click()
+  await p.locator('.panel').getByLabel('Area').selectOption('each')
+  const pendingZip = p.waitForEvent('download')
+  await btn(p, 'Export PNG').click()
+  const zip = unzipSync(new Uint8Array(await fs.readFile(await (await pendingZip).path())))
+  const first = Buffer.from(zip[Object.keys(zip).sort()[0]]).toString('base64')
+  await expectMasked(p, first, 'confirmed export', undefined, 50)
+  await openCompile(p)
+  await compileProject(p)
+  await expect(p.locator('.compile-panel').getByText('E-REDACTION-REVIEW')).toHaveCount(0)
+  await expect(p.locator('.handover-controls').getByRole('button', { name: 'Download ZIP' })).toBeEnabled()
 })
 
 test('an unacknowledged warning blocks the handover until it is acknowledged', async ({ page: p }) => {

@@ -10,7 +10,7 @@ import { Scene } from './art.jsx'
 
 const handles = ['nw', 'ne', 'se', 'sw']
 const turnOf = (f) => (f.rotation ? `rotate(${f.rotation} ${f.x + f.w / 2} ${f.y + f.h / 2})` : undefined)
-export const maskLabel = (s) => (s === 'solid' ? 'Solid' : 'Blur')
+export const maskLabel = (s) => (s === 'blur' ? 'Mosaic' : 'Solid')
 
 const Mask = memo(function Mask({ m, f, z, region, selected, interactive }) {
   const r = fromNormalized(region || m.region, f)
@@ -143,7 +143,7 @@ export function MaskBar({ E: e }) {
   return (
     <div className="mask-bar float" role="group" aria-label="Redaction style" onPointerDown={(ev) => ev.stopPropagation()}>
       <span>Drag over a screen to hide an area</span>
-      {['blur', 'solid'].map((s) => (
+      {['solid', 'blur'].map((s) => (
         <button key={s} type="button" aria-pressed={style === s} className={style === s ? 'on' : ''} onClick={() => set(s)}>
           {maskLabel(s)}
         </button>
@@ -162,6 +162,8 @@ export function MaskBar({ E: e }) {
 export function MaskPanel({ E: e }) {
   const list = e.intent?.redactions || []
   const code = (id) => e.intent?.screens[id]?.code || ''
+  const stale = new Set((e.staleMasks || []).map((m) => m.id))
+  const staleScreens = [...new Set((e.staleMasks || []).map((m) => m.screen))]
   return (
     <section className="mask-panel" aria-label="Redactions">
       <label className="mask-toggle">
@@ -172,14 +174,30 @@ export function MaskPanel({ E: e }) {
         Redactions are always baked into every export (PNG, ZIP, PDF and the handover package). Hiding the overlay only
         changes what you see here.
       </p>
+      <p className="compile-note">
+        Solid masks are the default. A mosaic averages blocks of pixels, which can be partly reversible for large text, so
+        use it only where that is acceptable.
+      </p>
+      {staleScreens.map((id) => (
+        <div key={id} className="mask-stale" role="alert" data-stale-screen={code(id)}>
+          <span>
+            The screenshot on {code(id) || 'a screen'} moved, was cropped or replaced after its redactions were drawn. Exports
+            wait until you check them.
+          </span>
+          <Button className="row" onClick={() => e.confirmMasks(id)}>
+            Masks still cover it
+          </Button>
+        </div>
+      ))}
       {!list.length && <p className="compile-note">No redactions yet. Choose the Redact tool and drag over a screen.</p>}
       <ul className="mask-list">
         {list.map((m) => (
-          <li key={m.id} className={e.mask === m.id ? 'on' : ''} data-mask-row={m.id}>
+          <li key={m.id} className={e.mask === m.id ? 'on' : ''} data-mask-row={m.id} data-stale={stale.has(m.id) ? '' : undefined}>
             <Button className="row" onClick={() => e.jumpMask(m)}>
               <Crosshair size={14} aria-hidden="true" />
               <span>
                 {m.code} on {code(m.screen) || 'a screen'}
+                {stale.has(m.id) ? ' · check' : ''}
               </span>
             </Button>
             <select
@@ -187,8 +205,8 @@ export function MaskPanel({ E: e }) {
               value={m.style}
               onChange={(ev) => e.editMask(m.id, { style: ev.target.value })}
             >
-              <option value="blur">Blur</option>
               <option value="solid">Solid</option>
+              <option value="blur">Mosaic</option>
             </select>
             <Button className="row" aria-label={'Delete ' + m.code} onClick={() => e.deleteMask(m.id)}>
               <Trash2 size={14} aria-hidden="true" />

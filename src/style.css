@@ -2355,6 +2355,18 @@ g[data-note].hl-override {
 }
 
 /* M6: redaction overlay, Redact tool bar and Redactions panel */
+.mask-stale {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff1f2;
+  color: #9f1239;
+  font-size: 12.5px;
+}
+.mask-list li[data-stale] span {
+  color: #9f1239;
+}
 .masks.inert,
 .masks.inert * {
   pointer-events: none !important;
