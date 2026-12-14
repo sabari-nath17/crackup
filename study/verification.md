@@ -2,6 +2,35 @@
 
 Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
 
+## Third review fixes, 14 December 2026
+
+A review of `33b9ba0` confirmed six of the seven earlier findings and reported three remaining items. The review's repros (kept locally in `test-results/ipad-review/33b9ba0/`, not committed) were rerun on port 5191.
+
+| Item | Before | After | Test |
+| --- | --- | --- | --- |
+| 1. Pad whole erase over ink the Mac had just cut away, on a rotated and scaled layer | Lift deleted the remaining ink | The layer is kept, as a standalone whole erase on the Mac's copy keeps it. Cut-mask changes count as a shape change, and the path is tested again against the current mask. | Paired test in `padResilience`. It fails when cuts are left out of the shape check. |
+| 1. Layer moved under the path after the sweep started | Never tested again | Tested again and erased, as a standalone erase of its new position would be. A layer moved away is still kept. | `padResilience` helper test |
+| 2. Add at 19,999 layers, then a held visibility edit, then a Mac add | The add was refused and the dependent edit still changed the Mac copy | Both are refused, matching the pad, which drops them with "Later edits were also undone". A later independent edit still applies. | `padResilience` helper test |
+| 3. `followView` cleanup race | An older queued view applied after a newer one | The scheduled frame is cancelled on cleanup. Only the newer view applies. | `padResilience` helper test |
+
+Shape comparison uses values rather than object identity. The pad's mirrored layers arrive as fresh objects, so an identity check re-tested nearly every cut layer on each lift. That raised the pad's lift → ack p95 to about 700 ms before this was found. Gate on port 5191:
+- `npm test`: 74 of 74 pass.
+- Build: succeeds.
+- Full Chrome suite with two workers: 93 of 93 pass, including the built `14a3eaa` handshake.
+- WebKit gate specs: 20 of 20 pass.
+
+60 s erase in that suite:
+- **Pad → Mac:** 30.1 messages/s and 8,759 bytes/s.
+- **Mac → pad:** 12,440 bytes/s.
+- **Max bufferedAmount:** 132,011.
+- **Lift → ack:** p50 158 ms, p95 202 ms.
+- **Pad frame gap:** p95 59 ms, max 155 ms.
+- **Longest Mac task:** 183 ms.
+- **Disconnects:** none.
+- **Correctness:** identical to a standalone erase.
+
+A run of the erase alone measured lift → ack p95 191 ms and a longest pad frame gap of 197 ms.
+
 ## Second review fixes, 14 December 2026
 
 A follow-up review of `f0cd516` reported seven new findings. The review's repro script (kept locally in `test-results/ipad-review/f0cd516/`, not committed) was rerun against port 5191. Its assertions describe the old failures, so they now fail by design. The new behaviour:

@@ -197,7 +197,15 @@ function drain(s) {
       s.waiting = setTimeout(() => drain(s), 200)
       return
     }
-    apply(s, s.held.shift())
+    const m = s.held.shift()
+    // An edit built on a refused edit is refused too, exactly as the pad
+    // discards it, whenever it arrived.
+    if (m.parent != null && s.dead.has(m.parent)) {
+      s.dead.add(m.seq)
+      s.send({ type: 'rejected', seq: m.seq, dependent: true })
+      continue
+    }
+    apply(s, m)
   }
 }
 
@@ -325,6 +333,9 @@ function share(s) {
     Object.assign(s, { cam, w, h })
   }
 }
+
+// For tests: the message handler and the held-edit drain, without React.
+export const hostInternals = { receive, drain }
 
 export function usePadHost(editor) {
   const [state, set] = useState({ phase: 'idle' })

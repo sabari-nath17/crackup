@@ -212,29 +212,33 @@ export function erasedItems(d) {
 }
 
 // Apply a finished gesture to the document as it is now, not as it was when
-// the gesture began. Layers added meanwhile stay as they are. Each layer the
-// gesture touched is checked again: one that was removed stays removed, one
-// that became locked, hidden or otherwise ineligible is kept and counted in
-// `skipped`. One whose geometry or outline changed is tested again against the
-// whole recorded path in its new place, so a layer moved out of the sweep
-// survives and one moved under it is cut where the path now crosses it.
+// the gesture began. Layers added meanwhile stay as they are. Every layer
+// that existed at the start is checked again: one that was removed stays
+// removed, one that became locked, hidden or otherwise ineligible is kept and,
+// if the gesture had touched it, counted in `skipped`. One whose geometry,
+// outline or cut mask changed is tested again against the whole recorded path
+// as it is now. So a layer moved out of the sweep survives, one moved under it
+// is erased where the path now crosses visible ink, and ink already cut away
+// by another editor no longer counts as a hit.
 export function rebaseErase(d, items) {
-  if (!d.changes?.size) return { items, changed: false, skipped: 0 }
-  if (items === d.start) return { items: erasedItems(d), changed: true, skipped: 0 }
-  const edits = new Map()
-  for (const [o, edit] of d.changes) edits.set(String(o.id), [o, edit])
+  if (!d.changes) return { items, changed: false, skipped: 0 }
+  if (items === d.start) {
+    if (!d.changes.size) return { items, changed: false, skipped: 0 }
+    return { items: erasedItems(d), changed: true, skipped: 0 }
+  }
+  const before = new Map(d.start.map((o) => [String(o.id), o]))
   let changed = false,
     skipped = 0
   const result = []
   for (const o of items) {
-    const hit = edits.get(String(o.id))
-    if (!hit) {
+    const original = before.get(String(o.id))
+    if (!original) {
       result.push(o)
       continue
     }
-    const [original, recorded] = hit
+    const recorded = d.changes.get(original)
     if (!eligibleForErase(o, d.objects)) {
-      skipped++
+      if (recorded !== undefined) skipped++
       result.push(o)
       continue
     }
@@ -248,11 +252,18 @@ export function rebaseErase(d, items) {
   }
   return { items: changed ? result : items, changed, skipped }
 }
-// Only added cuts leave the shape the gesture was tested against.
+// Same geometry, outline and cut mask as when the gesture was tested. The
+// other device's copy of a layer is a fresh object, so compare values: a
+// re-test costs far more than this comparison.
 function sameShape(o, original) {
   const keys = new Set([...Object.keys(o), ...Object.keys(original)])
-  keys.delete('cuts')
-  for (const k of keys) if (o[k] !== original[k]) return false
+  for (const k of keys) {
+    const a = o[k],
+      b = original[k]
+    if (a === b) continue
+    if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || JSON.stringify(a) !== JSON.stringify(b))
+      return false
+  }
   return true
 }
 function retest(d, o) {

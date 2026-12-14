@@ -120,20 +120,32 @@ export function useCamera(canvas, cam, setCam, step, locked, editing) {
 // stroke or drag is kept and applied after the gesture ends, so the local ink
 // does not jump mid-stroke and the device never stays behind.
 export function followView(dragging, apply) {
-  let waiting = false
+  let waiting = false,
+    frame = null,
+    disposed = false
   const match = () => {
+    if (disposed) return
     if (dragging()) return (waiting = true)
     waiting = false
     apply()
   }
-  // Pointer handlers finish the gesture first. Apply on the next frame.
-  const later = () => requestAnimationFrame(() => waiting && match())
+  // Pointer handlers finish the gesture first. Apply on the next frame, unless
+  // a newer view replaced this one in the meantime.
+  const later = () => {
+    if (frame != null) cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(() => {
+      frame = null
+      if (waiting) match()
+    })
+  }
   match()
   window.addEventListener('resize', match)
   window.addEventListener('pointerup', later, true)
   window.addEventListener('pointercancel', later, true)
   window.addEventListener('touchend', later, true)
   return () => {
+    disposed = true
+    if (frame != null) cancelAnimationFrame(frame)
     window.removeEventListener('resize', match)
     window.removeEventListener('pointerup', later, true)
     window.removeEventListener('pointercancel', later, true)

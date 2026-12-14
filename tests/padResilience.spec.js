@@ -682,3 +682,183 @@ test('a 14a3eaa-era v2 pad is refused with reload advice on both sides', async (
   await pad.close()
   await mac.close()
 })
+
+test('a pad whole erase over ink the Mac just cut away keeps the remaining ink', async ({ context }) => {
+  test.setTimeout(120000)
+  const rotated = {
+    id: 'rotated',
+    type: 'ink',
+    x: 260,
+    y: 230,
+    w: 280,
+    h: 35,
+    vw: 90,
+    vh: 10,
+    rotation: 90,
+    d: 'M0 0H90V10H0Z',
+    fill: '#111111',
+  }
+  const project = { name: 'Cuts', id: 'cuts', updated: 1, items: [frame, rotated] }
+  const ctx = await session(context, { project })
+  const { mac } = ctx
+  const layer = (p) => p.locator('.board [data-id="rotated"]')
+  await expect(layer(mac)).toHaveCount(1)
+  // The Mac starts in whole-stroke mode, so the pad's eraser is whole too.
+  const pad = await pair(ctx, safari)
+  await btn(pad, 'Eraser').click()
+  await world(pad, [
+    ['down', 320, 235],
+    ['move', 470, 235],
+  ])
+  await expect(layer(pad)).toHaveCount(0)
+  // Meanwhile a wider partial cut on the Mac removes the ink under that path.
+  await btn(mac, 'Eraser').click()
+  await btn(mac, 'Eraser').click()
+  const partial = mac.getByRole('switch', { name: 'Partial eraser' })
+  if ((await partial.getAttribute('aria-checked')) !== 'true') await partial.click()
+  await mac.locator('.panel input[type=range]').first().fill('55')
+  await btn(mac, 'Close panel').click()
+  await world(mac, [
+    ['down', 320, 235],
+    ['move', 470, 235],
+    ['up', 480, 235],
+  ])
+  await expect(layer(mac).locator('mask')).toHaveCount(1)
+  await world(pad, [['up', 480, 235]])
+  await mac.waitForTimeout(800)
+  // Only visible ink under the path counts. Nothing visible was left there.
+  await expect(layer(mac)).toHaveCount(1)
+  await expect(layer(mac).locator('mask')).toHaveCount(1)
+  await expect(layer(pad)).toHaveCount(1)
+  await pad.close()
+  await mac.close()
+})
+
+test('rebase, held-edit dependencies and view cleanup match what each side commits', async ({ page }) => {
+  // The app page, so the JSX module loads with React's refresh preamble.
+  await page.goto('/')
+  const result = await page.evaluate(async () => {
+    const { startErase, erase, rebaseErase } = await import('/src/eraser.js')
+    const { followView } = await import('/src/camera.js')
+    const { hostInternals } = await import('/src/padHost.jsx')
+    const ink = {
+      id: 'a',
+      type: 'ink',
+      x: 0,
+      y: 0,
+      w: 200,
+      h: 20,
+      vw: 200,
+      vh: 20,
+      d: 'M0 0H200V20H0Z',
+      fill: '#111',
+    }
+    const other = { ...ink, id: 'b', x: 500 }
+    const sweep = (items, partial, radius) => {
+      const d = { points: [{ x: 100, y: -30 }], start: items }
+      startErase(d, items, radius, { partial })
+      for (let y = -30; y <= 50; y += 5) erase(d, { x: 100, y })
+      return d
+    }
+    const whole = sweep([ink, other], false, 10)
+    // Another editor cut a wider gap along the same path meanwhile.
+    const cut = rebaseErase(sweep([ink], true, 25), [ink]).items[0]
+    const standalone = rebaseErase(sweep([cut], false, 10), [cut])
+    const rebased = rebaseErase(whole, [cut])
+    // A layer that started outside the path and was moved under it.
+    const movedUnder = rebaseErase(whole, [ink, { ...other, x: 0 }])
+    const standaloneMoved = rebaseErase(sweep([{ ...other, x: 0 }], false, 10), [{ ...other, x: 0 }])
+    // A cleaned-up view must never apply after a newer one.
+    let dragging = true
+    const applied = []
+    const first = followView(
+      () => dragging,
+      () => applied.push('first'),
+    )
+    dragging = false
+    window.dispatchEvent(new Event('pointerup'))
+    first()
+    const second = followView(
+      () => dragging,
+      () => applied.push('second'),
+    )
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    second()
+    // Held edits: an add refused at the layer limit takes its successor with it.
+    const layer = (id, extra = {}) => ({
+      id,
+      type: 'rect',
+      x: 0,
+      y: 0,
+      w: 10,
+      h: 10,
+      fill: '#111111',
+      ...extra,
+    })
+    const items = Array.from({ length: 19999 }, (_, i) => layer('x' + i))
+    const base = { name: 'Limit', items }
+    const events = []
+    const editor = {
+      project: base,
+      ids: [],
+      busy: true,
+      textInput: {},
+      camera: { live: { dragging: () => false } },
+      commit(changes) {
+        this.project = { ...this.project, ...changes }
+        events.push('commit')
+      },
+    }
+    const s = {
+      editor,
+      shared: new Map([[1, base]]),
+      targets: new Map(),
+      done: new Set(),
+      dead: new Set(),
+      held: [],
+      caps: { hold: true, merge: true },
+      send: (m) => events.push([m.type, m.seq, m.reason ?? null]),
+    }
+    const { receive, drain } = hostInternals
+    receive(s, { type: 'edit', revision: 1, seq: 1, delta: { count: 20000, patch: [[19999, layer('pad')]] } })
+    receive(s, {
+      type: 'edit',
+      revision: 2,
+      parent: 1,
+      seq: 2,
+      delta: { count: 20000, patch: [[0, layer('x0', { hidden: true })]] },
+    })
+    editor.project = { ...base, items: [...items, layer('mac')] }
+    editor.busy = false
+    drain(s)
+    // A later independent edit from the reset pad still applies.
+    receive(s, {
+      type: 'edit',
+      revision: 1,
+      seq: 3,
+      delta: { count: 19999, patch: [[0, layer('x0', { hidden: true })]] },
+    })
+    clearTimeout(s.waiting)
+    return {
+      rebasedKept: rebased.items.length === 1 && rebased.items[0] === cut,
+      standaloneKept: standalone.items.length === 1,
+      movedUnderErased: !movedUnder.items.some((o) => o.id === 'b'),
+      standaloneMovedErased: standaloneMoved.items.length === 0,
+      applied,
+      events,
+      hidden: editor.project.items[0].hidden === true,
+    }
+  })
+  expect(result.rebasedKept).toBe(true)
+  expect(result.standaloneKept).toBe(true)
+  expect(result.movedUnderErased).toBe(result.standaloneMovedErased)
+  expect(result.applied).toEqual(['second'])
+  expect(result.events.slice(0, 3)).toEqual([
+    ['busy', 1, null],
+    ['rejected', 1, 'limit'],
+    ['rejected', 2, null],
+  ])
+  expect(result.events.filter((e) => e === 'commit')).toHaveLength(1)
+  expect(result.hidden).toBe(true)
+})
