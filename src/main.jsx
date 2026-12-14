@@ -52,6 +52,7 @@ import {
 import { NoteLayer, ActionBar } from './annotations'
 import { RefLayer, LinkBar, ScreenHalos } from './refs'
 import { linkIndex, focusSet } from './references.ts'
+import { initBridge } from './bridge.js'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
@@ -342,6 +343,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     window.addEventListener('resize', match)
     return () => window.removeEventListener('resize', match)
   }, [remoteView])
+  // M10: Initialize extension bridge receiver
+  useEffect(() => {
+    if (!guest) {
+      initBridge(commit, () => latest().project)
+    }
+  }, [guest])
   useEffect(() => {
     if (guest) return
     let width = canvas.current.clientWidth
