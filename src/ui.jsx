@@ -212,7 +212,8 @@ export function Toolbar({ E: e }) {
         />
         {tool('Text', 'text', Type)}
         <B name="Insert image" icon={Image} onClick={() => e.act('image')} />
-        {!e.guest && tool('Annotate', 'annotate', MessageSquarePlus)}
+        {/* M11: a pad annotates once its Mac has sent intent */}
+        {(!e.guest || e.intent) && tool('Annotate', 'annotate', MessageSquarePlus)}
         {!e.guest && tool('Redact', 'redact', EyeOff) /* M6 */}
         <ToolbarSeparator />
         <B name="Colors" onClick={toggle(e, 'colors')}>

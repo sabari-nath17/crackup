@@ -2,6 +2,7 @@
 // <g> and the inline action bar for a new annotation. Annotations live in
 // project.intent, never in items, so ink tools, export and Preview never see them.
 import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DictateButton } from './voiceNote'
 import { actions, fromNormalized, limits, toWorld } from './intent.ts'
 
 export const noteColors = { base: '#7c3aed', preserve: '#15803d', question: '#c2410c' }
@@ -383,6 +384,14 @@ export function ActionBar({ E: e }) {
           placeholder={d.action === 'Question' ? 'Ask a question' : 'Describe the ' + d.action.toLowerCase()}
           maxLength={limits.notes}
           defaultValue={d.text || ''}
+        />
+        {/* M11 */}
+        <DictateButton
+          notify={e.notify}
+          onText={(heard) => {
+            const el = input.current
+            if (el) el.value = (el.value ? el.value + ' ' : '') + heard
+          }}
         />
         <button type="button" className="note-keep" onClick={() => keep.current()}>
           Add

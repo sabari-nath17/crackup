@@ -2,6 +2,132 @@
 
 Run on 13 December 2026 with desktop Chrome and Playwright WebKit on macOS. The production origin is [crackup-studio.netlify.app](https://crackup-studio.netlify.app/). The tests use temporary browser profiles. No existing user project was uploaded.
 
+## Third review fixes, 14 December 2026
+
+A review of `33b9ba0` confirmed six of the seven earlier findings and reported three remaining items. The review's repros (kept locally in `test-results/ipad-review/33b9ba0/`, not committed) were rerun on port 5191.
+
+| Item | Before | After | Test |
+| --- | --- | --- | --- |
+| 1. Pad whole erase over ink the Mac had just cut away, on a rotated and scaled layer | Lift deleted the remaining ink | The layer is kept, as a standalone whole erase on the Mac's copy keeps it. Cut-mask changes count as a shape change, and the path is tested again against the current mask. | Paired test in `padResilience`. It fails when cuts are left out of the shape check. |
+| 1. Layer moved under the path after the sweep started | Never tested again | Tested again and erased, as a standalone erase of its new position would be. A layer moved away is still kept. | `padResilience` helper test |
+| 2. Add at 19,999 layers, then a held visibility edit, then a Mac add | The add was refused and the dependent edit still changed the Mac copy | Both are refused, matching the pad, which drops them with "Later edits were also undone". A later independent edit still applies. | `padResilience` helper test |
+| 3. `followView` cleanup race | An older queued view applied after a newer one | The scheduled frame is cancelled on cleanup. Only the newer view applies. | `padResilience` helper test |
+
+Shape comparison uses values rather than object identity. The pad's mirrored layers arrive as fresh objects, so an identity check re-tested nearly every cut layer on each lift. That raised the pad's lift → ack p95 to about 700 ms before this was found. Gate on port 5191:
+- `npm test`: 74 of 74 pass.
+- Build: succeeds.
+- Full Chrome suite with two workers: 93 of 93 pass, including the built `14a3eaa` handshake.
+- WebKit gate specs: 20 of 20 pass.
+
+60 s erase in that suite:
+- **Pad → Mac:** 30.1 messages/s and 8,759 bytes/s.
+- **Mac → pad:** 12,440 bytes/s.
+- **Max bufferedAmount:** 132,011.
+- **Lift → ack:** p50 158 ms, p95 202 ms.
+- **Pad frame gap:** p95 59 ms, max 155 ms.
+- **Longest Mac task:** 183 ms.
+- **Disconnects:** none.
+- **Correctness:** identical to a standalone erase.
+
+A run of the erase alone measured lift → ack p95 191 ms and a longest pad frame gap of 197 ms.
+
+## Second review fixes, 14 December 2026
+
+A follow-up review of `f0cd516` reported seven new findings. The review's repro script (kept locally in `test-results/ipad-review/f0cd516/`, not committed) was rerun against port 5191. Its assertions describe the old failures, so they now fail by design. The new behaviour:
+
+| Finding | Before | After | Test |
+| --- | --- | --- | --- |
+| 1. Watchdog with throttled 5 s ticks | Hidden Mac still live after 151 s of silence | Hidden Mac with an unreachable pad closes between 25 and 35 s. A visible Mac with a sleeping pad is still live at 60 s and closed by 125 s. A long timer gap no longer counts as a resume. | `padResilience` throttled watchdog |
+| 2. Two Studio erases held while the Mac types | Second erase rolled back after the first merged | Both erases and the Mac text survive on both devices. Each erase has its own undo. | `padResilience` two held erases |
+| 3. Erase target moved or locked before lift | Deleted at its new place. A locked layer was cut or deleted. | Moved layers are kept. Locked layers are kept and reported. A reshaped layer is retested against the path. Covers whole and partial erase. | `padResilience` revalidation |
+| 4. Bulk hello delayed 1.5 s behind a control view | False version mismatch | Early control messages are held until the handshake. The view is applied and the next stroke commits. | `padResilience` delayed hello |
+| 5. Built `14a3eaa` pad, current Mac | Paired, then broke on a held edit | Refused at once. The old pad shows "different versions" and the Mac offers **Reload this page**. | `padResilience` with `PRIOR_DIST` |
+| 6. Pad edits a layer that the Mac removed | Not reported | Listed as a conflict. A merge above 20,000 layers is refused before commit. | `padEdits.test.mjs` |
+| 7. Mac zoom during a pad stroke | Pad stayed at 0.927× | Pad stays put until lift, then follows to 1.11× | `padResilience` zoom during stroke |
+
+The 60 s erase assertion now checks the lift p95 against 250 ms and allows one task up to 1 s. Correctness assertions stay exact. The cloud test's removal step waits out the background sync that a reload starts, then retries a click that landed while the button was disabled. Gate on port 5191, verified to serve this worktree:
+- `npm test`: 74 of 74 pass.
+- Build: succeeds.
+- Full Chrome suite with two workers: 91 of 91 pass, including cloud.
+- WebKit pad, eraser, touch, stylus and pen specs: 20 of 20 pass.
+
+The update script moved a `14a3eaa` install to this build with one reload in Chrome and WebKit. A 60 s erase run within that suite measured:
+- **Pad → Mac:** 40.8 messages/s and 11,937 bytes/s. Moves still go out at most one per frame. The pad now renders closer to 60 frames per second.
+- **Mac → pad:** 11,948 bytes/s.
+- **Max bufferedAmount:** 132,011.
+- **Lift → ack:** p50 96 ms, p95 291 ms.
+- **Longest pad frame gap:** 343 ms, with p95 49 ms.
+- **Longest Mac task:** 148 ms, with lift p95 146 ms.
+- **Disconnects:** none.
+- **Correctness:** same result as a standalone erase, with 162 layers and 3,497 cuts.
+
+## Review fixes for the iPad pairing patch, 14 December 2026
+
+A separate review of `14a3eaa` found nine problems. The review scripts (kept locally in `test-results/ipad-review/`, which is not committed) were rerun on port 5191, after confirming that port served this worktree. [padResilience.spec.js](../tests/padResilience.spec.js) now covers each repro.
+
+| Finding | Before | After |
+| --- | --- | --- |
+| 1. Silent 9.35 s channel, ICE connected | Mac showed nothing wrong | Both show **Reconnecting…** and the session stays open. It ends after 15 s of silence (2 min if hidden). |
+| 1. ICE blip, delivery resumes 2.5 s later | Both peers closed on the first watchdog tick | Session survives. The next stroke commits. |
+| 2. Mac eraser held while a pad stroke lands | Mac stroke came back. No undo entry. | Erase and pad stroke both persist. Undo restores the stroke. Redo erases it again. |
+| 2. Studio erase while the Mac types or exports | Rolled back with "Mac is editing" | Pad shows **Waiting for the Mac…**. Applies after Enter, or after the PNG download. Text and export are unaffected. |
+| 3. Ping queued behind a 256 KiB scene | 132,011 bytes ahead on the same channel | 0 bytes ahead on the `ctl` channel. Bulk data that is still draining counts as alive. |
+| 4. Pad zoom, then Mac `=` and `-` | Pad stuck at 1.11× | Pad returns to 0.927×, the same as before |
+| 5. Old Mac / new pad | Pad: version text. Mac: generic disconnect. | Pad: "Update both devices: reload this page" with **Reload this page**. Mac (v1 code): generic disconnect. |
+| 5. New Mac / old pad | Pad: "Could not read the sketch" | Mac: instruction with **Reload this page**. The old pad shows the instruction as its sketch title. |
+| 6. Lift on a dense sketch, 240 layers and 1,200 samples, document changed meanwhile | Full replay 182 ms | Rebase 0.5 ms. The host no longer builds per-frame erase previews. |
+| 7. Pencil start 5 px from the edge | Stroke never began | Draws. A touch at 5 px is still ignored. |
+| 7. Badge | Never received input on any canvas | Usable, except while a pen or touch stroke is in progress |
+| 8. `PORT=5193` | Eight specs used 5173 | All specs inherit the config's base URL |
+| 9. `/?pad&paddiag` plus a pasted link | Diagnostics missing | Present. They stop on disconnect. |
+
+The [update script](../tests/swUpdate.mjs) served a `Crackup` build with its service worker, then swapped in this build and reloaded once. Chrome and WebKit both moved from `index-CFCZAX0z.js` to `index-DebQ7dEU.js` on `/` and `/?pad`.
+
+The 60 s continuous erase was rerun with the same workload. The last column gives the range over three runs: two inside the full 2-worker suite and one alone.
+
+| | `0a86d2b` | `14a3eaa` | This revision |
+| --- | --- | --- | --- |
+| Pad → Mac messages / bytes per second | 40.3 / 6,540 | 28.4 / 11,204 | 22.8–28.8 / 8,973–12,456 |
+| Mac → pad bytes per second | 216,955 | 12,173 | 11,866–12,419 |
+| Max bufferedAmount, Mac | 274,023 | 132,011 | 132,011 |
+| Lift → ack p50 / p95 | 1,342 / 4,538 ms | 120 / 217 ms | 80–99 / 172–269 ms |
+| Probe RTT p95, pad | n/a | 43 ms | 49–124 ms |
+| Longest pad frame gap / p95 | 3,404 / 150 ms | 113 / 46 ms | 106–226 / 46–92 ms |
+| Longest Mac task / longest lift | 661 ms / n/a | 199 ms / n/a | 124–203 / 123–202 ms |
+| ICE disconnects | 0 | 0 | 0 |
+| Same as a standalone erase | yes | yes | yes, 162 layers, 3,462–3,684 cuts |
+
+The 40-stroke drawing run measured 30.4 messages per second from the pad, first local ink at p50 13 ms and p95 33 ms, and lift → ack at p95 20 ms. The remaining Mac lift time is React committing about 240 masked layers. The rebase itself takes under 1 ms. Desktop numbers vary by up to 2× between runs on one busy machine. Actual iPad Wi-Fi sleep and wake, Pencil starts at the physical edge and Home Screen launch still need a device.
+
+## iPad pad latency, eraser load and full screen, 14 December 2026
+
+Measured with [padStress.spec.js](../tests/padStress.spec.js): a Chrome Mac paired with a Playwright WebKit pad at 1024 × 1366 and 2× density over a real data channel on one Mac. The opt-in diagnostics (`?paddiag`) recorded both ends. "Before" is `0a86d2b` with only the counters added. The 60 s erase drew 240 strokes on the Mac, then ran six 8.3 s partial-erase gestures and one 10 s whole-stroke gesture, two pen samples every 8 ms. Lift → ack is the time from the pad sending `finish` to receiving the Mac's confirmation. RTT uses the new 2 s heartbeat through the same channel.
+
+| 60 s continuous erase | Before | After |
+| --- | --- | --- |
+| Pad → Mac messages per second | 40.3 | 28.4 (moves batched per frame, plus heartbeats) |
+| Pad → Mac bytes per second | 6,540 | 11,204 |
+| Mac → pad bytes per second | 216,955 (17 MB of scene echoes) | 12,173 |
+| Max bufferedAmount, Mac | 274,023 | 132,011 |
+| Lift → ack p50 / p95 | 1,342 / 4,538 ms | 120 / 217 ms |
+| Longest pad frame gap / p95 | 3,404 / 150 ms | 113 / 46 ms |
+| Longest Mac task | 661 ms | 199 ms |
+| Stored cuts / document size after | 16,405 / 2.37 MB | 3,559 / 0.84 MB |
+| ICE disconnects | 0 | 0 |
+| Mac copy equals a standalone erase of the received samples | yes | yes |
+
+| 40 pen strokes, 0.4 s each | Before | After |
+| --- | --- | --- |
+| Pad → Mac messages per second | 149.4 | 30.5 |
+| Pad → Mac bytes per second | 28,964 | 19,806 |
+| First local ink after contact p50 / p95 | 20 / 34 ms | 16 / 33 ms |
+| Lift → ack p50 / p95 | 16 / 23 ms | 17 / 21 ms |
+| Longest pad frame gap | 57 ms | 46 ms |
+
+Causes: the pad rebuilt every erased layer each frame with one cut per pointer sample, so masks and the document grew without bound. After each gesture the Mac echoed every cut layer in full, including its path. The pad then showed the old strokes until that echo arrived, and the Mac replayed the whole gesture in one task on lift. Each pen sample became its own message. Local pen ink never waited on the network. The desktop runs did not reproduce the disconnect. On a slower iPad, frame stalls of several seconds plus megabyte echoes are the likely trigger, and the old 8 s ICE timer ended sessions that were still receiving data.
+
+[padScreen.spec.js](../tests/padScreen.spec.js) pairs from `/?pad` by pasting the link and checks inert chrome. It also checks that a stand-in for Netlify's badge ignores touches and hides during a stroke, that the canvas keeps a 10 px edge gutter at 1024 × 1366 and 1366 × 1024, and that the Mac editor enters and leaves full screen. Playwright's WebKit has no element full screen, so the pad test checks the fallback hint. Actual iPad Safari, Home Screen launch and Wi-Fi remain unmeasured.
+
 ## Paired Studio and image layout, 14 December 2026
 
 - The [queue tests](../tests/padEdits.test.mjs) cover every frame and element, invalid references, stale edits and a 100-edit burst. With a simulated 50 ms receipt delay, appending 100 rectangles took 5,132 ms to drain with the serial queue in `339056e` and 664 ms with eight requests in flight. Both runs ended with 100 rectangles. This isolated comparison excludes rendering, real Wi-Fi, persistence and physical Pencil latency.

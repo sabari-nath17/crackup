@@ -602,6 +602,31 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **Integration** (integrator). The handover ZIP (M6) packages each `components/CMP-###.spec.json` exactly as compiled, as an includable file of its own (only paths matching that pattern), and keeps the empty `components/` folder only for a sketch without components. MCP `get_component_spec` (M8) serves the compiler's component mode by code. The compiler fixture hash was re-pinned on this branch for exactly one intended change: the `E-MISSING-DEPENDENCY` message no longer says components arrive in Milestone 9 (checked by diffing the fixture output before and after). The `/sandbox/*` headers in `netlify.toml` need a `curl -I` check on the next draft deploy: Netlify applies every matching rule, and if it joins same-named headers rather than overriding them, the sandbox page carries the site-wide CSP too (`frame-ancestors 'none'`, hash-only `script-src`) and fails closed. The rest of the site keeps `X-Frame-Options: DENY` and its CSP either way.
 
+## Milestone 11 contract
+
+**Files owned:** `src/padIntent.js`, `src/promote.js`, `src/voice.js`, `src/voiceNote.jsx`, `src/promotePill.jsx`, `src/padModeBar.jsx`, `tests/padIntent.test.mjs`, `tests/padIntent.spec.js`, `tests/promote.test.mjs`, `tests/promote.spec.js`, `tests/m11-audit.spec.js`.
+
+**Schema.** One new top-level intent field, `voice: { [annotationId]: { mime, data, ms } }`. `data` is a base64 audio data URL of at most 500 KB, `ms` at most 60 s, at most 20 notes and 4 MB per sketch (`voiceLimits`, `setVoice`, `validVoice`). It rides the existing extension-field path, so canonicalization and `preserves` already keep it; `pruneVoice` removes a note with its annotation. There is no `schemaVersion` change. `voiceSrc` is the only way a note reaches an `<audio>` element and refuses anything that is not a base64 audio data URL.
+
+**Protocol.** `capabilities.intent` is advertised in the v3 hello and counts only when both ends send `true`. Without it the host never sends intent, the pad never creates any, and the Annotate tool is not offered. With it:
+- Host to pad: `scene.intent` is `{ full }` the first time and after the pad sends `intentSync`, otherwise `{ ops }`, the difference from what the pad was last sent. The pad runs `receiveIntent`, which is `checkOps` then `applyIntent` against the pad's items, and asks for a fresh copy (at most three times) if it is refused.
+- Pad to host: an `edit` delta may carry `delta.intent`, the record operations of that edit. `applyDelta` rejects malformed operations. The host merges them with `mergeOps(current, ops, base)`, a three-way merge by record id against the intent the pad edited; a record both sides changed keeps the Mac's version and is listed as a conflict, and a new record whose code collides with a different one the Mac issued is recoded. The result goes through `e.commit`, which runs `applyIntent` and the survival invariant; a refusal rejects the edit with the usual `rejected` message and the pad reverts.
+- Operations are `{ set, del, order, seq, whole }`. Counters only grow.
+
+**History.** The Mac owns history and storage. Every accepted pad intent edit is one Mac undo entry. The pad's `studioQueue.intentUndo` keeps up to 50 of its own edits with their inverses; Undo note and Redo note send them as new edits, so they merge like any other edit. A rejected edit clears it.
+
+**Modes.** Companion is the existing Quick Draw surface; Mirrored is Studio with the shared camera; Independent is Studio where the pad neither sends its view nor follows the Mac's. `PadModes` and `modeFlags` define them.
+
+**Promotion.** `promotionFor(points, { frames, references, items })` is pure: a circle on a screen returns `annotation`; an arrow from a reference layer onto a screen returns `reference`; an arrow between two different screens returns `screens`; anything else, including a ring around a whole screen, orphaned references, hidden layers and malformed points, returns null. The editor offers the result in a pill. The ink is committed first and never altered. `annotation` opens the M2 draft with the ink attached; `reference` opens the M3 link popover through `targetAt`; `screens` sets the source frame's `link`.
+
+**Voice and handwriting.** Dictation uses `SpeechRecognition` where present. Audio uses `MediaRecorder`, with the size and length caps above enforced twice (recorder and `setVoice`). The annotation Text field is always the editable transcript; for an annotation with ink it is labelled as the handwriting's transcription. No recognition dependency exists.
+
+**Compiler.** `compiler.ts` is untouched; `voice` is not exported to the compiled output.
+
+**Behaviour changes in shared code.** `tests/annotations.test.mjs` no longer expects a pad delta carrying intent to be ignored: a whole intent is refused and only operations are accepted. `eraser.js` is the union of the iPad rebase/run-merging eraser and the feature-expansion trail-mask eraser (repair merge 77e0da3).
+
+**Cut.** Sharing the selection between devices is not implemented. Revision status travels with the rest of intent as ordinary operations on `revisions`, but there is no pad UI for it.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -620,5 +645,5 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 8 | Done, awaiting review | see worker report |
 | 9 | Done, awaiting review | 3e98d3f, b55778c |
 | 10 | Done. Rebuilt and verified in the follow-up worker; see the M10 contract. | f7575b2, 7e94800, then the verification commits |
-| 11 | Planned | |
+| 11 | Done. Repair merge of the iPad line and feature-expansion (eraser), `intent` capability and record-operation sync, modes, promotion pill, voice notes, transcription. | Unit, mock transport, promotion, voice and two-device Playwright specs. |
 | 12 | Done. Canvas Tab stops, optional Focus dimming and the phone link-popover layout still deferred from M3. | see the M12 report |

@@ -440,9 +440,9 @@ test('pad edits never drop or corrupt annotations', () => {
     assert.equal(orphaned, next.some((o) => o.id === 'a') ? undefined : true)
     validateProject(JSON.parse(JSON.stringify({ ...committed, intent: after })))
   }
-  // A pad delta that tries to smuggle intent is ignored.
-  const changes = applyDelta(host, { name: 'x', intent: { annotations: [] } })
-  assert.equal(Object.hasOwn(changes, 'intent'), false)
+  // M11: a pad delta carries intent only as record operations. A whole intent
+  // smuggled in its place is refused, and never reaches the host.
+  assert.throws(() => applyDelta(host, { name: 'x', intent: { annotations: [] } }), /Invalid drawing pad edit/)
 })
 
 test('edits respect the same budgets the importer enforces', () => {

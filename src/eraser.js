@@ -188,39 +188,75 @@ function intersects(d, t, a, b) {
   }
   return false
 }
-export function erase(d, p, setGhost) {
-  const last = d.points.at(-1),
-    r = d.radius
-  const minX = Math.min(last.x, p.x) - r,
-    maxX = Math.max(last.x, p.x) + r
-  const minY = Math.min(last.y, p.y) - r,
-    maxY = Math.max(last.y, p.y) + r
-  for (const t of d.eligible) {
-    if (t.left > maxX || t.top > maxY || t.right < minX || t.bottom < minY) continue
-    const o = t.o
-    if (d.changes.get(o) === null) continue
-    const a = local(t, last),
-      b = local(t, p)
-    if (!intersects(d, t, a, b)) continue
-    if (d.trailIds?.has(o)) d.trailMoved = true
-    else d.rebuild = true
-    if (!d.partial) {
-      d.changes.set(o, null)
-      continue
-    }
-    const cuts = d.changes.get(o) ?? []
-    const w = o.w || 0.001,
-      h = o.h || 0.001
-    cuts.push([a.x / w, a.y / h, r / w, r / h, b.x / w, b.y / h])
-    d.changes.set(o, cuts)
+// Sweep one segment from `last` to `p` across one target, recording a whole
+// erase (null) or appended cuts in d.changes.
+function sweepTarget(d, t, last, p) {
+  const r = d.radius
+  if (
+    t.left > Math.max(last.x, p.x) + r ||
+    t.top > Math.max(last.y, p.y) + r ||
+    t.right < Math.min(last.x, p.x) - r ||
+    t.bottom < Math.min(last.y, p.y) - r
+  )
+    return
+  const o = t.o
+  if (d.changes.get(o) === null) return
+  const a = local(t, last),
+    b = local(t, p)
+  if (!intersects(d, t, a, b)) return
+  if (d.trailIds?.has(o)) d.trailMoved = true
+  else d.rebuild = true
+  if (!d.partial) {
+    d.changes.set(o, null)
+    return
   }
+  const cuts = d.changes.get(o) ?? []
+  const w = o.w || 0.001,
+    h = o.h || 0.001
+  // Extend the previous cut while the sweep stays nearly straight, so a long
+  // gesture stores a few segments instead of one per pointer sample.
+  const run = (d.runs ??= new Map()).get(o)
+  if (run?.end === last && run.cut === cuts.at(-1) && straight(run, b, r)) {
+    run.cut[4] = b.x / w
+    run.cut[5] = b.y / h
+    run.via.push(b)
+  } else {
+    const cut = [a.x / w, a.y / h, r / w, r / h, b.x / w, b.y / h]
+    cuts.push(cut)
+    d.runs.set(o, { cut, from: a, via: [b] })
+  }
+  d.runs.get(o).end = p
+  d.built?.delete(o)
+  d.changes.set(o, cuts)
+}
+export function erase(d, p, setGhost) {
+  const last = d.points.at(-1)
+  for (const t of d.eligible) sweepTarget(d, t, last, p)
   d.points.push(p)
-  if ((d.rebuild || d.trailMoved) && d.raf == null)
+  // A host-only draft has no preview: skip the per-frame rebuild entirely.
+  if (setGhost && (d.rebuild || d.trailMoved) && d.raf == null)
     d.raf = requestAnimationFrame(() => {
       d.raf = null
       d.trailMoved = false
       setGhost({ items: previewItems(d), trail: d.trailIds && trailMask(d) })
     })
+}
+// Every skipped sample must stay within a small fraction of the radius of the
+// merged segment. The bounded run keeps the check cheap.
+const tolerance = 0.06
+function straight(run, b, r) {
+  if (run.via.length >= 48) return false
+  const { from: a } = run,
+    dx = b.x - a.x,
+    dy = b.y - a.y,
+    len = Math.hypot(dx, dy)
+  if (!len) return true
+  for (const q of run.via) {
+    const t = ((q.x - a.x) * dx + (q.y - a.y) * dy) / (len * len)
+    if (t < 0 || t > 1) return false
+    if (Math.abs((q.x - a.x) * dy - (q.y - a.y) * dx) / len > tolerance * r) return false
+  }
+  return true
 }
 // The drag's trail, in world units, for the ink layer's mask.
 function trailMask(d) {
@@ -245,11 +281,82 @@ function apply(d, skip) {
   for (const o of d.start) {
     const edits = d.changes.get(o)
     if (edits === null) continue
-    result.push(edits && !skip?.has(o) ? { ...o, cuts: [...(o.cuts || []), ...edits] } : o)
+    if (!edits || skip?.has(o)) {
+      result.push(o)
+      continue
+    }
+    // Reuse each erased layer until its cuts change, so unchanged layers keep
+    // their identity and skip rendering while the gesture continues.
+    const built = (d.built ??= new Map())
+    let next = built.get(o)
+    if (!next) built.set(o, (next = { ...o, cuts: [...(o.cuts || []), ...edits.map((c) => [...c])] }))
+    result.push(next)
   }
   return result
 }
 /** The layers as the drag leaves them, with every cut and removal applied. */
 export function erasedItems(d) {
   return apply(d, null)
+}
+
+// Apply a finished gesture to the document as it is now, not as it was when
+// the gesture began. Layers added meanwhile stay as they are. Every layer
+// that existed at the start is checked again: one that was removed stays
+// removed, one that became locked, hidden or otherwise ineligible is kept and,
+// if the gesture had touched it, counted in `skipped`. One whose geometry,
+// outline or cut mask changed is tested again against the whole recorded path
+// as it is now. So a layer moved out of the sweep survives, one moved under it
+// is erased where the path now crosses visible ink, and ink already cut away
+// by another editor no longer counts as a hit.
+export function rebaseErase(d, items) {
+  if (!d.changes) return { items, changed: false, skipped: 0 }
+  if (items === d.start) {
+    if (!d.changes.size) return { items, changed: false, skipped: 0 }
+    return { items: erasedItems(d), changed: true, skipped: 0 }
+  }
+  const before = new Map(d.start.map((o) => [String(o.id), o]))
+  let changed = false,
+    skipped = 0
+  const result = []
+  for (const o of items) {
+    const original = before.get(String(o.id))
+    if (!original) {
+      result.push(o)
+      continue
+    }
+    const recorded = d.changes.get(original)
+    if (!eligibleForErase(o, d.objects)) {
+      if (recorded !== undefined) skipped++
+      result.push(o)
+      continue
+    }
+    const edit = o === original || sameShape(o, original) ? recorded : retest(d, o)
+    if (edit === undefined) {
+      result.push(o)
+      continue
+    }
+    changed = true
+    if (edit !== null) result.push({ ...o, cuts: [...(o.cuts || []), ...edit.map((c) => [...c])] })
+  }
+  return { items: changed ? result : items, changed, skipped }
+}
+// Same geometry, outline and cut mask as when the gesture was tested. The
+// other device's copy of a layer is a fresh object, so compare values: a
+// re-test costs far more than this comparison.
+function sameShape(o, original) {
+  const keys = new Set([...Object.keys(o), ...Object.keys(original)])
+  for (const k of keys) {
+    const a = o[k],
+      b = original[k]
+    if (a === b) continue
+    if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || JSON.stringify(a) !== JSON.stringify(b))
+      return false
+  }
+  return true
+}
+function retest(d, o) {
+  const one = { radius: d.radius, partial: d.partial, ctx: d.ctx, changes: new Map() }
+  const t = target(o)
+  for (let i = 1; i < d.points.length; i++) sweepTarget(one, t, d.points[i - 1], d.points[i])
+  return one.changes.get(o)
 }

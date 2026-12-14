@@ -61,3 +61,90 @@ test('large sketches retain unicode, ordering and stroke messages under backpres
   assert.deepEqual(output, [scene, { type: 'finish' }])
   assert.ok(sizes.length > 10 && Math.max(...sizes) < 65536)
 })
+
+test('camera and heartbeat messages overtake a large transfer without breaking it', () => {
+  const output = []
+  const d = {
+    readyState: 'open',
+    bufferedAmount: 0,
+    sent: [],
+    send(data) {
+      this.sent.push(data)
+    },
+  }
+  const send = packets(d, (m) => output.push(m), assert.fail)
+  const scene = { type: 'scene', name: 'x'.repeat(200000) }
+  d.bufferedAmount = 200000
+  send(scene)
+  send({ type: 'ack', id: 1 })
+  send({ type: 'ping', t: 5 })
+  send({ type: 'view', x: 1, y: 2, scale: 0.01 })
+  // Only priority frames leave while the bulk buffer is above its limit.
+  assert.deepEqual(
+    d.sent.map((c) => c[0]),
+    ['!', '!'],
+  )
+  d.bufferedAmount = 0
+  d.onbufferedamountlow()
+  const deliver = (list) => list.forEach((data) => d.onmessage({ data }))
+  // Interleave a priority frame between the chunks of the scene.
+  const chunks = d.sent.slice(2)
+  deliver([chunks[0], '!' + JSON.stringify({ type: 'pong', t: 1 }), ...chunks.slice(1)])
+  deliver(d.sent.slice(0, 2))
+  assert.deepEqual(
+    output.map((m) => m.type),
+    ['pong', 'scene', 'ack', 'ping', 'view'],
+  )
+  assert.equal(output[1].name.length, 200000)
+})
+
+test('a pasted pairing link or bare code yields the invitation secret', async () => {
+  const { pairingCode } = await import('../src/padLink.js')
+  const code = 'ab'.repeat(24)
+  assert.equal(pairingCode('https://crackup-studio.netlify.app/?pad#pad=' + code), code)
+  assert.equal(pairingCode('  ' + code.toUpperCase() + '\n'), code)
+  assert.equal(pairingCode('https://example.org/?pad#pad=' + code + 'ff'), null)
+  assert.equal(pairingCode('hello'), null)
+})
+
+test('probes and views use the control channel while bulk data is queued', () => {
+  const channel = () => ({
+    readyState: 'open',
+    bufferedAmount: 0,
+    sent: [],
+    send(data) {
+      this.sent.push(data)
+      this.bufferedAmount += data.length
+    },
+  })
+  const bulk = channel(),
+    ctl = channel()
+  const send = packets(bulk, () => {}, assert.fail)
+  send.attach(ctl)
+  send({ type: 'scene', src: 'a'.repeat(300000) })
+  send({ type: 'ping', id: 1, t: 0 })
+  send({ type: 'view', x: 0, y: 0, scale: 1 })
+  assert.deepEqual(
+    ctl.sent.map((c) => JSON.parse(c.slice(1)).type),
+    ['ping', 'view'],
+  )
+  // Bulk stays bounded by the send buffer limit; the rest waits in the app.
+  assert.ok(bulk.bufferedAmount < 128 * 1024 + 12002)
+  const before = send.backlog()
+  bulk.bufferedAmount = 0
+  bulk.onbufferedamountlow()
+  assert.ok(send.backlog() < before)
+  // The control channel only carries whole priority frames.
+  const got = []
+  const other = channel()
+  const recv = packets(
+    other,
+    (m) => got.push(m.type),
+    () => got.push('fail'),
+  )
+  const ctl2 = channel()
+  recv.attach(ctl2)
+  ctl2.onmessage({ data: '!' + JSON.stringify({ type: 'pong', id: 1 }) })
+  ctl2.onmessage({ data: '.' + JSON.stringify({ type: 'scene' }) })
+  assert.deepEqual(got, ['pong', 'fail'])
+})

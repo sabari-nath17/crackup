@@ -105,3 +105,59 @@ test('moving a photo sends geometry only while replacing its content includes ne
   const patch = editDelta(doc, { items: [replacement] })
   assert.equal(patch.patch[0][1].src, replacement.src)
 })
+
+test('erasing sends only the new cuts and the receiver rebuilds the stroke', async () => {
+  const { editDelta, restoreImage } = await import('../src/padEdits.js')
+  const ink = { id: 'a', type: 'ink', x: 0, y: 0, w: 10, h: 10, d: 'M0 0L10 10'.repeat(500), vw: 10, vh: 10 }
+  const cut = [0.1, 0.1, 0.2, 0.2, 0.5, 0.5]
+  const after = { ...ink, cuts: [cut] }
+  const delta = editDelta({ items: [ink] }, { items: [after] })
+  assert.deepEqual(delta.patch, [[0, { id: 'a', cutsFrom: 0, cuts: [cut] }]])
+  assert.ok(JSON.stringify(delta).length < 100)
+  assert.deepEqual(restoreImage([ink], delta.patch[0][1]), after)
+  const more = { ...after, cuts: [cut, [0, 0, 0.1, 0.1, 1, 1]] }
+  assert.deepEqual(editDelta({ items: [after] }, { items: [more] }).patch[0][1].cuts, [
+    [0, 0, 0.1, 0.1, 1, 1],
+  ])
+  // Any other change sends the full layer.
+  const moved = { ...after, x: 4 }
+  assert.equal(editDelta({ items: [ink] }, { items: [moved] }).patch[0][1], moved)
+  assert.throws(() => restoreImage([{ ...ink, id: 'b' }], delta.patch[0][1]))
+})
+
+test('a held tablet edit merges with newer Mac changes and reports conflicts', async () => {
+  const { mergeItems } = await import('../src/padEdits.js')
+  const a = { id: 'a' },
+    b = { id: 'b' },
+    c = { id: 'c' }
+  const base = { name: 'S', items: [a, b, c] }
+  // The tablet erased b and added d after c. The Mac then added text t.
+  const d = { id: 'd' },
+    t = { id: 't' }
+  const merged = mergeItems(base, { items: [a, c, d] }, { name: 'S', items: [a, b, c, t] })
+  assert.deepEqual(merged.changes.items, [a, c, d, t])
+  assert.deepEqual(merged.conflicts, [])
+  // Both sides changed c: the Mac's version wins and only c is reported.
+  const c1 = { id: 'c', x: 1 },
+    c2 = { id: 'c', x: 2 }
+  const clash = mergeItems(base, { items: [a, b, c1] }, { name: 'S', items: [a, b, c2] })
+  assert.deepEqual(clash.conflicts, ['c'])
+  assert.equal(clash.changes.items, undefined)
+  // The tablet cut a and b while the Mac deleted a: b's cut survives, a is a conflict.
+  const aCut = { id: 'a', cuts: [[0, 0, 1]] },
+    bCut = { id: 'b', cuts: [[0, 0, 1]] }
+  const vanished = mergeItems(base, { items: [aCut, bCut, c] }, { name: 'S', items: [b, c] })
+  assert.deepEqual(vanished.changes.items, [bCut, c])
+  assert.deepEqual(vanished.conflicts, ['a'])
+  // Two legal edits can together exceed the layer budget.
+  const many = Array.from({ length: 19999 }, (_, i) => ({ id: 'l' + i }))
+  const over = mergeItems(
+    { items: many },
+    { items: [...many, { id: 'pad' }] },
+    { items: [...many, { id: 'mac' }] },
+  )
+  assert.equal(over.over, true)
+  // Renames merge when the Mac kept the old name.
+  assert.deepEqual(mergeItems(base, { name: 'New' }, base).changes, { name: 'New' })
+  assert.deepEqual(mergeItems(base, { name: 'New' }, { ...base, name: 'Mac' }).conflicts, ['name'])
+})
