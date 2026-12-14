@@ -21,7 +21,7 @@ _Visual review in the development build. The same screen keeps its instructions 
 
 ## What you can do
 
-- **Draw across iPad and Mac.** Pair with a one-time QR code and see the ink on the Mac before the pen lifts.
+- **Draw across iPad and Mac.** Pair with a one-time QR code and see the ink on the Mac before the pen lifts. Erasing on the iPad previews locally at the display rate, even on dense sketches.
 - **Build a prototype in the browser.** Arrange editable device frames, connect screens with hotspots, and test the flow in Preview.
 - **Carry feedback into the next revision.** Mark what to change and what to preserve. The [visual review branch](https://github.com/sabari-nath17/crackup/tree/feature-expansion) keeps those instructions attached when you replace a screenshot.
 - **Keep an editable copy.** Work offline after the app has loaded and export a `.crackup` project, PNGs, or a PDF.
@@ -90,6 +90,12 @@ npm run build
 npm test
 npx playwright install webkit
 npm run test:browser
+```
+
+To measure erasing on a paired pad, run the dev server on a free port and pass it to the benchmark. `PAD=webkit` uses Playwright WebKit at full speed; `PAD=chromium THROTTLE=4` slows a Chromium pad like an iPad's main thread. `tests/padEraserPerf.spec.js` holds the frame budget for 400 strokes.
+
+```bash
+PORT=5210 SURFACE=quick ERASE=partial N=400 PAD=chromium THROTTLE=4 node tests/pad-eraser-bench.mjs
 ```
 
 [Studio workflows](study/workflows.md) · [Verification and hardware coverage](study/verification.md) · [Documentation index](study/README.md)
