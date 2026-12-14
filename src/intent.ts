@@ -272,7 +272,7 @@ export interface Intent {
   revisions: Entity[]
   components: Entity[]
   groups: Group[]
-  redactions: Entity[]
+  redactions: Redaction[]
   // v1 extension fields are kept within limits.extra.
   [extension: string]: unknown
 }
@@ -343,7 +343,7 @@ export type NPoint = [number, number]
 type Raw = Record<string, unknown>
 type End = { kind: EndpointKind; id: string; code?: string }
 const entityLists = { revisions: 'REV', components: 'CMP' } as const
-const plainLists = ['redactions'] as const
+const plainLists = [] as const
 const known = new Set([
   'schemaVersion',
   'seq',
@@ -474,7 +474,8 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   const A = list(m.annotations),
     R = list(m.references),
     G = list(m.groups),
-    L = list(m.links)
+    L = list(m.links),
+    RED = list(m.redactions)
   const rules = plain(m.rules)
     ? (Object.entries(m.rules)
         .slice(0, limits.list)
@@ -484,6 +485,7 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   if (n.annotations.length !== A.length) return lost('ANN')
   if (n.references.length !== R.length) return lost('REF')
   if (n.groups.length !== G.length) return lost()
+  if (n.redactions.length !== RED.length) return lost()
   if (Object.keys(n.rules).length !== rules.length) return lost('RUL')
   for (const [k, sc] of Object.entries(screens).slice(0, limits.list))
     if (validKey(k) && plain(sc) && !n.screens[k]) return lost('SCR')
@@ -491,14 +493,16 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   const aIds = counts(A.map((o) => o.id)),
     rIds = counts(R.map((o) => o.id)),
     gIds = counts(G.map((o) => o.id)),
+    redIds = counts(RED.map((o) => o.id)),
     ruleIds = counts(rules.map(([k, r]) => (validKey(r.id) ? r.id : k)))
   const unique = (c: Map<string, number>, id: unknown) => validKey(id) && c.get(id) === 1
   const kept = (raw: Raw[], out: { id: string }[], c: Map<string, number>) =>
     raw.every((o, i) => !unique(c, o.id) || out[i].id === o.id)
-  if (!kept(A, n.annotations, aIds) || !kept(R, n.references, rIds) || !kept(G, n.groups, gIds)) return 'lossy'
+  if (!kept(A, n.annotations, aIds) || !kept(R, n.references, rIds) || !kept(G, n.groups, gIds) || !kept(RED, n.redactions, redIds)) return 'lossy'
   for (const id of ruleIds.keys()) if (ruleIds.get(id) === 1 && !n.rules[id]) return 'lossy'
   // Every relationship that pointed at something still points at the same thing.
   for (const [i, a] of A.entries()) if (validKey(a.screen) && n.annotations[i].screen !== a.screen) return 'lossy'
+  for (const [i, red] of RED.entries()) if (validKey(red.screen) && n.redactions[i].screen !== red.screen) return 'lossy'
   for (const [i, r] of R.entries()) if (validKey(r.item) && n.references[i].item !== r.item) return 'lossy'
   for (const [i, g] of G.entries())
     if (Array.isArray(g.screens)) {
@@ -1019,6 +1023,30 @@ export function cleanAnnotation(o: Raw, frames?: Set<string>): Annotation {
   return out
 }
 
+/** Redaction (Milestone 6): blur or solid mask over a screen region. */
+export interface Redaction {
+  id: string
+  code: string
+  screen: string
+  region: NRect
+  style: 'blur' | 'solid'
+  created: number
+  updated: number
+}
+
+export function cleanRedaction(o: Raw, frames?: Set<string>, code?: string): Redaction {
+  const screen = validKey(o.screen) ? o.screen : ''
+  return {
+    id: validKey(o.id) ? o.id : uid(),
+    code: code || (typeof o.code === 'string' ? o.code : ''),
+    screen,
+    region: clampRegion(o.region),
+    style: o.style === 'solid' ? 'solid' : 'blur',
+    created: finiteTime(o.created),
+    updated: finiteTime(o.updated),
+  }
+}
+
 /** Type check for one stored annotation. Gaps are allowed (canonicalization
  * fills them), wrong types are not. */
 function annotationOk(o: Raw) {
@@ -1039,6 +1067,18 @@ function annotationOk(o: Raw) {
     list(o.protectedProperties, limits.affects, (v) => typeof v === 'string' && propertyPattern.test(v)) &&
     list(o.ink, limits.ink, validKey) &&
     (o.orphaned == null || typeof o.orphaned === 'boolean') &&
+    [o.created, o.updated].every((n) => n == null || (typeof n === 'number' && n >= 0))
+  )
+}
+
+/** Type check for one stored redaction (M6). */
+function redactionOk(o: Raw) {
+  return (
+    (o.id == null || validKey(o.id)) &&
+    (o.screen == null || o.screen === '' || validKey(o.screen)) &&
+    (o.region == null ||
+      (Array.isArray(o.region) && o.region.length === 4 && o.region.every((n) => typeof n === 'number'))) &&
+    (o.style == null || o.style === 'blur' || o.style === 'solid') &&
     [o.created, o.updated].every((n) => n == null || (typeof n === 'number' && n >= 0))
   )
 }
@@ -1153,6 +1193,28 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       if (out.seq.ANN >= limits.seq) return false
       a.code = pad('ANN', ++out.seq.ANN)
       return true
+    })
+  }
+  // Redactions (M6)
+  if (Array.isArray(src.redactions)) {
+    const raw = src.redactions.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'redaction',
+    )
+    // Redaction codes are not in seq (not a Kind), so we use a simple counter.
+    let redSeq = 0
+    for (const o of raw) {
+      if (typeof o.code === 'string' && /^RED-\d{3,6}$/.test(o.code)) {
+        const n = +o.code.slice(4)
+        if (n > redSeq) redSeq = n
+      }
+    }
+    out.redactions = raw.map((o, n) => {
+      const code = (typeof o.code === 'string' && /^RED-\d{3,6}$/.test(o.code))
+        ? o.code
+        : 'RED-' + String(++redSeq).padStart(3, '0')
+      return cleanRedaction({ ...o, id: ids[n] }, frames, code)
     })
   }
   if (Array.isArray(src.references)) {
@@ -2424,6 +2486,7 @@ const localKinds: Record<string, { rel: string[]; clean: (o: Raw, key: string, i
   groups: { rel: ['screens'], clean: (o) => cleanGroup(o) },
   rules: { rel: ['scope'], clean: (o, k) => cleanRule(o, k) },
   screens: { rel: ['variantOf', 'deleted'], clean: (o) => cleanScreen(o) },
+  redactions: { rel: ['screen'], clean: (o, _k, items) => cleanRedaction(o, frameKeys(items)) },
 }
 function localEdit(current: Intent, proposed: Intent, project: ProjectLike): Intent | 'budget' | null {
   if (!verified.has(current) || verifiedWith.get(current) !== project.items) return null

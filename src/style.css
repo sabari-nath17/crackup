@@ -1834,3 +1834,116 @@ g[data-note].hl-override {
     min-height: 40px;
   }
 }
+
+/* M6: Handover panel styles */
+.handover-controls {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #e7e5ef;
+}
+.handover-controls h3 {
+  margin: 0 0 12px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.handover-files {
+  border: 1px solid #e7e5ef;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.handover-files legend {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 6px;
+}
+.handover-files label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+.handover-files input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+.handover-redaction-status {
+  background: #fff9eb;
+  border: 1px solid #ffd666;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.handover-redaction-status .status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.handover-redaction-status .link {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.redaction-list {
+  list-style: none;
+  margin: 8px 0 0 0;
+  padding: 8px 0 0 0;
+  border-top: 1px solid #ffd666;
+  font-size: 12px;
+}
+.redaction-list li {
+  padding: 4px 0;
+}
+.confirm-unredacted {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #ffd666;
+  cursor: pointer;
+}
+.confirm-unredacted input {
+  margin-top: 2px;
+}
+.confirm-unredacted span {
+  font-size: 12px;
+}
+.handover-file-count {
+  font-size: 12px;
+  color: #666;
+  margin: 8px 0;
+}
+.handover-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #d93025;
+  background: #fef3f2;
+  border: 1px solid #fecdd2;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.handover-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.handover-actions button {
+  flex: 1;
+  min-width: 140px;
+}
+.handover-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #666;
+  margin-top: 12px;
+}

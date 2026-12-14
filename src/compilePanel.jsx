@@ -7,6 +7,7 @@ import { Copy, CircleAlert, TriangleAlert, CircleCheck } from 'lucide-react'
 import { modes, modeNames, reservedModes } from './compiler.ts'
 import { compileAsync } from './compileClient.js'
 import { Pick } from './panels'
+import { HandoverControls } from './handoverPanel'
 
 const fileNames = ['intent.json', 'instructions.md', 'acceptance-criteria.md']
 // The panel reopens with the mode and screen last chosen, for the session.
@@ -170,7 +171,9 @@ export function CompilePanel({ E: e }) {
         </Button>
         <pre tabIndex={0}>{result ? result.files[file] : ''}</pre>
       </div>
-      <p className="compile-note">Packaging, the ZIP download and redaction arrive with Handover.</p>
+
+      {/* Handover controls (M6) */}
+      {result && <HandoverControls E={e} result={result} />}
     </section>
   )
 }
