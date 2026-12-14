@@ -3140,3 +3140,53 @@ export function applyTokens(
   const next = withinBudget({ ...intent, seq: { ...intent.seq, RUL: seq }, rules })
   return { intent: next, added, updated }
 }
+
+// M9: Component helpers
+/** Add a component. Allocates the next CMP code. */
+export function addComponent(
+  intent: Intent,
+  fields: Partial<Component> & Pick<Component, 'source' | 'category' | 'name'>,
+  now = Date.now(),
+): [Component, Intent] {
+  if (intent.components.length >= limits.list) throw capacity('CMP')
+  const [code, next] = allocate(intent, 'CMP')
+  const c: Component = {
+    id: fields.id || uid(),
+    code,
+    source: fields.source,
+    category: fields.category,
+    name: fields.name,
+    props: fields.props || '{}',
+    overrides: fields.overrides || '{}',
+    states: fields.states || {},
+    motion: fields.motion || [],
+    instances: fields.instances || [],
+    instanceOverrides: fields.instanceOverrides || {},
+    created: now,
+    updated: now,
+  }
+  return [c, withinBudget({ ...next, components: [...next.components, c] as Entity[] })]
+}
+
+/** Update a component. Code, ID and creation time are immutable. */
+export function setComponent(intent: Intent, id: string, changes: Partial<Component>, now = Date.now()): Intent {
+  const i = intent.components.findIndex((c) => c.id === id)
+  if (i < 0) return intent
+  const old = intent.components[i] as Component
+  const updated: Component = { ...old, ...changes, id: old.id, code: old.code, created: old.created, updated: now }
+  if (equal(updated, old)) return intent
+  const components = intent.components.slice()
+  components[i] = updated
+  return withinBudget({ ...intent, components: components as Entity[] })
+}
+
+/** Remove a component. */
+export function removeComponent(intent: Intent, id: string): Intent {
+  const components = intent.components.filter((c) => c.id !== id)
+  return components.length === intent.components.length ? intent : { ...intent, components: components as Entity[] }
+}
+
+/** Instance key for instanceOverrides map. */
+export function instanceKey(screen: string, region: NRect): string {
+  return `${screen}:${region.join(',')}`
+}

@@ -50,8 +50,7 @@ export const modeNames: Record<Mode, string> = {
 }
 /** Modes whose inputs arrive in later milestones. They compile to one clear error. */
 export const reservedModes: Partial<Record<Mode, string>> = {
-  component: 'Component specifications need the component library, which arrives in Milestone 9.',
-  motion: 'Motion specifications need the motion storyboard, which arrives in Milestone 9.',
+  // M9: component and motion modes are now available
 }
 export const schemaName = 'crackup.intent/1'
 /** Largest generated file. Past it the file is replaced by a notice and an error is raised. */
@@ -899,8 +898,9 @@ const taskOf = (mode: Mode, name: string, screens: string[], edits: number) => {
     case 'rules':
       return 'Apply the persistent design rules' + (name ? ' of ' + name : '')
     case 'component':
+      return 'Implement the component' + (list ? ' ' + list : ' specifications')
     case 'motion':
-      return modeNames[mode] + ' (not available yet)'
+      return 'Implement motion transitions for' + (list ? ' ' + list : ' the selected components')
     default:
       return 'Implement the design direction' + (name ? ' for ' + name : '')
   }
