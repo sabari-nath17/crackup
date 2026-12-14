@@ -5,8 +5,8 @@
 // in a fixed order, and a timestamp appears only when `now` is passed.
 // Erasable TypeScript only, so Node, Vite and the compile worker share it.
 import {
-  edges,
-  effectiveLinks,
+  cleanLink,
+  cleanReference,
   effectiveRules,
   effectiveScopes,
   emptyIntent,
@@ -14,11 +14,14 @@ import {
   canonicalIntent,
   normalizeIntent,
   opaqueReason,
-  regionIn,
+  ownership,
+  ruleChain,
   ruleConflicts,
   ruleIndex,
   screenInfo,
   screenRole,
+  toLocal,
+  toWorld,
   traits,
   variantsOf,
   type Annotation,
@@ -185,11 +188,18 @@ const uniqSorted = (xs: Iterable<string>) => [...new Set(xs)].filter(Boolean).so
 const round = (n: number) => Math.round(n * 100) / 100
 const textOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
+// Bidirectional formatting controls (LRE, RLE, PDF, LRO, RLO, LRI, RLI, FSI, PDI).
+const bidiPattern = /[\u202A-\u202E\u2066-\u2069]/
+const bidiAll = /[\u202A-\u202E\u2066-\u2069]/g
+const encoder = new TextEncoder()
+const utf8 = (s: string) => encoder.encode(s).length
+const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 /** Free-form intent written into Markdown, escaped at output (the sink
  * contract): no raw HTML, no link or image syntax, no heading, list, table or
  * emphasis injection, and one line, whatever the user typed. */
 export function md(s: unknown): string {
   return String(s ?? '')
+    .replace(bidiAll, (c) => '(U+' + c.charCodeAt(0).toString(16).toUpperCase() + ')')
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -226,16 +236,25 @@ function ingest(p: ProjectLike): { intent: Intent; opaque: string } {
 export function compile(project: ProjectLike, options: CompileOptions): CompileResult {
   const mode: Mode = (modes as readonly string[]).includes(options?.mode) ? options.mode : 'project'
   const issues: Issue[] = []
+  // `subject` tells apart issues with one code and the same refs, such as two
+  // traits two references both set. It is part of the acknowledgement key.
   const issue = (
     code: string,
     severity: Severity,
     refs: string[],
     message: string,
     target?: Issue['target'],
+    subject?: string,
   ) => {
     const r = uniqSorted(refs)
-    issues.push({ code, severity, refs: r, message, key: code + ':' + r.join(','), ...(target ? { target } : {}) })
+    const key = code + ':' + r.join(',') + (subject ? ':' + subject.replace(/[^\w.,-]/g, '-') : '')
+    issues.push({ code, severity, refs: r, message, key, ...(target ? { target } : {}) })
   }
+  // A timestamp only from a valid time; anything else is reported, not thrown.
+  const now = options?.now
+  const stamp = typeof now === 'number' && Number.isFinite(now) && Math.abs(now) <= 8.64e15 ? new Date(now).toISOString() : ''
+  if (now != null && !stamp)
+    issue('W-INVALID-TIMESTAMP', 'warning', [], 'The requested timestamp is not a valid time, so the output carries none.')
 
   // Stage 1: ingest.
   const p = project
@@ -294,8 +313,11 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
       }
       if (!scopeScreens.size) issue('E-NO-SCOPE', 'error', [], 'Choose a screen to compile.')
     } else if (mode === 'project' || mode === 'revision') {
-      const only = pickScreens(options.screens)
-      for (const id of frames.keys()) if (isScreen(id) && (!only.length || only.includes(id))) scopeScreens.add(id)
+      // No screens means every screen; screens that all fail to exist mean none.
+      const asked = (options.screens || []).map(String)
+      const only = asked.filter(isScreen)
+      if (asked.length && !only.length) issue('E-NO-SCOPE', 'error', [], 'None of the chosen screens is in this sketch.')
+      for (const id of frames.keys()) if (isScreen(id) && (!asked.length || only.includes(id))) scopeScreens.add(id)
     }
     if (mode !== 'quick' && mode !== 'rules')
       for (const a of intent.annotations)
@@ -343,46 +365,83 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
         { kind: 'annotation', id: a.id },
       )
 
-  // References: the effective links that reach a target in scope.
-  const reaches = (t: Link['target']) =>
-    (t.kind === 'screen' && scopeScreens.has(t.id)) || (t.kind === 'annotation' && allNotes.has(t.id))
-  const live = effectiveLinks(p, intent).filter((e) => reaches(e.target))
-  // Raw links into the scope whose reference is missing or has lost its layer.
-  for (const l of intent.links) {
-    if (!reaches(l.target)) continue
-    const r = refs.get(l.ref)
-    const where = l.target.kind === 'screen' ? code(l.target.id) : notes.get(l.target.id)?.code || ''
-    if (!r)
-      issue('E-BROKEN-REFERENCE', 'error', [where], 'A reference linked to ' + where + ' no longer exists.', l.target.kind === 'screen' ? { kind: 'screen', id: l.target.id } : { kind: 'annotation', id: l.target.id })
-    else if (r.orphaned)
+  // References. Every link that reaches the scope, directly or through variant
+  // scope, is a dependency, whatever the state of its reference. For read-only
+  // intent the stored records are the evidence, since the readable view may
+  // have dropped exactly the links that are broken.
+  const raw = (plain(p.intent) ? p.intent : {}) as Record<string, unknown>
+  const itemIds = new Set(items.map((o) => String(o.id)))
+  const evidenceLinks: Link[] =
+    opaque && Array.isArray(raw.links) ? (raw.links as unknown[]).filter(plain).map((o) => cleanLink(o as Record<string, unknown>)) : intent.links
+  const evidenceRefs: Map<string, Reference> =
+    opaque && Array.isArray(raw.references)
+      ? new Map(
+          (raw.references as unknown[])
+            .filter(plain)
+            .map((o) => cleanReference(o as Record<string, unknown>, itemIds))
+            .map((r) => [r.id, r]),
+        )
+      : refs
+  const variantMemo = new Map<string, string[]>()
+  const variantsIn = (id: string) => {
+    if (!variantMemo.has(id)) variantMemo.set(id, variantsOf(p, intent, id))
+    return variantMemo.get(id)!
+  }
+  const liveNote = (id: string) => allNotes.has(id) && !notes.get(id)!.orphaned && isScreen(notes.get(id)!.screen)
+  type Reach = { link: Link; target: Link['target']; via?: string }
+  const reachOf = (l: Link): Reach[] => {
+    const out: Reach[] = []
+    if (l.target.kind === 'screen') {
+      if (scopeScreens.has(l.target.id)) out.push({ link: l, target: l.target })
+      if (l.scope === 'variants')
+        for (const v of variantsIn(l.target.id)) if (scopeScreens.has(v)) out.push({ link: l, target: { kind: 'screen', id: v }, via: l.target.id })
+    } else if (l.target.kind === 'annotation' && liveNote(l.target.id)) out.push({ link: l, target: l.target })
+    return out
+  }
+  const targetCode = (t: Link['target']) => (t.kind === 'screen' ? code(t.id) : t.kind === 'annotation' ? notes.get(t.id)?.code || '' : '')
+  const navTo = (t: Link['target']): Issue['target'] => (t.kind === 'screen' ? { kind: 'screen', id: t.id } : { kind: 'annotation', id: t.id })
+  // Direct links first, so a direct link wins over an inherited one for the same pair.
+  const reached: Reach[] = []
+  const pairs = new Set<string>()
+  for (const e of evidenceLinks.flatMap(reachOf).sort((a, b) => (a.via ? 1 : 0) - (b.via ? 1 : 0))) {
+    const r = evidenceRefs.get(e.link.ref)
+    const where = targetCode(e.target)
+    if (!r) {
+      issue('E-BROKEN-REFERENCE', 'error', [where], 'A reference linked to ' + where + ' no longer exists.', navTo(e.target))
+      continue
+    }
+    if (r.orphaned || !itemIds.has(r.item)) {
       issue(
         'E-BROKEN-REFERENCE',
         'error',
         [r.code, where],
-        r.code + ' is linked to ' + where + ' but its image or frame was deleted. Restore it or remove the link.',
+        r.code + ' applies to ' + where + (e.via ? ' through ' + code(e.via) : '') + ' but its image or frame was deleted. Restore it or remove the link.',
         { kind: 'reference', id: r.id },
       )
+      continue
+    }
+    const k = r.id + '\n' + e.target.kind + '\n' + e.target.id
+    if (pairs.has(k)) continue
+    pairs.add(k)
+    reached.push(e)
   }
   // Missing component dependencies: links to components or states the sketch does not have.
   const components = new Set(intent.components.map((c) => String(c.id)))
-  for (const l of intent.links) {
-    if (l.target.kind !== 'component' && l.target.kind !== 'state') continue
-    if (mode !== 'project') continue
-    if (components.has(l.target.id)) continue
-    const r = refs.get(l.ref)
-    issue(
-      'E-MISSING-DEPENDENCY',
-      'error',
-      [r?.code || ''],
-      (r?.code || 'A reference') + ' is linked to a ' + l.target.kind + ' that is not in this sketch. Components arrive in Milestone 9.',
-      r ? { kind: 'reference', id: r.id } : undefined,
-    )
-  }
+  if (mode === 'project' && !options.screens?.length)
+    for (const l of evidenceLinks) {
+      if (l.target.kind !== 'component' && l.target.kind !== 'state') continue
+      if (components.has(l.target.id)) continue
+      const r = evidenceRefs.get(l.ref)
+      issue(
+        'E-MISSING-DEPENDENCY',
+        'error',
+        [r?.code || ''],
+        (r?.code || 'A reference') + ' is linked to a ' + l.target.kind + ' that is not in this sketch. Components arrive in Milestone 9.',
+        r ? { kind: 'reference', id: r.id } : undefined,
+      )
+    }
   const usedRefs = new Map<string, Reference>()
-  for (const e of live) {
-    const r = refs.get(e.link.ref)
-    if (r) usedRefs.set(r.id, r)
-  }
+  for (const e of reached) usedRefs.set(e.link.ref, evidenceRefs.get(e.link.ref)!)
   for (const r of usedRefs.values()) {
     const item = itemById.get(r.item)
     if (r.sourceRemoved && r.kind === 'website')
@@ -396,21 +455,20 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
     if (item && item.type === 'image' && !isRaster(item.src))
       issue('E-BROKEN-REFERENCE', 'error', [r.code], r.code + ' has no readable image. Replace its image.', { kind: 'reference', id: r.id })
   }
-  // A slim project for sentences: frames and the referenced layers, so a link
-  // reads exactly as on the canvas without scanning every layer per link.
+  // A slim project for sentences: frames and the referenced layers. Every link
+  // is described for the one target it reaches in scope, so a sentence never
+  // names a screen outside the scope.
   const slim: ProjectLike = {
     items: items.filter((o) => o.type === 'frame' || [...usedRefs.values()].some((r) => r.item === String(o.id))),
     intent,
   }
-  const targetCode = (t: Link['target']) =>
-    t.kind === 'screen' ? code(t.id) : t.kind === 'annotation' ? notes.get(t.id)?.code || '' : t.kind + ' ' + t.id
   const specRefs: SpecReference[] = [...usedRefs.values()].sort(byCode).map((r) => ({
     code: r.code,
     kind: r.kind,
     title: r.title || itemById.get(r.item)?.name || '',
     source: r.source || null,
     cropped: !!r.crop,
-    links: live
+    links: reached
       .filter((e) => e.link.ref === r.id)
       .map((e) => ({
         target: targetCode(e.target),
@@ -418,31 +476,25 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
         preserveOthers: e.link.adopt.length < traits.length,
         scope: e.link.scope,
         via: e.via ? code(e.via) : null,
-        sentence: describeLink(slim, e.via ? { ...e.link, target: e.target, scope: 'target' } : e.link, intent),
+        sentence: describeLink(slim, { ...e.link, target: e.target, scope: 'target' }, intent),
       }))
       .sort((a, b) => codeOrder(a.target, b.target) || textOrder(a.sentence, b.sentence)),
   }))
   const refsFor = (t: Link['target']) =>
-    uniqSorted(live.filter((e) => e.target.kind === t.kind && e.target.id === t.id).map((e) => refs.get(e.link.ref)?.code || ''))
+    uniqSorted(reached.filter((e) => e.target.kind === t.kind && e.target.id === t.id).map((e) => refs.get(e.link.ref)?.code || evidenceRefs.get(e.link.ref)?.code || ''))
 
-  // Unlinked references sitting on the canvas, within the scope's screens.
+  // Unlinked references sitting on the canvas, owned (as the editor decides
+  // ownership, rotation aware and order independent) by a screen in scope.
   const linked = new Set(intent.links.map((l) => l.ref))
   const unlinked = intent.references.filter((r) => !r.orphaned && !linked.has(r.id))
   if (unlinked.length && mode !== 'rules' && !reserved) {
-    const owned = new Map<string, string>()
-    for (const r of unlinked) {
-      const o = itemById.get(r.item)
-      if (!o) continue
-      const c = { x: o.x + o.w / 2, y: o.y + o.h / 2 }
-      for (const f of frames.values())
-        if (String(f.id) !== r.item && isScreen(String(f.id))) {
-          const [nx, ny] = regionIn({ x: c.x, y: c.y, w: 0, h: 0 }, f)
-          if (nx > 0 && nx < 1 && ny > 0 && ny < 1) owned.set(r.id, String(f.id))
-        }
-    }
+    const owners = ownership(items)
+    const everything = mode === 'project' && !options.screens?.length
     for (const r of unlinked.sort(byCode)) {
-      const on = owned.get(r.id)
-      if (mode === 'project' ? true : on != null && scopeScreens.has(on))
+      const o = itemById.get(r.item)
+      const f = o && owners.get(o)
+      const on = f && isScreen(String(f.id)) ? String(f.id) : null
+      if (everything || (on != null && scopeScreens.has(on)))
         issue('W-UNLINKED-REFERENCE', 'warning', [r.code], r.code + ' is on the canvas but not linked to anything, so agents will not see it.', {
           kind: 'reference',
           id: r.id,
@@ -487,32 +539,19 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
       )
   }
 
-  // Interaction triggers: a Connect annotation needs a prototype link from its region.
-  const connects = edits.filter((a) => a.action === 'Connect' && !a.orphaned)
-  const navFrom = new Map<string, { to: string; items: string[] }[]>()
-  if (connects.length)
-    for (const e of edges(p, { type: 'navigates_to' })) {
-      if (e.fromKind !== 'screen') continue
-      if (!navFrom.has(e.from)) navFrom.set(e.from, [])
-      navFrom.get(e.from)!.push({ to: e.to, items: ((e.data?.items as string[]) || []).map(String) })
-    }
+  // Interaction triggers. A Connect annotation is satisfied only by a layer
+  // with a prototype link (a hotspot or a linked layer) that overlaps its region
+  // or holds its pin, tested as polygons in the screen's own rotated space. A
+  // frame linking somewhere covers every region on it.
+  const connects = edits.filter((a) => a.action === 'Connect' && !a.orphaned && frames.has(a.screen))
+  const sources = connects.length ? items.filter((o) => o.link != null && isScreen(String(o.link))) : []
   const triggers = new Map<string, string[]>()
   for (const a of connects) {
-    const f = frames.get(a.screen)
-    const [x, y, w, h] = a.region
-    const pin = !w && !h
+    const f = frames.get(a.screen)!
     const to: string[] = []
-    for (const n of navFrom.get(a.screen) || []) {
-      const hit =
-        pin ||
-        n.items.some((id) => {
-          if (id === a.screen) return true
-          const o = itemById.get(id)
-          if (!o || !f) return false
-          const [nx, ny, nw, nh] = regionIn({ x: o.x, y: o.y, w: o.w, h: o.h }, f)
-          return overlaps([nx, ny, nw, nh], [x, y, w, h])
-        })
-      if (hit) to.push(code(n.to))
+    for (const o of sources) {
+      if (String(o.link) === a.screen) continue
+      if (o === f || hits(polygonIn(o, f), a.region)) to.push(code(String(o.link)))
     }
     triggers.set(a.id, uniqSorted(to))
     if (!to.length)
@@ -539,14 +578,24 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
           ? code(r.scope.target)
           : r.scope.level === 'region'
             ? notes.get(r.scope.target)?.code || ''
-            : r.scope.level + ' ' + r.scope.target
+            : r.scope.level // Component, instance and state targets are internal until M9.
   const applied = new Map<string, Set<string>>()
   const apply = (rule: string, where: string) => {
     if (!applied.has(rule)) applied.set(rule, new Set())
     if (where) applied.get(rule)!.add(where)
   }
+  // The rule scopes in play: every tier resolution walks for the targets in
+  // scope (variants reach their bases, annotations their screen and region).
+  // Persistent rules mode is project-wide memory only.
+  const tierKeys = new Set<string>()
+  if (mode === 'rules') tierKeys.add('project:')
+  else if (!reserved) {
+    for (const id of scopeScreens) for (const tier of ruleChain(p, intent, { kind: 'screen', id })) for (const k of tier) tierKeys.add(k)
+    for (const id of allNotes) if (liveNote(id)) tierKeys.add('region:' + id)
+  }
+  const keyOf = (r: { scope: Rule['scope'] }) => r.scope.level + ':' + (r.scope.target || '')
   if (mode === 'rules') {
-    for (const r of Object.values(rulesById)) if (r.status === 'approved' && !r.valueRemoved) apply(r.id, '')
+    for (const r of index.by.get('project:') || []) apply(r.id, '')
   } else if (!reserved) {
     const add = (res: Resolved[], where: string) => {
       for (const x of res) apply(x.rule, where)
@@ -557,7 +606,7 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
     // explicit override wins, otherwise the lowest code; negatives accumulate.
     for (const id of allNotes) {
       const a = notes.get(id)!
-      if (a.orphaned || !isScreen(a.screen)) continue
+      if (!liveNote(id)) continue
       const local = index.by.get('region:' + id) || []
       const keys = new Map<string, Rule[]>()
       for (const r of local) {
@@ -596,12 +645,7 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
   specRules.sort(byCode)
   avoid.sort(byCode)
   // Rules that are not in effect but sit on the scope: proposed, or with a removed value.
-  const touches = (r: Rule) =>
-    mode === 'rules' ||
-    r.scope.level === 'project' ||
-    (r.scope.level === 'group' && intent.groups.some((g) => g.id === r.scope.target && g.screens.some((s) => scopeScreens.has(s)))) ||
-    (r.scope.level === 'screen' && scopeScreens.has(r.scope.target)) ||
-    (r.scope.level === 'region' && allNotes.has(r.scope.target))
+  const touches = (r: Rule) => tierKeys.has(keyOf(r))
   if (!reserved)
     for (const r of Object.values(rulesById).sort(byCode)) {
       if (!touches(r)) continue
@@ -616,13 +660,12 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
   if (!reserved && (mode === 'rules' || scopeScreens.size || allNotes.size))
     for (const c of ruleConflicts(p, intent)) {
       const at = c.at
+      // Relevant when the scope it sits on is a tier the scope resolves through.
       const relevant =
-        mode === 'rules' ||
-        at.level === 'project' ||
-        (c.kind === 'groups' && scopeScreens.has(at.target)) ||
-        (at.level === 'group' && intent.groups.some((g) => g.id === at.target && g.screens.some((s) => scopeScreens.has(s)))) ||
-        (at.level === 'screen' && scopeScreens.has(at.target)) ||
-        (at.level === 'region' && allNotes.has(at.target))
+        c.kind === 'scope'
+          ? tierKeys.has(at.level + ':' + (at.target || ''))
+          : c.rules.some((id) => rulesById[id] && tierKeys.has(keyOf(rulesById[id]))) &&
+            (scopeScreens.has(at.target) || [...scopeScreens].some((s) => ruleChain(p, intent, { kind: 'screen', id: s }).flat().includes('screen:' + at.target)))
       if (!relevant) continue
       const codes = c.rules.map((id) => rulesById[id]?.code || '').filter(Boolean)
       const where = c.kind === 'groups' ? code(at.target) : at.level === 'project' ? 'the project' : targetOf({ scope: at } as Rule)
@@ -632,19 +675,21 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
         codes,
         codes.join(' and ') + ' set ' + c.category + ' ' + c.key + ' to different values for ' + (where || 'the same scope') + '. Mark one as overriding.',
         c.rules[0] ? { kind: 'rule', id: c.rules[0] } : undefined,
+        c.kind + '.' + c.category + '.' + c.key,
       )
     }
-  if (!reserved && mode !== 'rules' && live.length)
+  if (!reserved && mode !== 'rules' && reached.length)
     for (const c of linkConflicts(p)) {
-      if (!reaches(c.target)) continue
+      if (!(c.target.kind === 'screen' ? scopeScreens.has(c.target.id) : c.target.kind === 'annotation' && liveNote(c.target.id))) continue
       const codes = c.refs.map((id) => refs.get(id)?.code || '').filter(Boolean)
       const where = targetCode(c.target)
       issue(
         'W-LINK-CONFLICT',
         'warning',
         [...codes, where],
-        codes.join(' and ') + ' both set ' + c.trait + ' for ' + where + '. Keep one, or say which wins in a note.',
-        c.target.kind === 'screen' ? { kind: 'screen', id: c.target.id } : { kind: 'annotation', id: c.target.id },
+        codes.join(' and ') + ' both set ' + c.trait + ' for ' + where + (c.kind === 'contained' ? ', at the screen and inside it' : '') + '. Keep one, or say which wins in a note.',
+        navTo(c.target),
+        c.trait + '.' + c.kind,
       )
     }
 
@@ -692,9 +737,9 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
     instruction: a.text,
   }))
   const responsive: Spec['responsive'] = []
-  const roots = new Set(screenList.map(rootOf))
+  const roots = new Set(screenList.map((id) => (scopeScreens.has(rootOf(id)) ? rootOf(id) : id)))
   for (const root of [...roots].sort((a, b) => codeOrder(code(a), code(b)))) {
-    const members = [root, ...variantsOf(p, intent, root)].filter((id) => frames.has(id))
+    const members = [root, ...variantsIn(root)].filter((id) => frames.has(id) && scopeScreens.has(id))
     if (members.length < 2) continue
     responsive.push({
       base: code(root),
@@ -714,12 +759,16 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
     const text = a.text || a.action
     if (a.action === 'Question') criteria.push({ source: a.code, kind: 'question', text: 'Resolve the open question ' + a.code + ' on ' + where + ': ' + text })
     else if (a.action === 'Explain') criteria.push({ source: a.code, kind: 'context', text: 'Stay consistent with the context in ' + a.code + ' on ' + where + ': ' + text })
-    else
+    else {
+      const nav = a.action === 'Connect' ? triggers.get(a.id) || [] : null
       criteria.push({
         source: a.code,
         kind: a.strict ? 'required' : 'suggested',
-        text: (a.strict ? 'Must: ' : 'Should: ') + a.action + ' in ' + a.code + ' on ' + where + ': ' + text,
+        text:
+          (a.strict ? 'Must: ' : 'Should: ') + a.action + ' in ' + a.code + ' on ' + where + ': ' + text +
+          (nav ? (nav.length ? ' (navigates to ' + nav.join(', ') + ')' : ' (no navigation defined yet)') : ''),
       })
+    }
   }
   for (const a of preserved) {
     const props = a.protectedProperties.length ? a.protectedProperties.join(', ') : 'any property'
@@ -753,8 +802,25 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
     .sort((a, b) => rank(a.c.kind) - rank(b.c.kind) || a.i - b.i)
     .map(({ c }, i) => ({ id: 'AC-' + String(i + 1).padStart(3, '0'), ...c }))
 
-  // Stage 3 result: issues, ordered, with acknowledgements.
-  const ack = new Set(options.acknowledged || [])
+  // Invisible direction controls in free text: shown as (U+…) in Markdown and reported here.
+  const bidiAt: string[] = []
+  const has = (...v: unknown[]) => v.some((x) => typeof x === 'string' && bidiPattern.test(x))
+  if (has(String((project as { name?: unknown }).name ?? ''))) bidiAt.push('')
+  for (const t of targetsOut) if (has(t.name, t.route, t.notes, t.device)) bidiAt.push(t.screenId)
+  for (const c of [...changes, ...preserveOut]) if (has(c.instruction)) bidiAt.push(c.code)
+  for (const r of specRefs) if (has(r.title, r.source, ...r.links.map((l) => l.sentence))) bidiAt.push(r.code)
+  for (const r of [...specRules, ...avoid]) if (has(r.value, (r as SpecRule).key)) bidiAt.push(r.code)
+  if (bidiAt.length)
+    issue(
+      'W-BIDI-CONTROL',
+      'warning',
+      bidiAt,
+      'Text ' + (uniqSorted(bidiAt).length ? 'in ' + uniqSorted(bidiAt).join(', ') + ' ' : '') + 'contains invisible text-direction controls, which can reorder what readers see. The Markdown files show them as (U+…).',
+    )
+
+  // Stage 3 result: issues, ordered, with acknowledgements: those passed in and
+  // those stored in the sketch (intent.acks), which survive reloads and handover.
+  const ack = new Set([...(options.acknowledged || []), ...(((intent as { acks?: string[] }).acks) || [])])
   const sev = (s: Severity) => (s === 'error' ? 0 : 1)
   const seen = new Set<string>()
   const ordered = issues
@@ -767,38 +833,46 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
   // Stage 5: generate.
   const name = String((project as { name?: unknown }).name ?? '')
   const task = taskOf(mode, name, screenList.map(code), edits.length)
-  const spec: Spec = {
+  const summary = (list: Issue[]) =>
+    list.map((i) => ({ code: i.code, severity: i.severity, refs: i.refs, message: i.message, acknowledged: !!i.acknowledged }))
+  const build = (full: boolean, list: Issue[]): Spec => ({
     schema: schemaName,
     mode,
     task,
-    ...(options.now != null ? { generated: new Date(options.now).toISOString() } : {}),
+    ...(stamp ? { generated: stamp } : {}),
     project: { name },
-    targets: targetsOut,
-    changes,
-    references: specRefs,
-    designRules: { rules: specRules, avoid },
-    responsive,
-    preserve: preserveOut,
-    acceptanceCriteria: acceptance,
-    issues: ordered.map((i) => ({ code: i.code, severity: i.severity, refs: i.refs, message: i.message, acknowledged: !!i.acknowledged })),
-  }
-  const limit = options.maxFileBytes ?? maxFileBytes
-  const files = {
+    targets: full ? targetsOut : [],
+    changes: full ? changes : [],
+    references: full ? specRefs : [],
+    designRules: full ? { rules: specRules, avoid } : { rules: [], avoid: [] },
+    responsive: full ? responsive : [],
+    preserve: full ? preserveOut : [],
+    acceptanceCriteria: full ? acceptance : [],
+    issues: summary(list),
+  })
+  const render = (spec: Spec) => ({
     'intent.json': JSON.stringify(spec, null, 2) + '\n',
     'instructions.md': instructions(spec),
     'acceptance-criteria.md': acceptanceMd(spec),
-  }
-  for (const k of Object.keys(files) as (keyof typeof files)[])
-    if (files[k].length > limit) {
-      errors.push({
-        code: 'E-OUTPUT-TOO-LARGE',
-        severity: 'error',
-        refs: [],
-        message: k + ' would be larger than ' + Math.round(limit / 1e6) + ' MB. Compile a screen or a selection instead.',
-        key: 'E-OUTPUT-TOO-LARGE:' + k,
-      })
-      files[k] = k === 'intent.json' ? '{"schema":"' + schemaName + '","error":"E-OUTPUT-TOO-LARGE"}\n' : '# Output too large\n\nCompile a screen or a selection instead.\n'
+  })
+  let spec = build(true, ordered)
+  let files = render(spec)
+  // The limit is in UTF-8 bytes, as the files are written. Past it, the result is
+  // a consistent reduced specification that carries the error in every file.
+  const limit = options.maxFileBytes ?? maxFileBytes
+  const over = (Object.keys(files) as (keyof typeof files)[]).filter((k) => utf8(files[k]) > limit)
+  if (over.length) {
+    const big: Issue = {
+      code: 'E-OUTPUT-TOO-LARGE',
+      severity: 'error',
+      refs: [],
+      message: over.join(', ') + (over.length > 1 ? ' would be' : ' would be') + ' larger than ' + limit.toLocaleString('en-US') + ' bytes. Compile a screen or a selection instead.',
+      key: 'E-OUTPUT-TOO-LARGE:',
     }
+    errors.unshift(big)
+    spec = build(false, [big, ...ordered])
+    files = render(spec)
+  }
 
   // Stage 6: the handover-ready result.
   return {
@@ -833,16 +907,71 @@ const taskOf = (mode: Mode, name: string, screens: string[], edits: number) => {
 }
 
 /** Whether two normalized regions overlap. A pin (no size) overlaps a region
- * it lies in. Touching edges do not count as overlap. */
+ * only strictly inside it. Touching edges, and a pin on an edge, do not count. */
 export function overlaps(a: number[], b: number[]) {
   const [ax, ay, aw, ah] = a,
     [bx, by, bw, bh] = b
   const e = 1e-9
   const inside = (px: number, py: number, x: number, y: number, w: number, h: number) =>
-    px >= x - e && px <= x + w + e && py >= y - e && py <= y + h + e
-  if (!aw && !ah) return inside(ax, ay, bx, by, bw, bh)
+    px > x + e && px < x + w - e && py > y + e && py < y + h - e
+  if (!aw && !ah) return (!!bw || !!bh) && inside(ax, ay, bx, by, bw, bh)
   if (!bw && !bh) return inside(bx, by, ax, ay, aw, ah)
   return Math.min(ax + aw, bx + bw) - Math.max(ax, bx) > e && Math.min(ay + ah, by + bh) - Math.max(ay, by) > e
+}
+
+type Pt = { x: number; y: number }
+/** A layer's outline in a frame's normalized local space: its own rotation
+ * applied in the world, then the frame's undone, so a rotated frame and a
+ * rotated layer both land where they are drawn. */
+export function polygonIn(o: { x: number; y: number; w: number; h: number; rotation?: unknown }, f: { x: number; y: number; w: number; h: number; rotation?: unknown }): Pt[] {
+  const corners = [
+    { x: o.x, y: o.y },
+    { x: o.x + o.w, y: o.y },
+    { x: o.x + o.w, y: o.y + o.h },
+    { x: o.x, y: o.y + o.h },
+  ]
+  return corners.map((c) => {
+    const l = toLocal(toWorld(c, o as never), f as never)
+    return { x: (l.x - f.x) / (f.w || 1), y: (l.y - f.y) / (f.h || 1) }
+  })
+}
+/** Whether a convex polygon meets a normalized region with positive area, or
+ * holds a pin (inclusive: a pin on a hotspot's edge still taps it). */
+export function hits(poly: Pt[], [x, y, w, h]: number[]) {
+  const e = 1e-9
+  if (!w && !h) {
+    let sign = 0
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i],
+        b = poly[(i + 1) % poly.length]
+      const cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+      if (Math.abs(cross) <= e) continue
+      if (sign && Math.sign(cross) !== sign) return false
+      sign = Math.sign(cross)
+    }
+    return true
+  }
+  const rect = [
+    { x, y },
+    { x: x + w, y },
+    { x: x + w, y: y + h },
+    { x, y: y + h },
+  ]
+  // Separating axes: the rectangle's two, and each polygon edge's normal.
+  const axes: Pt[] = [{ x: 1, y: 0 }, { x: 0, y: 1 }]
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i],
+      b = poly[(i + 1) % poly.length]
+    if (Math.hypot(b.x - a.x, b.y - a.y) > e) axes.push({ x: a.y - b.y, y: b.x - a.x })
+  }
+  for (const ax of axes) {
+    const len = Math.hypot(ax.x, ax.y) || 1
+    const proj = (ps: Pt[]) => ps.map((p) => (p.x * ax.x + p.y * ax.y) / len)
+    const pa = proj(poly),
+      pb = proj(rect)
+    if (Math.min(Math.max(...pa), Math.max(...pb)) - Math.max(Math.min(...pa), Math.min(...pb)) <= e) return false
+  }
+  return true
 }
 
 const regionText = (r: Region) =>
@@ -959,10 +1088,17 @@ function acceptanceMd(s: Spec): string {
     out.push('')
   }
   if (!s.acceptanceCriteria.length) out.push('No criteria: nothing in scope.', '')
+  // Every issue is traced here too, so each code it names appears in this file.
   const blocking = s.issues.filter((i) => i.severity === 'error')
   if (blocking.length) {
     out.push('## Blocking issues', '')
     for (const i of blocking) out.push('- **' + i.code + '** ' + md(i.message))
+    out.push('')
+  }
+  const warned = s.issues.filter((i) => i.severity === 'warning')
+  if (warned.length) {
+    out.push('## Warnings to resolve or accept', '')
+    for (const i of warned) out.push('- [' + (i.acknowledged ? 'x' : ' ') + '] **' + i.code + '** ' + (i.refs.length ? '(' + i.refs.join(', ') + ') ' : '') + md(i.message))
     out.push('')
   }
   return out.join('\n').replace(/\n+$/, '') + '\n'

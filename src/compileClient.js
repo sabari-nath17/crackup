@@ -1,5 +1,8 @@
 // Compile in a Web Worker when the project is large, synchronously otherwise.
 // Both paths run the same compile() from compiler.ts, so results are identical.
+// The API is always promise-based: any failure to start or use the worker,
+// synchronous (a SecurityError from the constructor) or asynchronous, falls
+// back to compiling on the main thread.
 import { compile } from './compiler.ts'
 
 /** Layers, annotations, links and rules together, past which compiling moves off the main thread. */
@@ -10,8 +13,30 @@ export function compileSize(project) {
   return n(project?.items) + n(i?.annotations) + n(i?.links) + n(i?.rules)
 }
 let worker = null,
+  broken = false,
   seq = 0
 const pending = new Map()
+const local = (project, options) =>
+  new Promise((resolve, reject) => {
+    try {
+      resolve(compile(project, options))
+    } catch (error) {
+      reject(error)
+    }
+  })
+function fallBack() {
+  // The worker cannot run here: finish every waiting job on the main thread.
+  broken = true
+  const jobs = [...pending.values()]
+  pending.clear()
+  try {
+    worker?.terminate()
+  } catch {
+    // Already gone.
+  }
+  worker = null
+  for (const job of jobs) local(job.project, job.options).then(job.resolve, job.reject)
+}
 function startWorker() {
   worker = new Worker(new URL('./compileWorker.js', import.meta.url), { type: 'module' })
   worker.onmessage = ({ data }) => {
@@ -23,34 +48,21 @@ function startWorker() {
   }
   worker.onerror = (event) => {
     event.preventDefault?.()
-    // A worker that cannot start or crashed: finish every job on the main thread.
-    const jobs = [...pending.values()]
-    pending.clear()
-    worker?.terminate()
-    worker = null
-    for (const job of jobs) {
-      try {
-        job.resolve(compile(job.project, job.options))
-      } catch (error) {
-        job.reject(error)
-      }
-    }
+    fallBack()
   }
 }
-/** Compile, off the main thread for large projects. Resolves to compile()'s result. */
+/** Compile, off the main thread for large projects. Always resolves to compile()'s result. */
 export function compileAsync(project, options, { threshold = workerThreshold } = {}) {
-  if (typeof Worker === 'undefined' || compileSize(project) < threshold)
-    return new Promise((resolve, reject) => {
-      try {
-        resolve(compile(project, options))
-      } catch (error) {
-        reject(error)
-      }
-    })
-  if (!worker) startWorker()
-  const id = ++seq
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject, project, options })
+  if (broken || typeof Worker === 'undefined' || compileSize(project) < threshold) return local(project, options)
+  try {
+    if (!worker) startWorker()
+    const id = ++seq
+    const job = new Promise((resolve, reject) => pending.set(id, { resolve, reject, project, options }))
     worker.postMessage({ id, project, options })
-  })
+    return job
+  } catch {
+    // Construction or posting failed synchronously, for example a SecurityError.
+    fallBack()
+    return local(project, options)
+  }
 }
