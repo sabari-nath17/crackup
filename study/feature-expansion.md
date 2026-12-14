@@ -260,9 +260,22 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 
 ## Milestone 4 contract
 
-**Schema.** `schemaVersion` is 4 (review fix: the first M4 build kept 3, so an M3 reader canonicalized M4 rules and groups as if they were its own loose records). Migration 3 → 4 gives each group without an ID a deterministic `group-N` ID. Before it runs, `upgradesCleanly` checks that every v3 rule and group survives the M4 cleaners unchanged, so a v3 file that holds data an M4 build would rewrite stays opaque and read-only instead. M3 builds treat v4 data as a newer, opaque schema and pass it through intact, in files and in cloud snapshots.
+**Compatibility scope** (coordinator decision, M4 review round 2). Milestones 1 to 4 were never released. The obligations are:
+1. The shipped production build (0a86d2b, before intent) keeps loading its files, and syncs with this build.
+2. This build's own files from v4 on, and newer versions passed through as opaque data.
+3. Best-effort upgrade of the unreleased M1 to M3 shapes. A malformed old shape is repaired, or kept opaque and read-only. Exotic M3 reserved-field shapes are not preserved byte for byte beyond that.
 
-**Wire format.** For v4 intent, `.crackup` files and cloud snapshots encode any string that matches the generic data check (`url(`, `javascript:`) as `{ $text: base64 }` (`toWire` and `fromWire` in `safeData.js`), except screen routes and notes, which already had their own rules. Older readers therefore never reject a v4 file for rule text, and the current reader decodes before validating. The rule-text exemption from the data check applies to versions 3 and 4 alike.
+**Schema.** `schemaVersion` is 4. Migration 3 → 4 gives each group without an ID a deterministic `group-N` ID. Before v4, `rules` and `groups` were reserved loose records, so validation of a v3 file asks only for the shape the M3 reader accepted. `opaqueReason` then decides: if cleaning would change any field, identity or relationship (an ID that is not its dictionary key, a repeated ID, a non-list `screens`), the original stays opaque and read-only (`older`). Otherwise it upgrades.
+
+**Deterministic IDs.** Reads never invent random IDs. A missing ID is derived from the record's place (`annotation-3`, `reference-1`, `link-2`, `screen-<frame>`), and a repeated one becomes `<id>-2`, `<id>-3` and so on (`freshId`). The same file always opens to the same records.
+
+**Free text and sinks.** The generic data check refuses `url(` and `javascript:` in strings. Known free-text intent fields are exempt from it, and only these: rule value, note and prior values (v3 on), annotation text (v2 on), reference title and note (v3 on, with the source, which canonicalization repairs or removes), link note (v3 on), and screen route and notes (every version). In a newer schema the same fields are exempt only as strings. Nothing rewrites data on read. Safety is enforced at every sink instead:
+- Colour and paint values go through the paint guard (`colorPattern`) before swatches or CSS.
+- The CSS exporter writes a value only when it is valid for its token type, and counts what it leaves out in a header comment. Comment text cannot close the comment.
+- The inspector and every panel render intent only as React text or form values.
+- **Sink contract for later milestones.** Any exporter that writes intent into another format must escape free-form intent at its own output: M5 Markdown (prompt and brief text) and M6 ZIP (file names and manifest text).
+
+**Known limit.** The released pre-intent build applies the generic check to the whole file, so it refuses a file or snapshot whose intent contains `url(` or `javascript:` text. This has been true since M1. The service worker updates that build on the next deploy.
 
 **Rule.**
 
@@ -282,7 +295,8 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 - Tolerant import:
   - Unknown enums fall back to defaults.
   - An unsafe value (`url(`, `javascript:`) is removed and sets `valueRemoved`.
-  - Damaged codes such as `RUL-typo` are reissued deterministically, in v3 and v4 files alike, in rule order, after the highest valid code. Duplicate IDs are repaired.
+  - Damaged codes such as `RUL-typo` are reissued deterministically, in v3 and v4 files alike, in rule order, after the highest valid code. Duplicate IDs are repaired deterministically.
+  - If a rule, annotation or reference cannot be given a code because the sequence is exhausted, the file opens opaque and read-only (`capacity`), with every record kept. The guard also refuses any writable result that would lose one.
   - Only structurally hostile input is refused, as are two rules with the same valid code (the M2 rule).
 - `setRule` refuses a category or value change that leaves a value the category can't use.
 
@@ -291,7 +305,7 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
 **Guard.**
 - Every rule and group helper refuses growth past the budget: `addRule`, `setRule`, `promoteRule`, `addGroup`, `setGroup`. `removeRule` and `removeGroup` only shrink.
 - The editor commits every change through `applyIntent`.
-- Rule text is exempt from the generic data check and is cleaned instead, so one bad value never rejects a file.
+- Rule text is exempt from the generic data check and is cleaned instead, so one bad value never rejects a file (see **Free text and sinks**).
 
 **Resolution** (`effectiveRules(project, { kind: 'screen' | 'annotation', id })`).
 - Precedence runs project → groups → base screens of a variant (farthest first) → screen → region.
@@ -316,14 +330,14 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
   - Colours: hex strings and colour objects (`colorSpace`, `components`, `alpha`, `hex`). Objects are kept as JSON, so they export unchanged. Swatches and CSS show them by `hex`, or as `rgb()` for sRGB.
   - Dimensions and durations: `{ value, unit }` objects and unit strings. A bare number is skipped.
   - Numbers, font weights and cubic-bezier arrays keep their type. Composite tokens (shadow, border, typography, gradient and so on) keep their raw value as JSON, never dropped.
-  - Aliases such as `{color.primary}` resolve through up to 10 hops. The rule keeps the resolved value and the `alias`. Cycles and missing targets are skipped with a reason.
+  - Aliases such as `{color.primary}` and `{spacing.base.$root}` resolve through up to 10 hops. Aliases are resolved at import: the rule stores the value, which the screen, CSS and JSON all use, so they always agree, including after the target is edited. `alias` records where it came from, rewritten to the imported identity (`{colors.primary}`). Cycles and missing targets are skipped with a reason.
 - `importCss` reads custom properties and turns `cubic-bezier()` into an array.
-- The category comes from the first path segment, else `$type`, else the value.
+- The category comes from the first path segment (a category name, or `color`, `colour`, `colours` or `space`, which is then dropped from the key), else `$type`, else the value. `group.$root` is the rule key `group`.
 - Colours must pass the editor's paint guard.
 - Imports are tolerant: bad tokens go into `skipped` with a reason and never fail the import. Past 5,000 tokens or 12 levels of nesting, the rest go into `omitted`, and the panel reports the count.
-- The panel parses after a yield and applies the import in one pass (`applyTokens`) and one guarded commit. 5,050 tokens import in under a second, with no main-thread task over a second.
+- The panel parses after a yield and applies the import in one pass (`applyTokens`) and one guarded commit, as its own undo step. It commits to the editor's latest state (`E.latest()`), never the state the import started from. If that sketch has closed, it stops with a message. 5,050 tokens import in under a second, with no main-thread task over a second.
 - `projectRules(intent, { proposed })` gives the effective project decision per key, the same winner as resolution, plus the same-level conflicts it had to settle by rule order.
-- `exportTokens(rules, conflicts)` and `exportCss(rules, conflicts)` write one value per key. JSON writes DTCG objects for dimensions and durations, keeps aliases, and lists conflicts under `$extensions['app.crackup'].conflicts`. CSS lists them in a header comment, writes cubic-bezier arrays as `cubic-bezier()` and leaves other structured values to JSON. The panel also warns about them. Every exported type re-imports to the same rules.
+- `exportTokens(rules, conflicts)` and `exportCss(rules, conflicts)` write one value per key. JSON writes DTCG objects for dimensions and durations, writes the stored value with the alias under `$extensions['app.crackup'].alias`, and lists conflicts under `$extensions['app.crackup'].conflicts`. CSS lists them in a header comment, writes cubic-bezier arrays as `cubic-bezier()` and leaves other structured values to JSON. The panel also warns about them. Every exported type re-imports to the same rules.
 - `seedTypography(textStyles)` proposes rules and writes nothing.
 
 **For M5.**
@@ -343,7 +357,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
-| 4 | Review fixes, awaiting review | a814cc5, 995d579 |
+| 4 | Second review fixes, awaiting review | a814cc5, 995d579, M4R2 |
 | 5 | Planned | |
 | 6 | Planned | |
 | 7 | Planned | |

@@ -434,7 +434,8 @@ test('review E: a sketch whose rule cannot be coded opens read-only, with every 
   const rule = { id: 'r1', code: 'RUL-typo', scope: { level: 'project', target: '' }, category: 'colors', key: 'brand', value: '#111111', status: 'approved', version: 1, created: 1, updated: 1 }
   const intent = { schemaVersion: 4, seq: { RUL: 999999 }, rules: { r1: rule } }
   await upload(p, sketch({ id: 'full', intent }))
-  await openMemory(p)
-  await expect(panel(p).locator('p')).toContainText('used every rule code')
+  await btn(p, 'Sketch menu').click()
+  await panel(p).getByRole('button', { name: 'Design memory' }).click()
+  await expect(panel(p)).toContainText('used every rule code')
   expect((await download(p)).intent).toEqual(intent)
 })

@@ -2750,7 +2750,8 @@ export function applyTokens(
     if (r.scope.level === 'project' && r.category !== 'negative') byKey.set(r.category + '\n' + r.key, r.id)
   let seq = intent.seq.RUL,
     added = 0,
-    updated = 0
+    updated = 0,
+    count = Object.keys(rules).length
   for (const t of tokens) {
     const id = byKey.get(t.category + '\n' + t.key)
     if (id) {
@@ -2772,7 +2773,8 @@ export function applyTokens(
       updated++
       continue
     }
-    if (seq + 1 > limits.seq || Object.keys(rules).length >= limits.list) throw capacity('RUL')
+    if (seq + 1 > limits.seq || count >= limits.list) throw capacity('RUL')
+    count++
     const r = cleanRule({ ...t, id: uid(), code: pad('RUL', ++seq), version: 1, created: now, updated: now })
     rules[r.id] = r
     byKey.set(t.category + '\n' + t.key, r.id)
