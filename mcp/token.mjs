@@ -1,46 +1,33 @@
-#!/usr/bin/env node
-// Generate a secure per-project token for MCP authentication
-
+// Per-project token: `<project>.token` next to the project, owner-readable only.
 import { randomBytes } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
-import { resolve, dirname } from 'node:path'
+import { writeFile, access } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { tokenPathFor } from './server.mjs'
 
-function generateToken() {
-  // Generate a 32-byte (256-bit) secure random token
-  const bytes = randomBytes(32)
-  return bytes.toString('base64url') // URL-safe base64
+export async function makeToken(projectPath, { rotate = false } = {}) {
+  const file = tokenPathFor(resolve(projectPath))
+  const exists = await access(file).then(() => true, () => false)
+  if (exists && !rotate) throw new Error(`A token already exists at ${file}. Pass --rotate to replace it.`)
+  const token = randomBytes(32).toString('base64url')
+  await writeFile(file, token + '\n', { mode: 0o600 })
+  return { file, token }
 }
 
-async function main() {
-  const projectPath = process.argv[2]
-
-  if (!projectPath) {
-    console.error('Usage: node token.mjs <path-to-project.crackup>')
-    console.error('Generates a .token file in the same directory as the project')
-    process.exit(1)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2)
+  const path = args.find((a) => !a.startsWith('--'))
+  if (!path) {
+    console.error('Usage: node mcp/token.mjs <project.crackup> [--rotate]')
+    process.exit(2)
   }
-
-  const resolvedPath = resolve(projectPath)
-  const dir = dirname(resolvedPath)
-  const tokenPath = resolve(dir, '.token')
-
-  const token = generateToken()
-
-  await writeFile(tokenPath, token)
-
-  console.log('Token generated successfully!')
-  console.log('Token file:', tokenPath)
-  console.log('Token:', token)
-  console.log('')
-  console.log('Store this token securely. It grants full access to this project via MCP.')
-  console.log('Set it as an environment variable or pass it with every MCP request.')
-  console.log('')
-  console.log('Example usage:')
-  console.log(`  export CRACKUP_TOKEN="${token}"`)
-  console.log('  # Then use the token in MCP tool calls')
+  makeToken(path, { rotate: args.includes('--rotate') }).then(
+    ({ file, token }) => {
+      console.log(`Token file: ${file}\nToken: ${token}\nSet CRACKUP_TOKEN to it, or pass it as the \`token\` argument of every tool.`)
+    },
+    (e) => {
+      console.error(e.message)
+      process.exit(1)
+    },
+  )
 }
-
-main().catch((error) => {
-  console.error('Error generating token:', error.message)
-  process.exit(1)
-})

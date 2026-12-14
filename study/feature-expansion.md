@@ -466,45 +466,21 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 ## Milestone 8 contract
 
-**Agent skill** (`agent-skill/SKILL.md`). An open-source skill with frontmatter (name, description, when to use it) that teaches AI coding agents to consume Crackup handover packages. It covers:
-- Interpreting annotations: codes, normalized regions (`0..1`), actions, strictness, priority, status
-- Applying only the `adopt` traits from references (never copy the whole reference blindly)
-- Respecting scope and Preserve constraints with scopes (`visual`, `layout`, `logic`, `accessibility`) and properties
-- Applying design rules per the precedence hierarchy (`project` → `group` → `screen` → `region`)
-- Implementing motion fields when present (duration, easing, reduced-motion fallback)
-- Stopping on ambiguity and flagging conflicts or missing dependencies
-- Self-checking against acceptance criteria before reporting completion
-- Reporting status keyed by annotation code (`completed`, `blocked`, `skipped`)
+**Agent skill** (`agent-skill/SKILL.md`, frontmatter `name: crackup-handover`). It teaches an agent to read issues first, interpret codes, normalized regions, actions, strictness, priority and status, adopt only the listed traits, respect Preserve scopes and properties, apply rules and negatives (precedence `project` < `group` < `screen` < `component` < `instance` < `region` < `state`), implement motion with a reduced-motion fallback, stop and flag ambiguity, self-check `acceptanceCriteria` and report by annotation code. Its `references/` are `intent-schema.md` (the real M5 output, with every enum) and `mcp-tools.md`. Both were rewritten against `compiler.ts` after review: the first draft invented `strict requirement` strictness and an action table of its own.
 
-The skill is concise, with detailed schema documentation in `references/`: `intent-schema.md`, `annotation-actions.md`, `design-rules.md`, and `mcp-tools.md`.
+**MCP server** (`mcp/server.mjs`, `token.mjs`, `cli.mjs`; SDK `@modelcontextprotocol/sdk`, installed in `mcp/`, which is gitignored for `node_modules`, so the integrator runs `cd mcp && npm install`).
+- Imports `src/compiler.ts`, `src/intent.ts` and `src/agentReports.ts` directly. No schema is duplicated. Every read is `compile()` output (`project`, `revision` or `rules` mode), returned unchanged with `ready`, `errors` and `warnings` (issue `target` ids stripped, per the M5 note for M8).
+- Input: a `.crackup` file (plain JSON, as the app writes it) or a ZIP that holds a `*.crackup`. A ZIP without one is refused. The file is re-read on each call.
+- Tools: the twelve of spec §16.1. `get_annotations` returns `annotations` (compiled `changes`) and `preserve`, because the compiler files Preserve annotations under `preserve`. `get_component_spec` returns `{ available: false }` with a Milestone 9 message.
+- **Auth.** `<project>.token` (32 random bytes, base64url, mode 0600, `token` command, `--rotate` to replace) is required on every `tools/call`, as `token` or the server's `CRACKUP_TOKEN`. An explicit wrong token beats a correct environment. Comparison is by constant-time hash. The server does not start without a token. `tools/list` is open (names and schemas only).
+- **Write isolation.** The only write is `<project>.reports.json` (write to `.tmp`, then rename, serialized). It carries `{ format: 'crackup.reports/1', project, reports: { [ANN code]: { status, note, at } }, artifacts: [{ screen, mime, data, note, at }] }`. Reports must name existing annotation codes; statuses are `completed`, `blocked`, `skipped`; notes are stripped of control and bidi characters and capped at 4,000; artifacts must be PNG, JPEG or WebP by magic bytes, at most 6 MB and 20 per file. The test hashes the project file, its mtime and the directory listing before and after every tool.
+- **Redaction.** M6 had not landed. The server cannot bake masks, so `get_screen` refuses (`Redaction is required`) when any `intent.redactions` record names the frame, its code, or no screen at all, and returns no pixels in any field. Reference images are withheld when redactions exist or the reference is cropped. The integrator should replace the refusal with M6's baking once the redaction record shape is known; `covered()` reads `screen`, `frame` or `target` on each record.
 
-**MCP server** (`mcp/`). A local stdio JSON-RPC 2.0 server in Node 26+ that imports `src/intent.ts` and `src/compiler.ts` directly (erasable TS) with no duplicated schema. Uses `@modelcontextprotocol/sdk`.
-- Reads a project from a `.crackup` file passed as CLI argument
-- Tools: `list_projects`, `get_project_context`, `list_screens`, `get_screen`, `get_annotations`, `get_references`, `get_component_spec` (returns "not available until M9"), `get_design_rules`, `get_protected_regions`, `get_pending_changes`, `report_implementation`, `submit_review_artifact`
-- Authentication: per-project token (generated via `token.mjs`, stored in `.token` file) required on every call
-- Write isolation: writes only to `<project>.reports.json` (implementation reports) and `<project>.staging/` (review artifact images), never to the project file itself
-- Redaction: `get_screen` must bake redaction masks into returned images (placeholder error for M6)
-- Security proven in tests: hash project file before and after all write operations
+**App side.** `src/agentReports.ts` (pure, shared with the server) parses and applies; `src/agentReportPanel.jsx` is **Sketch menu → Import agent report**. The file is validated, previewed, and applied only on **Apply**, through `e.change` (so `applyIntent`, the survival guard and one undo step). `completed` moves an `open` or `reopened` annotation to `in_review`; an approval is never overturned and annotation text is never edited. Every report is recorded in the extension field `intent.agentReports` (`{ [ANN code]: { status, note, at } }`), which `preserves` keeps and the panel lists. No schema bump. Review artifacts are listed in the preview and stay in the file: M7's revisions did not exist, so the integrator wires them to `revisions` (`supersedes`) there.
 
-**App side** (`src/agentReports.js`). Import utilities that read `.reports.json` and apply statuses via `applyIntent`:
-- `parseAgentReport(content)`: validates and parses JSON
-- `applyAgentReport(project, report)`: updates annotation statuses (`completed` → `in_review`, `blocked`/`skipped` → `open` with notes)
-- `importAgentReportFile(file, project)`: async file import
-- `importReviewArtifacts(project, stagingDir)`: M7 integration hook (review artifacts become revisions only if M7's `revisions` array exists)
+**Tests.** `tests/mcp.test.mjs` (14 tests) drives the real server over stdio with the initialize handshake, a hard kill after each test and request timeouts, so `npm test` ends. It covers every tool, auth failures (nine argument shapes per tool, environment tokens), refusing to start, hostile reports and artifacts, ZIP input, write isolation, redaction, the token command and report application with the survival guard. `tests/mcp-integration.spec.js` stages a report through the real server, then imports it in the app: refused hostile files, preview, apply, undo, redo, reload and `.crackup` round trip.
 
-The app functions are utilities; a full UI import action would be added in a later refinement pass.
-
-**Tests** (`tests/mcp.test.mjs`). Node tests drive the MCP server over stdio, covering:
-- Authentication (valid token succeeds, invalid fails)
-- Every MCP tool
-- Write isolation proof (project file hash unchanged after `report_implementation` and `submit_review_artifact`)
-- Redaction (error when masks exist, since M6 baking not yet implemented)
-- Report import into the app (via utilities)
-
-**Deferred to later milestones:**
-- M6: Redaction baking in `get_screen`
-- M7: Review artifact import creates `Revision` nodes with `supersedes` edges
-- M9: `get_component_spec` returns real component metadata
+**Deferred.** M6: baked redaction in `get_screen`. M7: artifacts to revisions. M9: `get_component_spec`. A handover ZIP without an embedded `.crackup` cannot be served; if M6's layout omits the project, the server needs a read-only mode over `intent.json`.
 
 ## Working method
 
@@ -521,7 +497,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 5 | Review fixes, awaiting review | 594dd63, 7ff33a0 |
 | 6 | Planned | |
 | 7 | Planned | |
-| 8 | Planned | |
+| 8 | Done, awaiting review | see worker report |
 | 9 | Planned. Component and state link-target editing deferred from M3. | |
 | 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
 | 11 | Planned | |

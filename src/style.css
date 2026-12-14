@@ -1838,3 +1838,19 @@ g[data-note].hl-override {
 .compile-preview pre.stale {
   opacity: 0.55;
 }
+
+/* M8: Import agent report. */
+.panel.agent {
+  width: min(440px, calc(100vw - 28px));
+}
+.agent-pick {
+  cursor: pointer;
+  gap: 8px;
+  justify-content: flex-start;
+}
+@media (pointer: coarse) {
+  .agent-pick,
+  .panel.agent .row {
+    min-height: 44px;
+  }
+}

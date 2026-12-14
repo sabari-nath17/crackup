@@ -445,7 +445,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setDraft(null)
     setLinkDraft(null)
     target(null)
-    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile'].includes(panel)) setPanel(null)
+    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile', 'agent'].includes(panel)) setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)

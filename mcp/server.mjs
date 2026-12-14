@@ -1,946 +1,417 @@
 #!/usr/bin/env node
-// Crackup MCP Server - stdio JSON-RPC 2.0 server for AI agent connectivity
-// Imports intent.ts and compiler.ts directly (erasable TypeScript)
-// Never writes to project files - only to staging files
-
+// Crackup MCP server (Milestone 8). A local stdio server over one project.
+//
+// - The schema and compiler are imported directly from src/ (erasable TS), so
+//   nothing is duplicated. Every read of intent goes through `compile`.
+// - Every tool call needs the per-project token (`<project>.token`, made by the
+//   `token` command), as the `token` argument or the CRACKUP_TOKEN environment
+//   variable of this process.
+// - The server never writes the project file. Its only write is the staging file
+//   `<project>.reports.json`, for implementation reports and review artifacts.
+// - get_screen and reference images never return pixels that a redaction may
+//   cover: M6's baking is a browser operation, so the server refuses instead.
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { resolve, dirname, basename } from 'node:path'
-import { ungzip } from 'pako'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { readFile, writeFile, rename } from 'node:fs/promises'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { basename, dirname, extname, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { unzipSync } from 'fflate'
 
-// Import intent and compiler directly (erasable TS)
 import { compile } from '../src/compiler.ts'
+import { canonicalIntent, canonicalProject } from '../src/intent.ts'
 import {
-  canonicalIntent,
-  canonicalProject,
-  ensureScreens,
-  emptyIntent,
-} from '../src/intent.ts'
+  cleanNote,
+  emptyReports,
+  imageMime,
+  parseReportsFile,
+  reportLimits,
+  reportStatuses,
+} from '../src/agentReports.ts'
 
-class CrackupMCPServer {
-  constructor() {
-    this.server = new Server(
-      {
-        name: 'crackup-mcp-server',
-        version: '1.0.0',
+const maxProjectBytes = 100 * 1024 * 1024
+
+export const tokenPathFor = (projectPath) => {
+  const dir = dirname(projectPath)
+  return resolve(dir, basename(projectPath, extname(projectPath)) + '.token')
+}
+export const reportsPathFor = (projectPath) => {
+  const dir = dirname(projectPath)
+  return resolve(dir, basename(projectPath, extname(projectPath)) + '.reports.json')
+}
+
+/** Read a project from a .crackup file or from a handover ZIP that carries one. */
+export async function readProjectFile(path) {
+  const bytes = await readFile(path)
+  if (bytes.length > maxProjectBytes) throw new Error('Project file is larger than 100 MB.')
+  let text
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+    const files = unzipSync(new Uint8Array(bytes), { filter: (f) => f.originalSize < maxProjectBytes })
+    const name = Object.keys(files).find((n) => /(^|\/)[^/]*\.crackup$/i.test(n) && !n.includes('..'))
+    if (!name) throw new Error('This ZIP does not contain a .crackup project file.')
+    text = Buffer.from(files[name]).toString('utf8')
+  } else text = bytes.toString('utf8')
+  let project
+  try {
+    project = JSON.parse(text)
+  } catch {
+    throw new Error('This file is not a valid Crackup project.')
+  }
+  if (!project || typeof project !== 'object' || !Array.isArray(project.items) || typeof project.name !== 'string')
+    throw new Error('This file is not a valid Crackup project.')
+  return canonicalProject(project)
+}
+
+const hash = (s) => createHash('sha256').update(String(s)).digest()
+const same = (a, b) => timingSafeEqual(hash(a), hash(b))
+const ok = (data, extra = []) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }, ...extra] })
+class Refusal extends Error {}
+const refuse = (m) => {
+  throw new Refusal(m)
+}
+
+const tokenProp = { type: 'string', description: 'Project token (or set CRACKUP_TOKEN for the server process).' }
+const tool = (name, description, properties = {}, required = []) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', properties: { token: tokenProp, ...properties }, required },
+})
+const screenProp = { screenCode: { type: 'string', description: 'Screen code, such as SCR-001.' } }
+
+export const tools = [
+  tool('list_projects', 'List the project this server was started for.'),
+  tool('get_project_context', 'Project summary, screens, scope and whether the handover is ready.'),
+  tool('list_screens', 'Screens with route, platform, viewport and annotation counts.'),
+  tool('get_screen', 'A screen image and its metadata. Refused while redaction masks may cover it.', {
+    ...screenProp,
+  }, ['screenCode']),
+  tool('get_annotations', 'Annotations as compiled: codes, regions, actions, strictness, status.', {
+    ...screenProp,
+    status: { type: 'string', enum: ['open', 'in_review', 'approved', 'reopened'] },
+    action: { type: 'string' },
+  }),
+  tool('get_references', 'References with the traits to adopt. Images only with referenceCode, and never when redacted or cropped.', {
+    referenceCode: { type: 'string' },
+  }),
+  tool('get_component_spec', 'Component specifications (not available until M9).', { componentCode: { type: 'string' } }),
+  tool('get_design_rules', 'Approved design rules and what to avoid.', { category: { type: 'string' } }),
+  tool('get_protected_regions', 'Preserve regions: protections and protected properties.', { ...screenProp }),
+  tool('get_pending_changes', 'Open and reopened annotations, with the Preserve regions that travel with them.', {
+    ...screenProp,
+  }),
+  tool(
+    'report_implementation',
+    'Report status keyed by annotation code. Written to the staging file only; the user imports it.',
+    {
+      report: {
+        type: 'object',
+        description: 'Map of ANN code to { status: completed | blocked | skipped, note? }.',
+        additionalProperties: {
+          type: 'object',
+          properties: { status: { type: 'string', enum: [...reportStatuses] }, note: { type: 'string' } },
+          required: ['status'],
+        },
       },
-      {
-        capabilities: {
-          tools: {},
-        },
-      }
-    )
-
-    this.projectPath = null
-    this.project = null
-    this.projectToken = null
-    this.reportsPath = null
-    this.stagingDir = null
-
-    this.setupToolHandlers()
-    this.setupErrorHandling()
-  }
-
-  async loadProject(path) {
-    const content = await readFile(path, 'utf8')
-    const data = JSON.parse(content)
-
-    // Handle .crackup file format (may be compressed)
-    if (data.compressed) {
-      const bytes = Uint8Array.from(atob(data.data), (c) => c.charCodeAt(0))
-      const uncompressed = ungzip(bytes, { to: 'string' })
-      this.project = JSON.parse(uncompressed)
-    } else {
-      this.project = data
-    }
-
-    // Canonicalize the project
-    this.project = canonicalProject(this.project)
-
-    // Set up paths
-    const dir = dirname(path)
-    const name = basename(path, '.crackup')
-    this.reportsPath = resolve(dir, `${name}.reports.json`)
-    this.stagingDir = resolve(dir, `${name}.staging`)
-
-    return this.project
-  }
-
-  async loadToken(path) {
-    if (!existsSync(path)) {
-      throw new Error(`Token file not found: ${path}. Run 'npm run token' to generate one.`)
-    }
-    const content = await readFile(path, 'utf8')
-    this.projectToken = content.trim()
-  }
-
-  verifyToken(providedToken) {
-    if (!this.projectToken) {
-      throw new Error('No project token configured')
-    }
-    if (providedToken !== this.projectToken) {
-      throw new Error('Invalid token')
-    }
-  }
-
-  setupToolHandlers() {
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: [
-        {
-          name: 'list_projects',
-          description: 'List authorized projects',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'get_project_context',
-          description: 'Retrieve high-level project summary and scope',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'list_screens',
-          description: 'List captured screens with metadata',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'get_screen',
-          description: 'Fetch screen image (with redactions baked) and metadata',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              screenCode: { type: 'string', description: 'Screen code (e.g., SCR-001)' },
-              format: { type: 'string', enum: ['png', 'jpeg', 'webp'], default: 'png' },
-            },
-            required: ['token', 'screenCode'],
-          },
-        },
-        {
-          name: 'get_annotations',
-          description: 'Fetch semantic annotations and coordinates',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              screenCode: { type: 'string', description: 'Filter to one screen (optional)' },
-              status: {
-                type: 'string',
-                enum: ['open', 'in_review', 'approved', 'reopened'],
-                description: 'Filter by status (optional)',
-              },
-              action: {
-                type: 'string',
-                description: 'Filter by action type (optional)',
-              },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'get_references',
-          description: 'Fetch reference assets and property adoption lists',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              referenceCode: { type: 'string', description: 'Fetch specific reference (optional)' },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'get_component_spec',
-          description: 'Fetch component props, states, and dependencies (M9)',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              componentCode: { type: 'string', description: 'Component code (e.g., CMP-001)' },
-            },
-            required: ['token', 'componentCode'],
-          },
-        },
-        {
-          name: 'get_design_rules',
-          description: 'Fetch approved design memory tokens and constraints',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              category: { type: 'string', description: 'Filter by category (optional)' },
-              scope: {
-                type: 'object',
-                description: 'Filter by scope (optional)',
-                properties: {
-                  level: { type: 'string' },
-                  target: { type: 'string' },
-                },
-              },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'get_protected_regions',
-          description: 'Fetch explicit Preserve constraints',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              screenCode: { type: 'string', description: 'Filter to one screen (optional)' },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'get_pending_changes',
-          description: 'Fetch only open or reopened annotations',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              screenCode: { type: 'string', description: 'Filter to one screen (optional)' },
-            },
-            required: ['token'],
-          },
-        },
-        {
-          name: 'report_implementation',
-          description: 'Submit structured status keyed by annotation code',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              report: {
-                type: 'object',
-                description: 'Status map keyed by annotation code',
-                additionalProperties: {
-                  type: 'object',
-                  properties: {
-                    status: { type: 'string', enum: ['completed', 'blocked', 'skipped'] },
-                    note: { type: 'string' },
-                  },
-                  required: ['status'],
-                },
-              },
-            },
-            required: ['token', 'report'],
-          },
-        },
-        {
-          name: 'submit_review_artifact',
-          description: 'Upload updated screenshot for Implementation Review',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              token: { type: 'string', description: 'Authentication token' },
-              screenCode: { type: 'string', description: 'Screen code being revised' },
-              image: { type: 'string', description: 'Base64-encoded image data or data URL' },
-              format: { type: 'string', enum: ['png', 'jpeg', 'webp'], default: 'png' },
-              note: { type: 'string', description: 'Implementation note (optional)' },
-            },
-            required: ['token', 'screenCode', 'image'],
-          },
-        },
-      ],
-    }))
-
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
-      try {
-        const { name, arguments: args } = request.params
-
-        // Verify token for all tools
-        this.verifyToken(args.token)
-
-        switch (name) {
-          case 'list_projects':
-            return await this.listProjects(args)
-          case 'get_project_context':
-            return await this.getProjectContext(args)
-          case 'list_screens':
-            return await this.listScreens(args)
-          case 'get_screen':
-            return await this.getScreen(args)
-          case 'get_annotations':
-            return await this.getAnnotations(args)
-          case 'get_references':
-            return await this.getReferences(args)
-          case 'get_component_spec':
-            return await this.getComponentSpec(args)
-          case 'get_design_rules':
-            return await this.getDesignRules(args)
-          case 'get_protected_regions':
-            return await this.getProtectedRegions(args)
-          case 'get_pending_changes':
-            return await this.getPendingChanges(args)
-          case 'report_implementation':
-            return await this.reportImplementation(args)
-          case 'submit_review_artifact':
-            return await this.submitReviewArtifact(args)
-          default:
-            throw new Error(`Unknown tool: ${name}`)
-        }
-      } catch (error) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ error: error.message }, null, 2),
-            },
-          ],
-          isError: true,
-        }
-      }
-    })
-  }
-
-  async listProjects() {
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(
-            {
-              projects: [
-                {
-                  id: this.project.id,
-                  name: this.project.name,
-                  path: this.projectPath,
-                },
-              ],
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    }
-  }
-
-  async getProjectContext() {
-    const intent = this.project.intent || emptyIntent()
-    const screens = Object.keys(intent.screens || {})
-    const annotations = intent.annotations || []
-    const references = intent.references || []
-
-    const screenList = screens.map((frameId) => {
-      const screen = intent.screens[frameId]
-      const frame = this.project.items.find((it) => it.id === frameId)
-      return {
-        code: screen.code,
-        name: screen.name || (frame ? frame.name : frameId),
-        route: screen.route,
-      }
-    })
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(
-            {
-              project: {
-                name: this.project.name,
-                screenCount: screens.length,
-                annotationCount: annotations.length,
-                referenceCount: references.length,
-              },
-              screens: screenList,
-              scope: 'Full project',
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    }
-  }
-
-  async listScreens() {
-    const intent = this.project.intent || emptyIntent()
-    const screens = []
-
-    for (const [frameId, screenData] of Object.entries(intent.screens || {})) {
-      const frame = this.project.items.find((it) => it.id === frameId)
-      if (!frame) continue
-
-      const annotationCount = (intent.annotations || []).filter((ann) => ann.screen === frameId)
-        .length
-
-      screens.push({
-        code: screenData.code,
-        name: screenData.name || frame.name,
-        route: screenData.route,
-        platform: screenData.platform,
-        viewport: screenData.viewport,
-        device: screenData.device,
-        theme: screenData.theme,
-        breakpoint: screenData.breakpoint,
-        annotationCount,
-        hasRevisions: false, // M7
-      })
-    }
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({ screens }, null, 2),
-        },
-      ],
-    }
-  }
-
-  async getScreen(args) {
-    const { screenCode, format = 'png' } = args
-    const intent = this.project.intent || emptyIntent()
-
-    // Find screen by code
-    const screenEntry = Object.entries(intent.screens || {}).find(
-      ([_, s]) => s.code === screenCode
-    )
-    if (!screenEntry) {
-      throw new Error(`Screen ${screenCode} not found`)
-    }
-
-    const [frameId, screenData] = screenEntry
-    const frame = this.project.items.find((it) => it.id === frameId)
-    if (!frame) {
-      throw new Error(`Frame ${frameId} not found`)
-    }
-
-    // Find the image inside the frame
-    const image = this.project.items.find(
-      (it) => it.type === 'image' && it.x >= frame.x && it.y >= frame.y && it.x + it.w <= frame.x + frame.w
-    )
-
-    // Check for redactions
-    const redactions = (intent.redactions || []).filter((r) => r.screen === frameId)
-    const hasRedactions = redactions.length > 0
-
-    if (hasRedactions) {
-      // M6 would bake redactions here. For now, return error if redactions exist
-      throw new Error('Redaction baking not yet implemented (requires M6)')
-    }
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(
-            {
-              code: screenCode,
-              name: screenData.name || frame.name,
-              route: screenData.route,
-              platform: screenData.platform,
-              viewport: screenData.viewport,
-              device: screenData.device,
-              theme: screenData.theme,
-              breakpoint: screenData.breakpoint,
-              size: { width: frame.w, height: frame.h },
-              image: {
-                data: image ? image.src : null,
-                format: format,
-                width: frame.w,
-                height: frame.h,
-                redacted: hasRedactions,
-              },
-              metadata: {
-                captured: new Date(this.project.updated || Date.now()).toISOString(),
-                source: 'crackup',
-              },
-              domContext: {
-                selectors: {},
-              },
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    }
-  }
-
-  async getAnnotations(args) {
-    const { screenCode, status, action } = args
-    const intent = this.project.intent || emptyIntent()
-    let annotations = intent.annotations || []
-
-    // Filter by screen if specified
-    if (screenCode) {
-      const screenEntry = Object.entries(intent.screens || {}).find(
-        ([_, s]) => s.code === screenCode
-      )
-      if (!screenEntry) {
-        throw new Error(`Screen ${screenCode} not found`)
-      }
-      const [frameId] = screenEntry
-      annotations = annotations.filter((ann) => ann.screen === frameId)
-    }
-
-    // Filter by status if specified
-    if (status) {
-      annotations = annotations.filter((ann) => ann.status === status)
-    }
-
-    // Filter by action if specified
-    if (action) {
-      annotations = annotations.filter((ann) => ann.action === action)
-    }
-
-    // Transform to output format
-    const result = annotations.map((ann) => {
-      const screenEntry = Object.entries(intent.screens || {}).find(
-        ([frameId]) => frameId === ann.screen
-      )
-      const screenCode = screenEntry ? screenEntry[1].code : null
-      const frame = this.project.items.find((it) => it.id === ann.screen)
-
-      const pixels = frame
-        ? {
-            x: Math.round(ann.region[0] * frame.w),
-            y: Math.round(ann.region[1] * frame.h),
-            width: Math.round(ann.region[2] * frame.w),
-            height: Math.round(ann.region[3] * frame.h),
-          }
-        : { x: 0, y: 0, width: 0, height: 0 }
-
-      return {
-        code: ann.code,
-        screenCode,
-        action: ann.action,
-        instruction: ann.text,
-        strictness: ann.strict ? 'strict requirement' : 'flexible suggestion',
-        priority: ann.priority,
-        status: ann.status,
-        region: {
-          normalized: ann.region,
-          pixels,
-        },
-        affects: ann.affects || [],
-        protects: ann.protects || [],
-        protectedProperties: ann.protectedProperties || [],
-        references:
-          (intent.links || [])
-            .filter((link) => link.target.kind === 'annotation' && link.target.id === ann.id)
-            .map((link) => {
-              const ref = intent.references.find((r) => r.id === link.ref)
-              return ref ? ref.code : null
-            })
-            .filter(Boolean) || [],
-        protectedBy: [],
-      }
-    })
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({ annotations: result }, null, 2),
-        },
-      ],
-    }
-  }
-
-  async getReferences(args) {
-    const { referenceCode } = args
-    const intent = this.project.intent || emptyIntent()
-    let references = intent.references || []
-
-    // Filter by code if specified
-    if (referenceCode) {
-      references = references.filter((ref) => ref.code === referenceCode)
-    }
-
-    // Transform to output format
-    const result = references.map((ref) => {
-      const links = (intent.links || [])
-        .filter((link) => link.ref === ref.id)
-        .map((link) => {
-          let targetCode = null
-          if (link.target.kind === 'screen') {
-            const screenEntry = Object.entries(intent.screens || {}).find(
-              ([frameId]) => frameId === link.target.id
-            )
-            targetCode = screenEntry ? screenEntry[1].code : null
-          } else if (link.target.kind === 'annotation') {
-            const ann = (intent.annotations || []).find((a) => a.id === link.target.id)
-            targetCode = ann ? ann.code : null
-          }
-
-          return {
-            targetCode,
-            targetType: link.target.kind,
-            adopt: link.adopt || [],
-            scope: link.scope,
-            sentence: `Adopt ${link.adopt.join(', ')} from ${ref.code}. Preserve all other properties of ${targetCode}.`,
-          }
-        })
-
-      // Get reference image if it's an item
-      const item = this.project.items.find((it) => it.id === ref.item)
-      let imageData = null
-      if (item && item.type === 'image') {
-        imageData = {
-          data: item.src,
-          format: 'png',
-          width: item.w,
-          height: item.h,
-        }
-      }
-
-      return {
-        code: ref.code,
-        kind: ref.kind,
-        title: ref.title,
-        source: ref.source,
-        cropped: !!ref.crop,
-        image: imageData,
-        links,
-      }
-    })
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({ references: result }, null, 2),
-        },
-      ],
-    }
-  }
-
-  async getComponentSpec() {
-    // M9 feature
-    throw new Error('Component specifications are not available until Milestone 9')
-  }
-
-  async getDesignRules(args) {
-    const { category, scope } = args
-    const intent = this.project.intent || emptyIntent()
-    let rules = Object.values(intent.rules || {})
-
-    // Filter by category if specified
-    if (category) {
-      rules = rules.filter((rule) => rule.category === category)
-    }
-
-    // Filter by scope if specified
-    if (scope) {
-      rules = rules.filter(
-        (rule) => rule.scope.level === scope.level && rule.scope.target === scope.target
-      )
-    }
-
-    // Separate negative rules
-    const negativeRules = rules.filter((rule) => rule.category === 'negative')
-    const regularRules = rules.filter((rule) => rule.category !== 'negative')
-
-    // Transform to output format
-    const result = {
-      rules: regularRules
-        .filter((rule) => rule.status === 'approved' && !rule.valueRemoved)
-        .map((rule) => ({
-          code: rule.code,
-          category: rule.category,
-          key: rule.key,
-          value: rule.value,
-          level: rule.scope.level,
-          target: rule.scope.target,
-          appliesTo: [], // Would be computed from effective rules
-          status: rule.status,
-        })),
-      avoid: negativeRules.map((rule) => ({
-        code: rule.code,
-        value: rule.value,
-        level: rule.scope.level,
-        target: rule.scope.target,
-      })),
-      conflicts: [], // Would be computed from ruleConflicts
-    }
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(result, null, 2),
-        },
-      ],
-    }
-  }
-
-  async getProtectedRegions(args) {
-    const { screenCode } = args
-    const intent = this.project.intent || emptyIntent()
-    let annotations = (intent.annotations || []).filter((ann) => ann.action === 'Preserve')
-
-    // Filter by screen if specified
-    if (screenCode) {
-      const screenEntry = Object.entries(intent.screens || {}).find(
-        ([_, s]) => s.code === screenCode
-      )
-      if (!screenEntry) {
-        throw new Error(`Screen ${screenCode} not found`)
-      }
-      const [frameId] = screenEntry
-      annotations = annotations.filter((ann) => ann.screen === frameId)
-    }
-
-    // Transform to output format
-    const result = annotations.map((ann) => {
-      const screenEntry = Object.entries(intent.screens || {}).find(
-        ([frameId]) => frameId === ann.screen
-      )
-      const screenCode = screenEntry ? screenEntry[1].code : null
-      const frame = this.project.items.find((it) => it.id === ann.screen)
-
-      const pixels = frame
-        ? {
-            x: Math.round(ann.region[0] * frame.w),
-            y: Math.round(ann.region[1] * frame.h),
-            width: Math.round(ann.region[2] * frame.w),
-            height: Math.round(ann.region[3] * frame.h),
-          }
-        : { x: 0, y: 0, width: 0, height: 0 }
-
-      return {
-        code: ann.code,
-        screenCode,
-        instruction: ann.text,
-        scopes: ann.protects || [],
-        protectedProperties: ann.protectedProperties || [],
-        region: {
-          normalized: ann.region,
-          pixels,
-        },
-      }
-    })
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({ protected: result }, null, 2),
-        },
-      ],
-    }
-  }
-
-  async getPendingChanges(args) {
-    const { screenCode } = args
-    const intent = this.project.intent || emptyIntent()
-    let annotations = (intent.annotations || []).filter(
-      (ann) => ann.status === 'open' || ann.status === 'reopened'
-    )
-
-    // Filter by screen if specified
-    if (screenCode) {
-      const screenEntry = Object.entries(intent.screens || {}).find(
-        ([_, s]) => s.code === screenCode
-      )
-      if (!screenEntry) {
-        throw new Error(`Screen ${screenCode} not found`)
-      }
-      const [frameId] = screenEntry
-      annotations = annotations.filter((ann) => ann.screen === frameId)
-    }
-
-    // Transform to output format (same as get_annotations)
-    const result = annotations.map((ann) => {
-      const screenEntry = Object.entries(intent.screens || {}).find(
-        ([frameId]) => frameId === ann.screen
-      )
-      const screenCode = screenEntry ? screenEntry[1].code : null
-      const frame = this.project.items.find((it) => it.id === ann.screen)
-
-      const pixels = frame
-        ? {
-            x: Math.round(ann.region[0] * frame.w),
-            y: Math.round(ann.region[1] * frame.h),
-            width: Math.round(ann.region[2] * frame.w),
-            height: Math.round(ann.region[3] * frame.h),
-          }
-        : { x: 0, y: 0, width: 0, height: 0 }
-
-      return {
-        code: ann.code,
-        screenCode,
-        action: ann.action,
-        instruction: ann.text,
-        status: ann.status,
-        priority: ann.priority,
-        strictness: ann.strict ? 'strict requirement' : 'flexible suggestion',
-        region: {
-          normalized: ann.region,
-          pixels,
-        },
-        affects: ann.affects || [],
-        references:
-          (intent.links || [])
-            .filter((link) => link.target.kind === 'annotation' && link.target.id === ann.id)
-            .map((link) => {
-              const ref = intent.references.find((r) => r.id === link.ref)
-              return ref ? ref.code : null
-            })
-            .filter(Boolean) || [],
-      }
-    })
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({ pending: result, count: result.length }, null, 2),
-        },
-      ],
-    }
-  }
-
-  async reportImplementation(args) {
-    const { report } = args
-
-    // Write to staging file, never modify project file
-    const reportData = {
-      timestamp: new Date().toISOString(),
-      report,
-    }
-
-    await writeFile(this.reportsPath, JSON.stringify(reportData, null, 2))
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(
-            {
-              success: true,
-              reportFile: this.reportsPath,
-              annotationsReported: Object.keys(report).length,
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    }
-  }
-
-  async submitReviewArtifact(args) {
-    const { screenCode, image, format = 'png', note } = args
-
-    // Ensure staging directory exists
-    if (!existsSync(this.stagingDir)) {
-      await mkdir(this.stagingDir, { recursive: true })
-    }
-
-    // Generate revision code (would be more sophisticated in M7)
-    const revisionCode = `REV-${String(Date.now()).slice(-6)}`
-
-    // Write image to staging directory
-    const imagePath = resolve(this.stagingDir, `${screenCode}-${revisionCode}.${format}`)
-
-    // Handle data URL or raw base64
-    const imageData = image.startsWith('data:')
-      ? image.split(',')[1]
-      : image
-
-    await writeFile(imagePath, Buffer.from(imageData, 'base64'))
-
-    // Write metadata
-    const metadataPath = resolve(this.stagingDir, `${screenCode}-${revisionCode}.json`)
-    await writeFile(
-      metadataPath,
-      JSON.stringify(
-        {
-          screenCode,
-          revisionCode,
-          format,
-          note,
-          timestamp: new Date().toISOString(),
-        },
-        null,
-        2
-      )
-    )
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(
-            {
-              success: true,
-              revisionCode,
-              staged: true,
-              note: 'Review artifact staged for user import',
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    }
-  }
-
-  setupErrorHandling() {
-    this.server.onerror = (error) => {
-      console.error('[MCP Error]', error)
-    }
-
-    process.on('SIGINT', async () => {
-      await this.server.close()
-      process.exit(0)
-    })
-  }
-
-  async run() {
-    // Load project path from first CLI argument
-    const projectPath = process.argv[2]
-    if (!projectPath) {
-      console.error('Usage: node server.mjs <path-to-project.crackup>')
-      process.exit(1)
-    }
-
+    },
+    ['report'],
+  ),
+  tool(
+    'submit_review_artifact',
+    'Stage an updated screenshot (PNG, JPEG or WebP, base64) for Implementation Review. Staging file only.',
+    {
+      screenCode: screenProp.screenCode,
+      image: { type: 'string', description: 'Base64 image data or a data: URL.' },
+      note: { type: 'string' },
+    },
+    ['screenCode', 'image'],
+  ),
+]
+
+export class CrackupServer {
+  constructor(projectPath, token, env = process.env) {
     this.projectPath = resolve(projectPath)
+    this.reportsPath = reportsPathFor(this.projectPath)
+    this.token = token
+    this.env = env
+    this.server = new Server({ name: 'crackup', version: '1.0.0' }, { capabilities: { tools: {} } })
+    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
+    this.server.setRequestHandler(CallToolRequestSchema, (req) => this.call(req.params.name, req.params.arguments))
+    this.queue = Promise.resolve()
+  }
 
-    // Load project
-    await this.loadProject(this.projectPath)
+  authorize(args) {
+    const given = typeof args?.token === 'string' && args.token ? args.token : this.env.CRACKUP_TOKEN
+    if (typeof given !== 'string' || !given || !same(given, this.token))
+      refuse('Unauthorized: a valid project token is required. Run `crackup-mcp token <project>` and pass it as `token` or CRACKUP_TOKEN.')
+  }
 
-    // Load token from .token file in same directory
-    const tokenPath = resolve(dirname(this.projectPath), '.token')
-    await this.loadToken(tokenPath)
+  async call(name, rawArgs) {
+    try {
+      const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
+      this.authorize(args)
+      const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : null
+      if (!handler) refuse(`Unknown tool: ${name}`)
+      return await handler.call(this, args)
+    } catch (e) {
+      const message = e instanceof Refusal ? e.message : 'Internal error: ' + (e?.message || e)
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: message }, null, 2) }] }
+    }
+  }
 
-    const transport = new StdioServerTransport()
-    await this.server.connect(transport)
+  async load() {
+    const project = await readProjectFile(this.projectPath)
+    return { project, intent: canonicalIntent(project) }
+  }
 
-    console.error('Crackup MCP server running on stdio')
+  frameOf(intent, project, code) {
+    const entry = Object.entries(intent.screens).find(([, s]) => s.code === code)
+    if (!entry) refuse(`Screen ${code} not found.`)
+    const frame = project.items.find((it) => String(it.id) === entry[0])
+    if (!frame) refuse(`Screen ${code} has no frame.`)
+    return { id: entry[0], frame, meta: entry[1] }
+  }
+
+  /** The compiled view every read is served from. */
+  async compiled(options, extra = {}) {
+    const { project, intent } = await this.load()
+    const result = compile(project, options)
+    const issues = (list) => list.map(({ target, ...rest }) => rest)
+    return {
+      project,
+      intent,
+      result,
+      status: {
+        ready: result.ready,
+        errors: issues(result.errors),
+        warnings: issues(result.warnings),
+        ...extra,
+      },
+    }
+  }
+
+  /** A redaction that may cover this frame: it names the frame or its code, or names nothing at all. */
+  covered(intent, frameId, code) {
+    return (intent.redactions || []).some((r) => {
+      const where = r?.screen ?? r?.frame ?? r?.target
+      return where == null || String(where) === String(frameId) || where === code
+    })
+  }
+
+  handlers = {
+    async list_projects() {
+      const { project } = await this.load()
+      return ok({ projects: [{ id: String(project.id), name: project.name, file: basename(this.projectPath) }] })
+    },
+
+    async get_project_context() {
+      const { result, status, intent } = await this.compiled({ mode: 'project' })
+      const s = result.intent
+      return ok({
+        project: s.project,
+        scope: 'Full project',
+        counts: {
+          screens: s.targets.length,
+          annotations: s.changes.length,
+          preserve: s.preserve.length,
+          references: s.references.length,
+          rules: s.designRules.rules.length,
+          avoid: s.designRules.avoid.length,
+          acceptanceCriteria: s.acceptanceCriteria.length,
+          redactions: (intent.redactions || []).length,
+        },
+        screens: s.targets.map((t) => ({ code: t.screenId, name: t.name, route: t.route, platform: t.platform })),
+        task: s.task,
+        ...status,
+      })
+    },
+
+    async list_screens() {
+      const { result, status } = await this.compiled({ mode: 'project' })
+      const count = new Map()
+      for (const c of [...result.intent.changes, ...result.intent.preserve]) count.set(c.screenId, (count.get(c.screenId) || 0) + 1)
+      return ok({
+        screens: result.intent.targets.map((t) => ({ ...t, code: t.screenId, annotationCount: count.get(t.screenId) || 0 })),
+        ...status,
+      })
+    },
+
+    async get_screen({ screenCode }) {
+      const { project, intent, result } = await this.compiled({ mode: 'project' })
+      const { id, frame, meta } = this.frameOf(intent, project, screenCode)
+      if (this.covered(intent, id, screenCode))
+        refuse(`Redaction is required for ${screenCode}: this server cannot bake masks, so it returns no pixels. Export the handover from Crackup instead.`)
+      const cx = (o) => o.x + o.w / 2,
+        cy = (o) => o.y + o.h / 2
+      const images = project.items.filter(
+        (it) => it.type === 'image' && cx(it) >= frame.x && cx(it) <= frame.x + frame.w && cy(it) >= frame.y && cy(it) <= frame.y + frame.h,
+      )
+      const data = images.find((i) => typeof i.src === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(i.src))
+      const target = result.intent.targets.find((t) => t.screenId === screenCode)
+      const info = {
+        code: screenCode,
+        target,
+        redacted: false,
+        imageLayers: images.length,
+        hasImage: !!data,
+        note: images.length > 1 ? 'Several images sit on this screen; the first is returned.' : undefined,
+      }
+      if (!data) return ok({ ...info, note: 'This screen has no embedded raster image.' })
+      const [head, body] = data.src.split(',')
+      return ok(info, [{ type: 'image', data: body, mimeType: head.slice(5, head.indexOf(';')) }])
+    },
+
+    async get_annotations({ screenCode, status, action }) {
+      const { result, status: st } = await this.compiled({ mode: 'project' })
+      let list = result.intent.changes
+      if (screenCode) {
+        if (!result.intent.targets.some((t) => t.screenId === screenCode)) refuse(`Screen ${screenCode} not found.`)
+        list = list.filter((c) => c.screenId === screenCode)
+      }
+      if (status) list = list.filter((c) => c.status === status)
+      if (action) list = list.filter((c) => c.action === action)
+      // Preserve annotations compile into `preserve`, not `changes`.
+      let preserve = result.intent.preserve
+      if (screenCode) preserve = preserve.filter((p) => p.screenId === screenCode)
+      if (status || (action && action !== 'Preserve')) preserve = []
+      return ok({ annotations: list, preserve, ...st })
+    },
+
+    async get_references({ referenceCode }) {
+      const { project, intent, result, status } = await this.compiled({ mode: 'project' })
+      let refs = result.intent.references
+      if (referenceCode) {
+        refs = refs.filter((r) => r.code === referenceCode)
+        if (!refs.length) refuse(`Reference ${referenceCode} not found.`)
+      }
+      const images = []
+      let withheld
+      if (referenceCode) {
+        const rec = intent.references.find((r) => r.code === referenceCode)
+        const item = project.items.find((it) => String(it.id) === String(rec?.item))
+        if (rec?.crop) withheld = 'cropped: the full image is withheld so the excluded area stays private'
+        else if ((intent.redactions || []).length) withheld = 'redactions exist, and this server cannot bake them'
+        else if (typeof item?.src === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(item.src)) {
+          const [head, body] = item.src.split(',')
+          images.push({ type: 'image', data: body, mimeType: head.slice(5, head.indexOf(';')) })
+        }
+      }
+      return ok({ references: refs, imageWithheld: withheld, ...status }, images)
+    },
+
+    async get_component_spec({ componentCode }) {
+      return ok({
+        available: false,
+        componentCode: componentCode ?? null,
+        message: 'Component specifications are not available until Milestone 9.',
+      })
+    },
+
+    async get_design_rules({ category }) {
+      const { result, status } = await this.compiled({ mode: 'rules' })
+      let rules = result.intent.designRules.rules
+      if (category) rules = rules.filter((r) => r.category === category)
+      return ok({ rules, avoid: category ? [] : result.intent.designRules.avoid, ...status })
+    },
+
+    async get_protected_regions({ screenCode }) {
+      const { result, status } = await this.compiled({ mode: 'project' })
+      let list = result.intent.preserve
+      if (screenCode) {
+        if (!result.intent.targets.some((t) => t.screenId === screenCode)) refuse(`Screen ${screenCode} not found.`)
+        list = list.filter((p) => p.screenId === screenCode)
+      }
+      return ok({ protected: list, ...status })
+    },
+
+    async get_pending_changes({ screenCode }) {
+      const { project, intent } = await this.load()
+      let screens
+      if (screenCode) screens = [this.frameOf(intent, project, screenCode).id]
+      const { result, status } = await this.compiled({ mode: 'revision', ...(screens ? { screens } : {}) })
+      const pending = result.intent.changes.filter((c) => c.status === 'open' || c.status === 'reopened')
+      return ok({ pending, count: pending.length, preserve: result.intent.preserve, ...status })
+    },
+
+    async report_implementation({ report }) {
+      if (!report || typeof report !== 'object' || Array.isArray(report)) refuse('`report` must map annotation codes to statuses.')
+      const { intent, project } = await this.load()
+      const known = new Set(intent.annotations.map((a) => a.code))
+      const entries = Object.entries(report)
+      if (!entries.length || entries.length > reportLimits.codes) refuse('Report between 1 and 500 annotation codes.')
+      const now = new Date().toISOString()
+      const next = {}
+      for (const [code, e] of entries) {
+        if (!known.has(code)) refuse(`Unknown annotation code: ${String(code).slice(0, 20)}`)
+        if (!e || typeof e !== 'object' || !reportStatuses.includes(e.status)) refuse(`Invalid status for ${code}. Use completed, blocked or skipped.`)
+        next[code] = { status: e.status, note: cleanNote(e.note), at: now }
+      }
+      return this.stage(project, (file) => {
+        Object.assign(file.reports, next)
+      }, { reported: Object.keys(next).sort() })
+    },
+
+    async submit_review_artifact({ screenCode, image, note }) {
+      const { project, intent } = await this.load()
+      this.frameOf(intent, project, screenCode)
+      if (typeof image !== 'string') refuse('`image` must be base64 or a data URL.')
+      const body = image.startsWith('data:') ? image.slice(image.indexOf(',') + 1) : image
+      if (body.length > (reportLimits.artifactBytes * 4) / 3 + 8 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) refuse('The image is not valid base64 or is too large (6 MB limit).')
+      const mime = imageMime(Buffer.from(body, 'base64').subarray(0, 16))
+      if (!mime) refuse('The image must be a PNG, JPEG or WebP.')
+      return this.stage(project, (file) => {
+        if (file.artifacts.length >= reportLimits.artifacts) refuse('The staging file already holds 20 review artifacts. Import them in Crackup first.')
+        file.artifacts.push({ screen: screenCode, mime, data: body, note: cleanNote(note), at: new Date().toISOString() })
+      }, { artifactsStaged: 1, screen: screenCode })
+    },
+  }
+
+  /** The only write: merge into `<project>.reports.json`, atomically, one at a time. */
+  stage(project, mutate, summary) {
+    const run = async () => {
+      let file = emptyReports(String(project.id))
+      try {
+        const parsed = parseReportsFile(await readFile(this.reportsPath, 'utf8'))
+        if (parsed.ok) file = { ...parsed.file, project: String(project.id) }
+      } catch {}
+      mutate(file)
+      const text = JSON.stringify(file)
+      if (text.length > reportLimits.file) refuse('The staging file is full. Import it in Crackup first.')
+      const tmp = this.reportsPath + '.tmp'
+      await writeFile(tmp, text)
+      await rename(tmp, this.reportsPath)
+      return ok({ staged: true, file: basename(this.reportsPath), ...summary, note: 'Staged for the user to import in Crackup. The project file is not modified.' })
+    }
+    const next = this.queue.then(run, run)
+    this.queue = next.catch(() => {})
+    return next
   }
 }
 
-// Run server
-const server = new CrackupMCPServer()
-server.run().catch(console.error)
+export async function main(argv = process.argv.slice(2)) {
+  const path = argv[0]
+  if (!path) {
+    console.error('Usage: node mcp/server.mjs <project.crackup | handover.zip>')
+    process.exit(2)
+  }
+  const projectPath = resolve(path)
+  let token
+  try {
+    token = (await readFile(tokenPathFor(projectPath), 'utf8')).trim()
+  } catch {
+    console.error(`No token for this project. Run: node mcp/cli.mjs token ${path}`)
+    process.exit(2)
+  }
+  if (!token) process.exit(2)
+  try {
+    await readProjectFile(projectPath)
+  } catch (e) {
+    console.error(e.message)
+    process.exit(2)
+  }
+  const crackup = new CrackupServer(projectPath, token)
+  await crackup.server.connect(new StdioServerTransport())
+  console.error('Crackup MCP server on stdio for', basename(projectPath))
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main()

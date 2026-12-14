@@ -103,24 +103,21 @@ The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN
 
 ### Connect an AI agent directly via MCP
 
-For direct agent connectivity without manual file exports, use the Crackup MCP server:
+The `mcp/` server lets a coding agent read the approved intent and report back, without the ZIP. It runs locally over stdio on Node 26, reads a `.crackup` file (or a handover ZIP that contains one), and serves everything through the same compiler as the Compile panel.
 
 ```sh
-cd mcp
-npm install
-
-# Generate a secure token for your project
-node token.mjs /path/to/project.crackup
-
-# Start the MCP server (stdio JSON-RPC 2.0)
-node server.mjs /path/to/project.crackup
+cd mcp && npm install                    # once: the MCP SDK
+node mcp/cli.mjs token my-sketch.crackup # writes my-sketch.token next to it (owner-only; --rotate replaces it)
+node mcp/cli.mjs my-sketch.crackup       # the stdio server
 ```
 
-The server provides tools for agents to query design intent, fetch screens and annotations, retrieve design rules, and submit implementation reports. All reads are authenticated with the per-project token. Agents can only write to staging files (`.reports.json` for status updates, `.staging/` for review artifacts), never to the project file itself.
+Add it to the agent's MCP config with `command: node`, `args: [mcp/cli.mjs, my-sketch.crackup]` and `CRACKUP_TOKEN` in `env` (or have the agent pass `token` in each call). Every call without the right token is refused.
 
-**Agent skill:** See `agent-skill/SKILL.md` for comprehensive instructions teaching AI coding agents to interpret Crackup visual direction packages. The skill covers annotation actions, reference property mapping, protected regions, design rules, and MCP tool usage.
+Tools: `list_projects`, `get_project_context`, `list_screens`, `get_screen`, `get_annotations`, `get_references`, `get_component_spec` (not available until M9), `get_design_rules`, `get_protected_regions`, `get_pending_changes`, `report_implementation` and `submit_review_artifact`. `get_screen` never returns pixels a redaction mask may cover. Until Handover bakes masks, it refuses those screens.
 
-**Security:** Each project requires its own token. The server never modifies project files directly - all agent writes go to isolated staging files that must be manually imported through the app.
+The server never writes the project. The agent's reports and review screenshots go only to `my-sketch.reports.json`. To bring them in, open **Sketch menu → Import agent report**, choose that file, check the preview and press **Apply**. Annotations the agent finished move to review, and its notes show in the panel. It is one undo step. An approval is never overturned, and your own annotation text is never edited.
+
+**Agent skill:** `agent-skill/SKILL.md` teaches a coding agent to read a handover (codes, regions, actions, strictness), adopt only the listed traits, respect Preserve regions and design rules, stop on ambiguity, check the acceptance criteria and report by annotation code. Its `references/` hold the exact schema and tool list.
 
 ## Find a layer
 

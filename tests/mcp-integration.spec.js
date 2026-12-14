@@ -1,220 +1,138 @@
-// @ts-check
-const { test, expect } = require('@playwright/test')
-const { readFile, writeFile, rm, mkdir } = require('node:fs/promises')
-const { existsSync } = require('node:fs')
-const { resolve } = require('node:path')
-const { randomBytes } = require('node:crypto')
+// M8: a real agent report, staged by the real MCP server, imported in the app.
+import { test, expect } from '@playwright/test'
+import { spawn } from 'node:child_process'
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { btn, upload, download } from './annotate.helpers.js'
 
-const PORT = process.env.PORT || '5203'
-const BASE_URL = process.env.STRESS_URL || `http://localhost:${PORT}`
+const png =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+const sketch = () => ({
+  id: 'agent',
+  name: 'Agent',
+  updated: 1,
+  items: [
+    { id: 'home', type: 'frame', name: 'Home', x: 0, y: 0, w: 400, h: 800, fill: '#ffffff' },
+    { id: 'shot', type: 'image', name: 'Shot', src: png, x: 10, y: 10, w: 100, h: 80 },
+  ],
+  intent: {
+    schemaVersion: 4,
+    screens: { home: { code: 'SCR-001', route: '/home' } },
+    annotations: [
+      { id: 'a1', code: 'ANN-001', screen: 'home', region: [0.1, 0.1, 0.4, 0.2], action: 'Change', text: 'Bigger title', strict: true },
+      { id: 'a2', code: 'ANN-002', screen: 'home', region: [0.5, 0.5, 0.2, 0.2], action: 'Change', text: 'Rounder card' },
+      { id: 'a3', code: 'ANN-003', screen: 'home', region: [0.6, 0.6, 0, 0], action: 'Question', text: 'Collapse?' },
+    ],
+  },
+})
 
-test.describe('M8: Agent Reports and MCP', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto(BASE_URL)
-    // Wait for app to load
-    await page.waitForSelector('[data-testid="toolbar"], .tb', { timeout: 10000 })
-  })
-
-  test('agent report import flow: create annotation → export → simulate agent → import', async ({
-    page,
-  }) => {
-    // 1. Create a frame and annotation
-    await page.click('[aria-label="Add"], [title="Add"]')
-    await page.click('text=Frame')
-
-    // Wait for frame to be created
-    await page.waitForTimeout(500)
-
-    // 2. Add an annotation
-    await page.click('[aria-label="Annotate"], [title="Annotate"]')
-
-    // Click on the frame to create annotation
-    const canvas = page.locator('.camera')
-    const box = await canvas.boundingBox()
-    if (!box) throw new Error('Canvas not found')
-
-    // Click in the frame area
-    await page.mouse.click(box.x + 200, box.y + 200)
-
-    // Type annotation text
-    await page.keyboard.type('Increase heading size')
-    await page.keyboard.press('Enter')
-
-    // Wait for annotation to be created
-    await page.waitForTimeout(500)
-
-    // 3. Check that annotation exists
-    // Open annotations panel
-    await page.click('text=Sketch menu')
-    const annotationsLink = page.locator('text=Annotations')
-    if (await annotationsLink.isVisible()) {
-      await annotationsLink.click()
-      await page.waitForTimeout(500)
-
-      // Should see at least one annotation
-      const annList = page.locator('[data-testid="annotation-list"], .annotations-list')
-      const count = await annList.locator('[data-code^="ANN-"]').count()
-      expect(count).toBeGreaterThanOrEqual(1)
-
-      // Close panel
-      await page.keyboard.press('Escape')
-    }
-
-    // 4. Test agent report utilities (via console)
-    // This tests the agentReports.js module integration
-    const result = await page.evaluate(() => {
-      // Simulate what would happen when importing an agent report
-      const mockReport = {
-        timestamp: new Date().toISOString(),
-        report: {
-          'ANN-001': {
-            status: 'completed',
-            note: 'Increased heading to 32px',
-          },
-        },
+// Stage a report through the real server over stdio.
+async function stage(dir) {
+  const file = join(dir, 'agent.crackup')
+  await writeFile(file, JSON.stringify(sketch()))
+  await writeFile(join(dir, 'agent.token'), 'secret')
+  const child = spawn(process.execPath, [resolve('mcp/server.mjs'), file], { stdio: ['pipe', 'pipe', 'inherit'] })
+  try {
+    let buffer = ''
+    const waiting = new Map()
+    child.stdout.on('data', (d) => {
+      buffer += d
+      for (let i; (i = buffer.indexOf('\n')) >= 0; ) {
+        const m = JSON.parse(buffer.slice(0, i))
+        buffer = buffer.slice(i + 1)
+        waiting.get(m.id)?.(m)
       }
-
-      // Check if agentReports module is available
-      // In production, this would be imported and used
-      return { ok: true, mockReport }
     })
+    let id = 0
+    const rpc = (method, params) =>
+      new Promise((res) => {
+        waiting.set(++id, res)
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      })
+    await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'pw', version: '1' } })
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+    const r = await rpc('tools/call', {
+      name: 'report_implementation',
+      arguments: { token: 'secret', report: { 'ANN-001': { status: 'completed', note: 'Title is 32px <img src=x onerror=alert(1)>' }, 'ANN-002': { status: 'blocked', note: 'Which radius?' } } },
+    })
+    expect(r.result.isError).toBeUndefined()
+  } finally {
+    child.kill('SIGKILL')
+  }
+}
 
-    expect(result.ok).toBe(true)
-  })
+test('import an agent report: preview, apply, undo/redo, reload and file round trip', async ({ page: p }) => {
+  test.setTimeout(120000)
+  const dir = await mkdtemp(join(tmpdir(), 'crackup-agent-'))
+  try {
+    // The real server stages the report; the hostile entry is added by hand below.
+    await stage(dir)
+    const reportsPath = join(dir, 'agent.reports.json')
+    const staging = JSON.parse(await readFile(reportsPath, 'utf8'))
+    staging.reports['ANN-099'] = { status: 'completed', note: 'no such annotation' }
+    await writeFile(reportsPath, JSON.stringify(staging))
 
-  test('annotation status workflow', async ({ page }) => {
-    // Create a simple annotation and verify it has a code
-    await page.click('[aria-label="Add"], [title="Add"]')
-    await page.click('text=Frame')
-    await page.waitForTimeout(300)
-
-    await page.click('[aria-label="Annotate"], [title="Annotate"]')
-
-    const canvas = page.locator('.camera')
-    const box = await canvas.boundingBox()
-    if (!box) throw new Error('Canvas not found')
-
-    await page.mouse.click(box.x + 200, box.y + 200)
-    await page.keyboard.type('Test annotation')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(500)
-
-    // Open annotations list to verify code exists
-    await page.click('text=Sketch menu')
-    const annotationsLink = page.locator('text=Annotations')
-    if (await annotationsLink.isVisible()) {
-      await annotationsLink.click()
-      await page.waitForTimeout(500)
-
-      // Should see annotation with code
-      const hasCode = await page.locator('[data-code^="ANN-"]').count()
-      expect(hasCode).toBeGreaterThan(0)
-
-      // Verify annotation has open status by default
-      const annotation = page.locator('[data-code^="ANN-"]').first()
-      const statusBadge = annotation.locator('[data-status]')
-      if (await statusBadge.count() > 0) {
-        const status = await statusBadge.getAttribute('data-status')
-        expect(['open', 'in_review', 'approved']).toContain(status)
-      }
+    p.on('pageerror', (err) => {
+      throw err
+    })
+    let dialogs = 0
+    p.on('dialog', (d) => (dialogs++, d.dismiss()))
+    await p.goto('/')
+    await upload(p, sketch())
+    const open = async () => {
+      if (await btn(p, 'Close panel').isVisible()) await btn(p, 'Close panel').click()
+      await btn(p, 'Sketch menu').click()
+      await p.locator('.panel').getByRole('button', { name: 'Import agent report' }).click()
+      await expect(p.getByLabel('Agent report', { exact: true }).first()).toBeVisible()
     }
-  })
+    const status = async () => Object.fromEntries((await download(p)).intent.annotations.map((a) => [a.code, a.status]))
+    await open()
 
-  test('export and reload preserves annotations', async ({ page }) => {
-    // Create annotation
-    await page.click('[aria-label="Add"], [title="Add"]')
-    await page.click('text=Frame')
-    await page.waitForTimeout(300)
+    // A hostile file is refused with a message and changes nothing.
+    const input = p.getByTestId('agent-report-file')
+    await input.setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"format":"x"}') })
+    await expect(p.getByRole('alert')).toContainText('not a Crackup agent report')
+    await input.setInputFiles({ name: 'bad2.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ format: 'crackup.reports/1', reports: { 'ANN-001': { status: 'done' } } })) })
+    await expect(p.getByRole('alert')).toContainText('Invalid report entry')
+    expect(await status()).toEqual({ 'ANN-001': 'open', 'ANN-002': 'open', 'ANN-003': 'open' })
 
-    await page.click('[aria-label="Annotate"], [title="Annotate"]')
+    // The real staged file: a preview first, nothing applied yet.
+    await open()
+    await p.getByTestId('agent-report-file').setInputFiles(reportsPath)
+    await expect(p.getByRole('status').filter({ hasText: 'agent.reports.json' })).toContainText('2 annotations, 1 unknown')
+    await expect(p.locator('[data-report="ANN-001"]')).toContainText('completed')
+    await expect(p.locator('[data-report="ANN-002"]')).toContainText('blocked: Which radius?')
+    // The note is text, never markup.
+    await expect(p.locator('[data-report="ANN-001"] img')).toHaveCount(0)
+    expect(await status()).toEqual({ 'ANN-001': 'open', 'ANN-002': 'open', 'ANN-003': 'open' })
+    await open()
+    await p.getByTestId('agent-report-file').setInputFiles(reportsPath)
+    await p.getByRole('button', { name: 'Apply to 2 annotations' }).click()
+    await expect(p.getByText('1 annotation moved to review')).toBeVisible()
+    expect(await status()).toEqual({ 'ANN-001': 'in_review', 'ANN-002': 'open', 'ANN-003': 'open' })
+    const saved = await download(p)
+    expect(saved.intent.agentReports['ANN-002']).toMatchObject({ status: 'blocked', note: 'Which radius?' })
+    expect(saved.intent.annotations.find((a) => a.code === 'ANN-001').text).toBe('Bigger title')
 
-    const canvas = page.locator('.camera')
-    const box = await canvas.boundingBox()
-    if (!box) throw new Error('Canvas not found')
+    // One undo step, then redo.
+    await btn(p, 'Undo').click()
+    expect(await status()).toEqual({ 'ANN-001': 'open', 'ANN-002': 'open', 'ANN-003': 'open' })
+    expect((await download(p)).intent.agentReports).toBeUndefined()
+    await btn(p, 'Redo').click()
+    expect(await status()).toEqual({ 'ANN-001': 'in_review', 'ANN-002': 'open', 'ANN-003': 'open' })
 
-    await page.mouse.click(box.x + 200, box.y + 200)
-    await page.keyboard.type('Export test')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(500)
-
-    // Export project
-    await page.click('text=Sketch menu')
-    await page.click('text=Export')
-
-    // Download handler
-    const [download] = await Promise.all([
-      page.waitForEvent('download'),
-      page.click('text=Crackup file'),
-    ])
-
-    const path = await download.path()
-    expect(existsSync(path)).toBe(true)
-
-    // Verify exported file contains intent
-    const content = await readFile(path, 'utf8')
-    const data = JSON.parse(content)
-    expect(data.intent).toBeDefined()
-    expect(data.intent.annotations).toBeDefined()
-    expect(data.intent.annotations.length).toBeGreaterThan(0)
-
-    // Verify annotation has code
-    const ann = data.intent.annotations[0]
-    expect(ann.code).toMatch(/^ANN-\d{3,6}$/)
-  })
-
-  test('undo and redo preserve annotation codes', async ({ page }) => {
-    // Create annotation
-    await page.click('[aria-label="Add"], [title="Add"]')
-    await page.click('text=Frame')
-    await page.waitForTimeout(300)
-
-    await page.click('[aria-label="Annotate"], [title="Annotate"]')
-
-    const canvas = page.locator('.camera')
-    const box = await canvas.boundingBox()
-    if (!box) throw new Error('Canvas not found')
-
-    await page.mouse.click(box.x + 200, box.y + 200)
-    await page.keyboard.type('Undo test')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(500)
-
-    // Get annotation code
-    let firstCode
-    await page.click('text=Sketch menu')
-    const annotationsLink = page.locator('text=Annotations')
-    if (await annotationsLink.isVisible()) {
-      await annotationsLink.click()
-      await page.waitForTimeout(300)
-
-      const codeElement = page.locator('[data-code^="ANN-"]').first()
-      firstCode = await codeElement.getAttribute('data-code')
-      expect(firstCode).toMatch(/^ANN-\d{3,6}$/)
-
-      await page.keyboard.press('Escape')
-    }
-
-    // Undo
-    await page.keyboard.press('Meta+z')
-    await page.waitForTimeout(300)
-
-    // Redo
-    await page.keyboard.press('Meta+Shift+z')
-    await page.waitForTimeout(300)
-
-    // Verify code is preserved
-    if (firstCode) {
-      await page.click('text=Sketch menu')
-      if (await annotationsLink.isVisible()) {
-        await annotationsLink.click()
-        await page.waitForTimeout(300)
-
-        const afterCode = await page
-          .locator(`[data-code="${firstCode}"]`)
-          .first()
-          .getAttribute('data-code')
-        expect(afterCode).toBe(firstCode)
-      }
-    }
-  })
+    // Reload keeps it, and the .crackup round trip carries it.
+    await p.reload()
+    await expect(btn(p, 'Preview')).toBeVisible()
+    expect(await status()).toEqual({ 'ANN-001': 'in_review', 'ANN-002': 'open', 'ANN-003': 'open' })
+    const again = await download(p)
+    await upload(p, again)
+    expect((await download(p)).intent.agentReports['ANN-001'].status).toBe('completed')
+    await open()
+    await expect(p.locator('[data-imported="ANN-002"]')).toContainText('blocked: Which radius?')
+    expect(dialogs).toBe(0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
