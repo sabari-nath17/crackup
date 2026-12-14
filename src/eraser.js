@@ -87,7 +87,9 @@ export function startErase(d, items, radius, settings) {
   d.radius = radius
   d.partial = !!settings.partial
   d.objects = !!settings.eraseObjects
-  d.eligible = items.filter((o) => eligibleForErase(o, d.objects)).map(target)
+  // `settings.only`, when given, limits what can be erased (Focus Mode).
+  const only = settings.only
+  d.eligible = items.filter((o) => eligibleForErase(o, d.objects) && (!only || only(o))).map(target)
   d.changes = new Map()
   d.ctx = document.createElement('canvas').getContext('2d')
   d.ctx.lineJoin = d.ctx.lineCap = 'round'

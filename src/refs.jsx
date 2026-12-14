@@ -536,6 +536,11 @@ export function ReferenceSection({ E: e, o }) {
         check={(v) => (v ? sourceProblem(v) : '')}
         change={(source) => e.change((i) => setReference(i, r.id, { source }))}
       />
+      {r.sourceRemoved && (
+        <p className="warn-chip" role="status">
+          Source removed: the saved address could not be used. Enter it again to restore it.
+        </p>
+      )}
       {domain && (
         <p>
           <a className="kit-reference" href={r.source} target="_blank" rel="noopener noreferrer">
@@ -738,6 +743,7 @@ export function ReferencesPanel({ E: e }) {
                 <strong>
                   {r.code} · {kindNames[r.kind]}
                   {r.orphaned ? ' · Orphaned' : ''}
+                  {r.sourceRemoved ? ' · Source removed' : ''}
                 </strong>
                 <small>
                   {[

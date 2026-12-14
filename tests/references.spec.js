@@ -484,3 +484,174 @@ test('4: a variant-scoped link reaches the variant on the canvas and in its insp
   await expect(p.locator('.linked-refs')).toContainText('Inherited from SCR-001 Home')
   await expect(p.locator('.linked-refs')).toContainText('This also applies to its variant SCR-002 Detail.')
 })
+
+// Round 2: every mutating input path respects Focus.
+async function worldToScreen(p, x, y) {
+  return p.evaluate(
+    ([x, y]) => {
+      const svg = document.querySelector('.board')
+      const m = /translate\(([-\d.e]+)[ ,]([-\d.e]+)\) scale\(([-\d.e]+)\)/.exec(
+        svg.querySelector(':scope > g').getAttribute('transform'),
+      )
+      const r = svg.getBoundingClientRect()
+      return { x: r.left + +m[1] + x * +m[3], y: r.top + +m[2] + y * +m[3] }
+    },
+    [x, y],
+  )
+}
+async function sweep(p, a, b) {
+  const s = await worldToScreen(p, ...a),
+    e = await worldToScreen(p, ...b)
+  await p.mouse.move(s.x, s.y)
+  await p.mouse.down()
+  await p.mouse.move(e.x, e.y, { steps: 10 })
+  await p.mouse.up()
+}
+async function focusSketch(p, before = async () => {}) {
+  const shot = await png(p, 60, 60, '#16a34a')
+  await upload(p, {
+    id: 'fx',
+    name: 'Focus paths',
+    updated: 1,
+    items: [
+      { id: 's1', type: 'frame', name: 'Home', x: 0, y: 0, w: 400, h: 800, fill: '#ffffff' },
+      {
+        id: 'out',
+        type: 'rect',
+        name: 'Outside',
+        x: 430,
+        y: 200,
+        w: 60,
+        h: 60,
+        fill: 'none',
+        stroke: '#111111',
+        strokeWidth: 3,
+        drawn: true,
+      },
+      { id: 'img-out', type: 'image', name: 'Outside image', src: shot, x: 430, y: 500, w: 60, h: 60 },
+      { id: 'g1', type: 'rect', name: 'Inside', x: 160, y: 360, w: 40, h: 40, fill: '#2563eb', group: 'G' },
+      { id: 'g2', type: 'rect', name: 'Partner', x: 440, y: 360, w: 40, h: 40, fill: '#dc2626', group: 'G' },
+    ],
+  })
+  // Toolbar and panels are hidden in Focus, so options are set first.
+  await before()
+  await pickFrame(p, 's1')
+  await btn(p, 'Close panel').click()
+  await p.keyboard.press('f')
+  await expect(btn(p, 'Exit focus')).toBeVisible()
+  await expect(p.locator('.board g[data-id="out"]')).toHaveCount(0)
+  await expect(p.locator('.board g[data-id="g2"]')).toHaveCount(0)
+  await p.keyboard.press('Escape')
+  await p.keyboard.press('f')
+  await expect(btn(p, 'Exit focus')).toBeVisible()
+}
+const exitAndRead = async (p) => {
+  await p.keyboard.press('Escape')
+  if (await btn(p, 'Exit focus').isVisible()) await btn(p, 'Exit focus').click()
+  return download(p)
+}
+const eraserSettings = async (p, names) => {
+  await btn(p, 'Eraser').click()
+  await btn(p, 'Eraser').click()
+  for (const n of names) {
+    const sw = p.getByRole('switch', { name: n })
+    if (!(await sw.isChecked())) await sw.click()
+  }
+  await btn(p, 'Close panel').click()
+}
+
+test('Focus: whole, partial and object erasing never reach hidden artwork', async ({ page: p }) => {
+  for (const [names, label] of [
+    [[], 'whole'],
+    [['Partial eraser'], 'partial'],
+    [['Include objects'], 'objects'],
+  ]) {
+    await focusSketch(p, () => eraserSettings(p, names))
+    await p.keyboard.press('e')
+    await sweep(p, [400, 230], [520, 230])
+    await sweep(p, [400, 530], [520, 530])
+    const data = await exitAndRead(p)
+    const out = data.items.find((o) => o.id === 'out')
+    expect(out, label).toBeTruthy()
+    expect(out.cuts, label).toBeUndefined()
+    expect(
+      data.items.find((o) => o.id === 'img-out'),
+      label,
+    ).toBeTruthy()
+    await p.goto('/')
+    await expect(btn(p, 'Preview')).toBeVisible()
+  }
+})
+
+test('Focus: group drags, group expansion, box and lasso only move visible members', async ({ page: p }) => {
+  await focusSketch(p)
+  // Drag the visible group member.
+  await p.keyboard.press('v')
+  await sweep(p, [180, 380], [250, 420])
+  let data = await exitAndRead(p)
+  expect(data.items.find((o) => o.id === 'g2')).toMatchObject({ x: 440, y: 360 })
+  expect(data.items.find((o) => o.id === 'g1').x).not.toBe(160)
+  // Lasso and box around the visible member, then nudge: the hidden partner stays.
+  await p.keyboard.press('Escape')
+  await pickFrame(p, 's1')
+  await btn(p, 'Close panel').click()
+  await p.keyboard.press('f')
+  await p.keyboard.press('l')
+  const pts = [
+    [100, 300],
+    [380, 300],
+    [380, 480],
+    [100, 480],
+    [100, 301],
+  ]
+  const s0 = await worldToScreen(p, ...pts[0])
+  await p.mouse.move(s0.x, s0.y)
+  await p.mouse.down()
+  for (const q of pts.slice(1)) {
+    const s = await worldToScreen(p, ...q)
+    await p.mouse.move(s.x, s.y, { steps: 3 })
+  }
+  await p.mouse.up()
+  await p.keyboard.press('ArrowRight')
+  // Box select from empty space inside the frame over the visible member.
+  await p.keyboard.press('v')
+  await sweep(p, [20, 20], [390, 790])
+  await p.keyboard.press('ArrowDown')
+  data = await exitAndRead(p)
+  expect(data.items.find((o) => o.id === 'g2')).toMatchObject({ x: 440, y: 360 })
+  expect(data.items.find((o) => o.id === 'out')).toMatchObject({ x: 430, y: 200 })
+})
+
+test('A stale source from an older sketch imports with a visible flag', async ({ page: p }) => {
+  const shot = await png(p, 300, 200)
+  await upload(p, {
+    id: 'stale',
+    name: 'Stale source',
+    updated: 1,
+    items: [
+      { id: 's1', type: 'frame', name: 'Home', x: 0, y: 0, w: 400, h: 800, fill: '#ffffff' },
+      { id: 'img', type: 'image', name: 'Old shot', src: shot, x: 1000, y: 100, w: 300, h: 200 },
+      { id: 'img2', type: 'image', name: 'Older shot', src: shot, x: 1000, y: 400, w: 300, h: 200 },
+    ],
+    intent: {
+      schemaVersion: 3,
+      references: [
+        { id: 'r', code: 'REF-001', item: 'img', kind: 'website', title: '', source: 'http:example.test' },
+        { id: 'q', code: 'REF-002', item: 'img2', kind: 'website', title: '', source: 'javascript:alert(1)' },
+      ],
+    },
+  })
+  const data = await download(p)
+  expect(data.intent.references.map((r) => [r.source, r.sourceRemoved])).toEqual([
+    ['http://example.test/', undefined],
+    [undefined, true],
+  ])
+  await btn(p, 'Sketch menu').click()
+  await p.locator('.panel').getByRole('button', { name: 'References' }).click()
+  await expect(p.locator('.refs-panel li').nth(1)).toContainText('Source removed')
+  await btn(p, 'Close panel').click()
+  await p.keyboard.press('v')
+  await p.locator('[data-ref-mark] g[data-id="img2"]').first().click()
+  await btn(p, 'Style').click()
+  await expect(p.locator('.ref-meta')).toContainText('Source removed')
+})

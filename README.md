@@ -64,7 +64,7 @@ Duplicating a frame copies its annotations onto the copy with new codes, along w
 6. Use **Reference crop** in Style to make only part of a layer the reference. The artwork itself stays uncropped.
 7. Press **F** with a screen selected, or with one in view, to focus on it. Focus shows the screen, its contents and every reference linked to it or to its annotations. Everything else is hidden until you press F or Escape again. While focused, editing and shortcuts only affect what you can see, and your earlier selection comes back when you leave.
 
-Deleting a referenced layer keeps the reference as an orphan in the References list. Undo restores the layer. From the list you can also delete the orphan. Links follow their screens when they move, resize, rotate or get a new screenshot. Duplicating a screen copies its links. References, links and connectors never appear in exported images or Preview, and they save with the sketch and in `.crackup` files.
+If a sketch from an earlier version stored a source address that is no longer accepted, it still opens. The address is corrected when that's unambiguous, or removed and marked **Source removed**. Deleting a referenced layer keeps the reference as an orphan in the References list. Undo restores the layer. From the list you can also delete the orphan. Links follow their screens when they move, resize, rotate or get a new screenshot. Duplicating a screen copies its links. References, links and connectors never appear in exported images or Preview, and they save with the sketch and in `.crackup` files.
 
 ## Find a layer
 

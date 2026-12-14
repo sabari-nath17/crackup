@@ -254,7 +254,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     frames = useMemo(() => items.filter((o) => o.type === 'frame' && !o.hidden), [items]),
     // Intent from a newer build stays opaque and read-only. Older projects get
     // codes on their next edit. Until then they are derived.
-    future = isOpaqueIntent(project.intent),
+    future = isOpaqueIntent(project.intent, project.items),
     intent = useMemo(() => {
       if (guest || future) return null
       try {
@@ -370,7 +370,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       const next = { ...from.pop(), settings, updated: Date.now() }
       // The code counter is not undoable: a restored state keeps its own frames'
       // codes, but codes issued on the branch being left are never reissued.
-      if (intent && !isOpaqueIntent(next.intent))
+      if (intent && !isOpaqueIntent(next.intent, next.items))
         try {
           next.intent = raiseSeq(ensureScreens(next), intent.seq)
         } catch {
@@ -713,8 +713,11 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
       return notify('This image is too narrow or too wide for a screenshot. Use a shape between 1:1000 and 1000:1.')
     applyReplacement.current(job, src, previous, next)
   }
+  // In Focus Mode only visible layers can change. Every input path that edits
+  // or expands a selection (groups, drags, the eraser, box and lasso) checks this.
+  const inFocus = (o) => !focus?.set || focus.set.items.has(String(o.id))
   function related(o) {
-    return o.group ? items.filter((i) => i.group === o.group).map((i) => i.id) : [o.id]
+    return o.group ? items.filter((i) => i.group === o.group && inFocus(i)).map((i) => i.id) : [o.id]
   }
   function members() {
     const fs = selected.filter((o) => o.type === 'frame')
@@ -1030,6 +1033,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setLocked,
     focus,
     setFocus: (v) => (v ? focusOn() : exitFocus()),
+    inFocus,
     canvas,
     live,
     history,

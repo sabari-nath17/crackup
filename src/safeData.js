@@ -73,7 +73,9 @@ export function checkImage(src) {
 
 // Plain-text fields of supported records: shown only in form fields and React
 // text nodes, never as markup, attributes or CSS. Each is a string when present.
-const plainFields = { annotations: { 2: ['text'], 3: ['text'] }, references: { 3: ['title'] }, links: { 3: ['note'] } }
+// A reference source is also exempt here: canonicalization repairs it or removes
+// it, so one stale address never rejects a whole file.
+const plainFields = { annotations: { 2: ['text'], 3: ['text'] }, references: { 3: ['title', 'source'] }, links: { 3: ['note'] } }
 /** The data part of the intent boundary check: generic checks everywhere, with
  * plain-text exceptions for fields of the supported schema. Throws when invalid. */
 export function checkIntentData(intent) {

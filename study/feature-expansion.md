@@ -238,6 +238,15 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
   - It indexes by target, trait and reference, and returns one entry per target and trait. `specific` is now a list of the more specific link IDs.
   - It is linear in effective links: 500 references and 2,000 links with every trait resolve in milliseconds.
 
+**Review fixes (round 2).**
+- **v2 targets keep their kind.** A v2 target that names an annotation migrates as an `annotation` link. `upgradesCleanly(raw, items)` checks every migrated link against the canonical result, by reference, kind and ID. A target that is both an annotation and a screen or frame, or one that would be dropped, keeps the file read-only and unchanged.
+- **Focus covers every input path.** While Focus is on, every input path is limited to visible layers: the eraser (stroke, partial and object modes), drag and resize membership, group expansion (`related`), and box and lasso selection, as well as keyboard edits. The full project array is kept on commit.
+- **Tolerant import of sources.**
+  - Import accepts any bounded string as a reference source.
+  - Canonicalization repairs an unambiguous older spelling (`http:example.test`, surrounding spaces) to its normalized href.
+  - Otherwise it drops the source and sets `sourceRemoved: true`, which shows as **Source removed** in Style and in the References list. Entering a valid source clears it.
+  - The editor's input rule (`sourceProblem`) stays strict.
+
 **Deferred, with the milestone that owns each.**
 - M9: editing for component and state link targets. The kinds are reserved and validated, and `addLink` refuses them until then.
 - M10: a Duplicate as reference workflow, if capture workflows need it. Copying a reference layer copies only the artwork.

@@ -22,7 +22,7 @@ import {
 } from './intent.ts'
 
 const view = (p: ProjectLike): Intent => {
-  if (isOpaqueIntent(p.intent)) return normalizeIntent(p.intent)
+  if (isOpaqueIntent(p.intent, p.items)) return normalizeIntent(p.intent)
   const i = isCanonical(p.intent) ? p.intent : normalizeIntent(p.intent, p.items)
   try {
     return ensureScreens({ ...p, intent: i })

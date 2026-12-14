@@ -249,8 +249,6 @@ test('hostile and malformed references and links are refused or repaired', () =>
   const ref = linked.references[0]
   const bad = [
     { references: [{ ...ref, kind: 'poster' }] },
-    { references: [{ ...ref, source: 'javascript:alert(1)' }] },
-    { references: [{ ...ref, source: 'data:image/png;base64,AAAA' }] },
     { references: [{ ...ref, title: 'x'.repeat(201) }] },
     { references: [{ ...ref, crop: [0, 0, 0, 1] }] },
     { references: [{ ...ref, item: '__proto__' }] },
@@ -816,4 +814,101 @@ test('9: conflicts ignore dead targets and stay linear on dense projects', () =>
   const out = linkConflicts(big)
   assert.ok(performance.now() - t < 1000, 'took ' + (performance.now() - t))
   assert.ok(out.length <= 50 * 12)
+})
+
+test('3: stale reference sources are repaired or removed, never fatal, through import and cloud', async () => {
+  const { createCode, exchange } = await import('../src/cloud.js')
+  const { list, intent, r1, r2 } = setup()
+  const refs = intent.references
+  // Codex's fixture: a v3 file saved by db65d27 with http:example.test.
+  const file = (source, other = refs[1]) =>
+    base(list, { ...intent, references: [{ ...refs[0], source }, other] })
+  const read = (p) => readProject(new Blob([JSON.stringify(p)]))
+  const fixed = await read(file('http:example.test'))
+  assert.equal(fixed.intent.references[0].source, 'http://example.test/')
+  assert.equal(fixed.intent.references[0].sourceRemoved, undefined)
+  assert.equal(
+    (await read(file('  https://stripe.com/pricing  '))).intent.references[0].source,
+    'https://stripe.com/pricing',
+  )
+  // Unusable sources go, the reference is flagged, and everything else is kept.
+  for (const bad of [
+    'javascript:alert(1)',
+    'data:image/png;base64,AAAA',
+    'https://example.test/a b',
+    'ftp://x.test',
+    'https://user:pw@x.test',
+    'url(x)',
+  ]) {
+    const p = await read(file(bad))
+    assert.equal(p.intent.references[0].source, undefined, bad)
+    assert.equal(p.intent.references[0].sourceRemoved, true, bad)
+    assert.equal(p.intent.references.length, 2)
+    assert.deepEqual(p.intent.links, intent.links)
+    // The repaired form is stable: saving again changes nothing.
+    assert.deepEqual((await read(p)).intent, p.intent)
+  }
+  let sealed
+  globalThis.fetch = async (_, { method, body }) =>
+    method === 'PUT'
+      ? ((sealed = body), new Response(null, { status: 204, headers: { 'X-Revision': '1' } }))
+      : new Response(sealed, { headers: { 'X-Revision': '1' } })
+  const code = createCode()
+  await exchange({ code }, 'PUT', [
+    { ...file('http:example.test'), id: 'a' },
+    { ...file('javascript:alert(1)'), id: 'b' },
+  ])
+  const [a, b] = (await exchange({ code }, 'GET')).projects
+  assert.equal(a.intent.references[0].source, 'http://example.test/')
+  assert.deepEqual([b.intent.references[0].source, b.intent.references[0].sourceRemoved], [undefined, true])
+  // The editor rule stays strict, and a valid new source clears the flag.
+  const flagged = b.intent
+  assert.equal(setReference(flagged, r1.id, { source: 'http:example.test' }), flagged)
+  const set = setReference(flagged, r1.id, { source: 'https://ok.test/' })
+  assert.deepEqual(
+    [set.references[0].source, set.references[0].sourceRemoved],
+    ['https://ok.test/', undefined],
+  )
+  void r2
+})
+
+test('1 (round 2): v2 links to annotations survive migration with their kind and id', async () => {
+  const layer = [frame('base'), frame('other', 500), img('shot', 1000, { src: png })]
+  // Codex's fixture: REF-001 aims at annotation m2-note on Base.
+  const v2 = {
+    schemaVersion: 2,
+    annotations: [{ id: 'm2-note', code: 'ANN-001', screen: 'base' }],
+    references: [
+      { id: 'r', code: 'REF-001', item: 'shot', target: 'm2-note' },
+      { code: 'REF-002', targets: ['base', 'm2-note'] },
+    ],
+  }
+  const p = await readProject(new Blob([JSON.stringify(base(layer, v2))]))
+  assert.equal(p.intent.schemaVersion, 3)
+  const own = (l) => p.intent.references.find((r) => r.id === l.ref).code
+  assert.deepEqual(p.intent.links.map((l) => [own(l), l.target.kind, l.target.id]).sort(), [
+    ['REF-001', 'annotation', 'm2-note'],
+    ['REF-002', 'annotation', 'm2-note'],
+    ['REF-002', 'screen', 'base'],
+  ])
+  assert.deepEqual(
+    references(p, 'm2-note')
+      .map((r) => r.code)
+      .sort(),
+    ['REF-001', 'REF-002'],
+  )
+  // An ID that is both a screen and an annotation is ambiguous: the file stays read-only.
+  const { isOpaqueIntent } = await import('../src/intent.ts')
+  const both = {
+    ...v2,
+    annotations: [{ id: 'base', code: 'ANN-001', screen: 'other' }],
+    references: [{ id: 'r', code: 'REF-001', target: 'base' }],
+  }
+  const kept = await readProject(new Blob([JSON.stringify(base(layer, both))]))
+  assert.deepEqual(kept.intent, both)
+  assert.equal(isOpaqueIntent(kept.intent, layer), true)
+  // A target that resolves to nothing would be dropped, so that file stays read-only too.
+  const lost = { ...v2, references: [{ id: 'r', code: 'REF-001', target: 'nowhere' }] }
+  const kept2 = await readProject(new Blob([JSON.stringify(base(layer, lost))]))
+  assert.deepEqual(kept2.intent, lost)
 })

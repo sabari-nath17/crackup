@@ -131,6 +131,8 @@ export interface Reference {
   item: string
   kind: RefKind
   source?: string
+  /** Set when an imported source could not be used and was removed. */
+  sourceRemoved?: true
   title: string
   crop?: NRect
   orphaned?: true
@@ -353,29 +355,44 @@ export function routeProblem(v: unknown) {
 }
 
 /** True for intent written by a newer build. It is kept as opaque data. */
-const clean = new WeakMap<object, boolean>()
-/** True when older intent migrates without dropping anything and its canonical
- * form fits the budget. Cached per object. */
-export function upgradesCleanly(raw: unknown): boolean {
+const clean = new WeakMap<object, { items?: unknown; ok: boolean }>()
+/** True when older intent migrates without losing a record or a relationship
+ * and its canonical form fits the budget. Every migrated link must survive
+ * canonicalization with its target kind and ID, and no v2 target may name both
+ * an annotation and a screen. With `items`, frames count as screens. Cached. */
+export function upgradesCleanly(raw: unknown, items?: Item[]): boolean {
   if (!plain(raw)) return true
   const v = Number.isInteger(raw.schemaVersion) ? (raw.schemaVersion as number) : 0
   if (v >= schemaVersion) return true
-  if (clean.has(raw)) return clean.get(raw)!
+  const hit = clean.get(raw)
+  if (hit && hit.items === items) return hit.ok
   let ok = true
   try {
     const m = migrateIntent(raw)
     for (const k of ['annotations', 'references', 'links'])
       if (Array.isArray(m[k]) && (m[k] as unknown[]).length > limits.list) ok = false
-    if (ok) ok = intentCost(normalizeIntent(raw)) <= limits.total
+    if (ok && Array.isArray(m.links) && m.links.length) {
+      const frames = frameKeys(items)
+      const screens = plain(raw.screens) ? raw.screens : {}
+      for (const l of m.links as Raw[]) {
+        const t = l.target as { kind: string; id: string }
+        if (t.kind === 'annotation' && (Object.hasOwn(screens, t.id) || frames?.has(t.id))) ok = false
+      }
+      const want = new Set((m.links as Raw[]).map((l) => cleanLink(l)).map(linkKey))
+      const kept = normalizeIntent(raw, items).links
+      const got = new Set(kept.map(linkKey))
+      for (const k of want) if (!got.has(k)) ok = false
+    }
+    if (ok) ok = intentCost(normalizeIntent(raw, items)) <= limits.total
   } catch {
     ok = false
   }
-  clean.set(raw, ok)
+  clean.set(raw, { items, ok })
   return ok
 }
 /** Intent this build must keep as it is and show read-only: written by a newer
- * build, or older intent that would lose data or exceed the budget on upgrade. */
-export const isOpaqueIntent = (raw: unknown) => isFutureIntent(raw) || !upgradesCleanly(raw)
+ * build, or older intent that would lose data or relationships on upgrade. */
+export const isOpaqueIntent = (raw: unknown, items?: Item[]) => isFutureIntent(raw) || !upgradesCleanly(raw, items)
 export const isFutureIntent = (raw: unknown) =>
   plain(raw) && Number.isInteger(raw.schemaVersion) && (raw.schemaVersion as number) > schemaVersion
 
@@ -427,6 +444,10 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
     }
     const links: Raw[] = []
     const linkIds = new Set<string>()
+    // A v2 target named a screen or an annotation by ID. Annotation IDs win
+    // here; upgradesCleanly keeps a file read-only when that is ambiguous.
+    const notes = new Set<string>()
+    if (Array.isArray(raw.annotations)) for (const a of raw.annotations) if (plain(a) && validKey(a.id)) notes.add(a.id)
     out.references = raw.references.map((o) => {
       if (!plain(o)) return o
       const { target, targets, ...rest } = o
@@ -435,7 +456,11 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
       taken.add(id)
       const aims = [target, ...(Array.isArray(targets) ? targets : [])].filter((t) => t != null)
       for (const t of aims)
-        links.push({ id: fresh('link-', linkIds), ref: id, target: { kind: 'screen', id: String(t) } })
+        links.push({
+          id: fresh('link-', linkIds),
+          ref: id,
+          target: { kind: notes.has(String(t)) ? 'annotation' : 'screen', id: String(t) },
+        })
       return { ...rest, id }
     })
     out.links = links
@@ -525,6 +550,16 @@ export function sourceProblem(v: unknown) {
   if (/url\s*\(|javascript\s*:/i.test(u.href)) return 'This address is not allowed.'
   return ''
 }
+/** A stored source as it can still be used: valid as is, or an older spelling
+ * such as `http:example.test` or surrounding spaces, made absolute. Returns
+ * the normalized href, or '' when no unambiguous destination remains. */
+export function repairSource(v: unknown): string {
+  if (typeof v !== 'string') return ''
+  let t = v.trim()
+  const m = /^(https?):\/{0,2}(?=[^/])/i.exec(t)
+  if (m && !/^https?:\/\//i.test(t)) t = m[1] + '://' + t.slice(m[0].length)
+  return sourceProblem(t) ? '' : normalSource(t)
+}
 /** The stored form of a valid source: the parsed, normalized href. */
 export const normalSource = (v: string) => new URL(v).href
 /** The host to show for a stored source, exactly as parsed, or ''. */
@@ -552,7 +587,13 @@ export function cleanReference(o: Raw, items?: Set<string>): Reference {
     created: finiteTime(o.created),
     updated: finiteTime(o.updated),
   }
-  if (typeof o.source === 'string' && !sourceProblem(o.source)) out.source = normalSource(o.source)
+  // Imports are tolerant: a stored source that no longer passes the edit rule is
+  // repaired when its destination is unambiguous, otherwise removed and flagged.
+  if (typeof o.source === 'string' && o.source !== '') {
+    const fixed = repairSource(o.source)
+    if (fixed) out.source = fixed
+    else out.sourceRemoved = true
+  } else if (o.sourceRemoved === true) out.sourceRemoved = true
   const crop = cleanCrop(o.crop)
   if (crop) out.crop = crop
   if (!item || (items ? !items.has(item) : o.orphaned === true)) out.orphaned = true
@@ -563,7 +604,9 @@ function referenceOk(o: Raw) {
     (o.id == null || validKey(o.id)) &&
     (o.item == null || o.item === '' || validKey(o.item)) &&
     (o.kind == null || has(refKinds, o.kind)) &&
-    (o.source == null || !sourceProblem(o.source)) &&
+    // Any bounded string: canonicalization repairs or removes it, never refusing the file.
+    (o.source == null || (typeof o.source === 'string' && o.source.length <= limits.source * 8)) &&
+    (o.sourceRemoved == null || typeof o.sourceRemoved === 'boolean') &&
     (o.title == null || (typeof o.title === 'string' && o.title.length <= limits.text)) &&
     (o.crop == null || cleanCrop(o.crop) != null) &&
     (o.orphaned == null || typeof o.orphaned === 'boolean') &&
@@ -986,7 +1029,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
   }
   // An older document that cannot be upgraded without loss stays as it is,
   // readable and read-only (see isOpaqueIntent), within the raw budget.
-  if ((v as number) < schemaVersion && !upgradesCleanly(raw)) return true
+  if ((v as number) < schemaVersion && !upgradesCleanly(raw, items)) return true
   // The budget covers what the project becomes: defaults filled, screens coded
   // and annotations reconciled, so an accepted file always exports and syncs.
   try {
@@ -1023,7 +1066,7 @@ export const isCanonical = (i: unknown): i is Intent =>
 /** Boundary repair for a validated project. Returns the same object when its
  * intent is absent, from a newer schema, or already canonical. */
 export function canonicalProject<P extends ProjectLike>(p: P): P {
-  if (p?.intent == null || isOpaqueIntent(p.intent)) return p
+  if (p?.intent == null || isOpaqueIntent(p.intent, p.items)) return p
   const intent = normalizeIntent(p.intent, p.items)
   return equal(intent, p.intent) ? p : { ...p, intent }
 }
@@ -1284,7 +1327,7 @@ const frameOf = (p: ProjectLike, id: Id) => p.items.find((o) => same(o.id, id) &
 const readView = (p: ProjectLike): Intent =>
   isCanonical(p.intent)
     ? p.intent
-    : isOpaqueIntent(p.intent)
+    : isOpaqueIntent(p.intent, p.items)
       ? normalizeIntent(p.intent)
       : normalizeIntent(p.intent, p.items)
 const aims = (o: Entity | Annotation, id: Id) =>
@@ -1332,7 +1375,7 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
  * arrives in a later milestone return no edges yet; names and shape are fixed. */
 export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
   let intent = readView(p)
-  if (!isOpaqueIntent(p.intent))
+  if (!isOpaqueIntent(p.intent, p.items))
     try {
       intent = ensureScreens({ ...p, intent })
     } catch {
@@ -1791,8 +1834,11 @@ export function setReference(
   const old = intent.references[i]
   const { code, id: _, item, created, orphaned, ...rest } = changes
   const merged: Raw = { ...old, ...rest }
-  if (rest.source === '' || rest.source === null) delete merged.source
-  else if (rest.source != null && sourceProblem(rest.source)) merged.source = old.source
+  if (rest.source === '' || rest.source === null) {
+    delete merged.source
+    delete merged.sourceRemoved
+  } else if (rest.source != null && sourceProblem(rest.source)) merged.source = old.source
+  else if (rest.source != null) delete merged.sourceRemoved
   if (rest.crop === null) delete merged.crop
   const r = cleanReference(merged)
   if (old.orphaned) r.orphaned = true
@@ -1875,7 +1921,7 @@ export type Applied =
 export function applyIntent(project: ProjectLike, next: Intent | ((i: Intent) => Intent)): Applied {
   const refuse = (message: string): Applied => ({ ok: false, reason: 'invalid', message })
   try {
-    if (isOpaqueIntent(project.intent))
+    if (isOpaqueIntent(project.intent, project.items))
       return refuse('This sketch keeps intent from another version of Crackup, which is read-only here.')
     const current = isCanonical(project.intent)
       ? project.intent

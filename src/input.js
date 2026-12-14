@@ -495,12 +495,17 @@ export function useCanvas(E) {
       // a cropped image's visible box still scales its whole box consistently.
       drag.bounds = box(moved.map(visibleBox))
       const frames = moved.filter((o) => o.type === 'frame')
-      drag.moving = items.filter((i) => movingIds.has(i.id) || frames.some((f) => inFrame(i, f)))
+      const seen = E.inFocus || (() => true)
+      drag.moving = items.filter((i) => (movingIds.has(i.id) || frames.some((f) => inFrame(i, f))) && seen(i))
       drag.members = new Set(drag.moving)
       drag.fixed = items.filter((i) => !drag.members.has(i))
     } else if (t === 'eraser') {
       drag.hitObject = o && o.type !== 'frame' && !o.locked
-      startErase(drag, items, (E.eraserSize ?? (tool === 'eraser' ? style.size : 30)) / 2, settings)
+      // The eraser only reaches what Focus Mode shows. The full array is kept at commit.
+      startErase(drag, items, (E.eraserSize ?? (tool === 'eraser' ? style.size : 30)) / 2, {
+        ...settings,
+        only: E.inFocus,
+      })
       erase(drag, p, setGhost)
       setHover(p)
     } else if (t !== 'lasso') {
@@ -835,8 +840,10 @@ export function useCanvas(E) {
       return
     }
     if (t === 'lasso' || t === 'box') {
+      const seen = E.inFocus || (() => true)
       let sel = items.filter(
         (o) =>
+          seen(o) &&
           o.type !== 'frame' &&
           (!o.hotspot || mode === 'Prototype') &&
           !o.locked &&
@@ -848,7 +855,7 @@ export function useCanvas(E) {
       )
       const groups = new Set(sel.filter((o) => o.group).map((o) => o.group))
       const picked = new Set(sel)
-      select(items.filter((o) => picked.has(o) || groups.has(o.group)).map((o) => o.id))
+      select(items.filter((o) => (picked.has(o) || groups.has(o.group)) && seen(o)).map((o) => o.id))
       selectTool('select')
       return
     }
