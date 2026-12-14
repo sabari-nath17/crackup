@@ -259,3 +259,10 @@ footer a {
 footer a:hover {
   text-decoration: underline;
 }
+
+footer .privacy { font-size: 11px; line-height: 1.4; color: #6b7280; text-align: left; }
+footer .targets { margin-top: 6px; font-size: 11px; color: #4b5563; text-align: left; }
+.mode-btn:focus-visible, .primary-btn:focus-visible, input:focus-visible { outline: 2px solid #6366f1; outline-offset: 2px; }
+.status.ok .status-dot { background: #10b981; }
+.status.busy .status-dot { background: #f59e0b; }
+@media (pointer: coarse) { .mode-btn, .primary-btn { min-height: 44px; } }

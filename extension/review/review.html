@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review capture · Crackup</title>
+  <link rel="stylesheet" href="review.css">
+</head>
+<body>
+  <main>
+    <h1>Review before sending</h1>
+    <p id="intro" class="lead">Nothing has left your browser yet. Check the image and the context below. Form values and sensitive fields are already removed from the metadata, but the screenshot is exactly what was on screen.</p>
+    <p id="empty" class="lead" hidden>There is no pending capture. Start one from the Crackup Capture popup.</p>
+    <section id="body" hidden>
+      <div id="shots" class="shots"></div>
+      <div id="meta"></div>
+      <div class="send">
+        <label for="target">Send to</label>
+        <select id="target"></select>
+        <button id="send" class="primary" type="button">Send to Crackup</button>
+        <button id="discard" type="button">Discard</button>
+      </div>
+      <p id="result" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <script src="review.js"></script>
+</body>
+</html>

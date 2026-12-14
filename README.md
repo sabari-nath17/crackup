@@ -180,3 +180,28 @@ Browser tests use installed Google Chrome and Playwright WebKit. The default clo
 Commit each major change separately after checking the relevant tests. Push the reviewed branch to GitHub. Production deploys are explicit. A push alone does not release changes. From a checkout linked to the correct Netlify project, run `npm run build`, then `netlify deploy --no-build` for a draft. Verify it before running `netlify deploy --prod --no-build` with the same output. The site uses the function and headers in [netlify.toml](netlify.toml). No storage credentials belong in the browser bundle.
 
 See [verification and known limits](study/verification.md) before claiming Apple hardware or native file parity.
+
+## M10: Browser Extension and Localhost Bridge
+
+`extension/` is a Manifest V3 Chrome package that captures a live page, including localhost, with its DOM context and hands it to an open Crackup tab after you review it. It does not duplicate the editor: the app receives the capture in `src/bridge.js` and commits it like any other edit.
+
+**Install.** Open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and pick `extension/`. Open Crackup in a tab, open the page to capture, click the toolbar icon, pick a mode and press **Start Capture**. A review tab shows the image and metadata. **Send to Crackup** is the only step that sends anything.
+
+**Modes.** Viewport, full page (scroll and stitch, up to 12,000 CSS px), element pick (hover and click), region (drag), delayed (1 to 10 s countdown), responsive (desktop, tablet and mobile) and sequential flow (capture up to 10 steps into a linked group). Responsive capture reopens the page in one popup window per preset, so it needs access to that site (asked for on demand) and reloads the page; state held only in memory is lost. A preset taller than your screen is captured at the tallest height that fits, and the real size is recorded. DevTools emulation needs the `debugger` permission, which this package does not request.
+
+**Metadata.** Selector (`data-testid`, then unique id, then unique class, then a path), tag, role, ARIA label and state, test ids, box normalized to the captured image, computed colors, typography, spacing, radius and display, parent layout, viewport, device pixel ratio, theme and route. Form values are never read. Password, email, phone, number, search, card, token and other sensitive fields, text areas, selects and editable regions keep only their geometry and styles. URLs lose query, hash and credentials. Browsing history is never read. The screenshot is not redacted: what was on screen is in the image.
+
+**Permissions.** `activeTab`, `scripting` and `storage` (settings only). Required host access is limited to `localhost` and `127.0.0.1`. Other sites use `activeTab` from the toolbar click, or optional host access requested on demand. The only content script runs on `localhost`, `127.0.0.1` and `crackup-studio.netlify.app`, and relays messages.
+
+**Bridge.** The app announces a random per-session nonce to its own window. The relay content script keeps it and echoes it with each capture. The app ignores a message unless it came from its own window and origin with that nonce, then validates every field (whitelisted keys, bounded numbers, strings cleaned of `url(` and `javascript:`, raster images only), asks what to do if the route already has a screen, and commits through `commit(fn)` and `applyIntent`. A capture is one undo step. Any page on localhost that announces itself the same way would be offered as a target, so the review page names the tab it sends to.
+
+**Data.** A capture creates a frame, its image and a screen (route, viewport, theme, platform `web`), and stores the context in `intent.extensionCaptures[frameId]`. Responsive and sequential captures also create a group; sequential captures link each frame to the next. For a known route you can **Send as new revision for review**: a pending entry goes into `intent.revisions` with a hidden image layer (see the M10 contract in `study/feature-expansion.md` for M7).
+
+**Tests.**
+
+```bash
+npm test                                   # includes tests/extension.test.mjs
+PORT=5205 npx playwright test tests/extension.spec.js --project=Chrome
+```
+
+The Playwright spec loads the unpacked extension in Chromium (`--headless=new`, Playwright's own Chromium, not branded Chrome) and captures a local fixture page. Chrome grants `activeTab` only on a real toolbar click, so the spec runs a copy of the package whose manifest also holds `<all_urls>`. The code is identical and a separate test checks the shipped manifest. Audit screenshots go to `test-results/m10-audit/`.

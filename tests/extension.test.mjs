@@ -1,438 +1,487 @@
-// Unit tests for extension DOM metadata extraction and sanitization (M10)
+// Unit and mock-DOM tests for the M10 extension: the real extension/lib/meta.js
+// (loaded into a vm context, not a copy) and the real src/bridge.js.
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import { applyIntent, normalizeIntent, preserves, limits } from '../src/intent.ts'
+import { cleanElement, cleanMetadata, findScreenByRoute, initBridge, planCapture, text, validatePayload } from '../src/bridge.js'
 
-// Mock DOM helpers for testing selector logic
-function createMockElement(config) {
-  return {
-    tagName: config.tag?.toUpperCase() || 'DIV',
-    id: config.id || '',
-    className: config.className || '',
-    classList: config.classList || [],
-    getAttribute(name) {
-      return config.attributes?.[name]
+const meta = (() => {
+  const ctx = { globalThis: null }
+  ctx.globalThis = ctx
+  vm.runInNewContext(readFileSync(new URL('../extension/lib/meta.js', import.meta.url), 'utf8'), ctx)
+  return ctx.CrackupMeta
+})()
+
+// Objects built inside the vm realm have another prototype: compare their JSON.
+const J = (x) => JSON.parse(JSON.stringify(x))
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=='
+const SVG = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4='
+
+// ---- a small mock DOM ----
+function el(tag, o = {}, kids = []) {
+  const node = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    id: o.id || '',
+    classList: o.classes || [],
+    attrs: o.attrs || {},
+    value: o.value, // a real input would expose this; extraction must never read it
+    parentElement: null,
+    children: [],
+    childNodes: [],
+    rect: o.rect || { left: 10, top: 20, width: 100, height: 40 },
+    style: o.style || {},
+    getAttribute(n) {
+      return n in this.attrs ? this.attrs[n] : null
     },
-    attributes: Object.entries(config.attributes || {}).map(([name, value]) => ({ name, value })),
     getBoundingClientRect() {
-      return config.rect || { left: 0, top: 0, width: 100, height: 50 }
+      return { ...this.rect, right: this.rect.left + this.rect.width, bottom: this.rect.top + this.rect.height }
     },
-    textContent: config.text || '',
-    parentElement: config.parent || null,
-    parentNode: config.parent || { children: [this] }
   }
+  if (o.type) node.attrs.type = o.type
+  for (const k of kids) add(node, k)
+  return node
 }
-
-describe('DOM Selector Builder', () => {
-  test('prefers data-testid over other selectors', () => {
-    const element = createMockElement({
-      tag: 'button',
-      attributes: { 'data-testid': 'submit-button' },
-      id: 'btn-123'
-    })
-
-    const selector = buildRobustSelector(element)
-    assert.equal(selector, '[data-testid="submit-button"]')
-  })
-
-  test('uses unique id when no data-testid', () => {
-    const element = createMockElement({
-      tag: 'div',
-      id: 'unique-container'
-    })
-
-    // Mock querySelector to verify uniqueness
-    global.document = {
-      querySelectorAll(sel) {
-        if (sel === '#unique-container') return [element]
-        return []
-      }
-    }
-
-    const selector = buildRobustSelector(element)
-    assert.equal(selector, '#unique-container')
-  })
-
-  test('builds path selector when no unique attributes', () => {
-    const grandparent = createMockElement({
-      tag: 'div',
-      id: 'root'
-    })
-    const parent = createMockElement({
-      tag: 'section',
-      parent: grandparent
-    })
-    const element = createMockElement({
-      tag: 'button',
-      parent: parent
-    })
-
-    parent.parentNode = { children: [parent] }
-    element.parentNode = { children: [element, element] } // Two buttons
-
-    const selector = buildRobustSelector(element)
-    assert.match(selector, /button:nth-of-type\(1\)/)
-  })
-})
-
-describe('Metadata Extraction', () => {
-  test('extracts basic element metadata', () => {
-    const element = createMockElement({
-      tag: 'button',
-      attributes: {
-        'data-testid': 'cta-button',
-        'aria-label': 'Submit form',
-        'role': 'button'
-      },
-      rect: { left: 100, top: 200, width: 120, height: 40 },
-      text: 'Submit'
-    })
-
-    // Mock window and computedStyle
-    global.window = {
-      innerWidth: 1920,
-      innerHeight: 1080,
-      getComputedStyle() {
-        return {
-          color: 'rgb(255, 255, 255)',
-          backgroundColor: 'rgb(99, 102, 241)',
-          fontSize: '16px',
-          fontFamily: 'sans-serif',
-          fontWeight: '500',
-          lineHeight: '1.5',
-          paddingTop: '8px',
-          paddingRight: '16px',
-          paddingBottom: '8px',
-          paddingLeft: '16px',
-          marginTop: '0px',
-          marginRight: '0px',
-          marginBottom: '0px',
-          marginLeft: '0px',
-          borderWidth: '1px',
-          borderStyle: 'solid',
-          borderColor: 'rgb(99, 102, 241)',
-          borderRadius: '6px',
-          display: 'inline-block',
-          position: 'static',
-          boxShadow: 'none'
-        }
-      }
-    }
-
-    const metadata = extractElementMetadata(element)
-
-    assert.equal(metadata.tag, 'button')
-    assert.equal(metadata.selector, '[data-testid="cta-button"]')
-    assert.equal(metadata.ariaLabel, 'Submit form')
-    assert.ok(metadata.bbox)
-    assert.equal(metadata.bbox.x, 100)
-    assert.equal(metadata.bbox.y, 200)
-    assert.equal(metadata.bbox.width, 120)
-    assert.equal(metadata.bbox.height, 40)
-    // Normalized coordinates
-    assert.equal(metadata.bbox.normalizedX, 100 / 1920)
-    assert.equal(metadata.bbox.normalizedY, 200 / 1080)
-    assert.ok(metadata.computedStyles)
-    assert.equal(metadata.computedStyles.color, 'rgb(255, 255, 255)')
-  })
-
-  test('extracts aria attributes', () => {
-    const element = createMockElement({
-      tag: 'input',
-      attributes: {
-        'aria-label': 'Email address',
-        'aria-required': 'true',
-        'aria-invalid': 'false',
-        'data-field': 'email'
-      }
-    })
-
-    const metadata = extractElementMetadata(element)
-
-    assert.equal(metadata.ariaLabel, 'Email address')
-    assert.equal(metadata.ariaAttributes['aria-required'], 'true')
-    assert.equal(metadata.ariaAttributes['aria-invalid'], 'false')
-    assert.equal(metadata.ariaAttributes['data-field'], 'email')
-  })
-
-  test('computes normalized bounding box', () => {
-    const element = createMockElement({
-      rect: { left: 960, top: 540, width: 200, height: 100 }
-    })
-
-    global.window = {
-      innerWidth: 1920,
-      innerHeight: 1080,
-      getComputedStyle() {
-        return mockComputedStyle()
-      }
-    }
-
-    const metadata = extractElementMetadata(element)
-
-    assert.equal(metadata.bbox.normalizedX, 0.5) // 960 / 1920
-    assert.equal(metadata.bbox.normalizedY, 0.5) // 540 / 1080
-    assert.ok(metadata.bbox.normalizedWidth > 0.1)
-    assert.ok(metadata.bbox.normalizedHeight < 0.1)
-  })
-})
-
-describe('Sensitive Data Sanitization', () => {
-  test('strips password input values', () => {
-    const element = {
-      tag: 'input',
-      text: 'secretpassword123',
-      ariaAttributes: { type: 'password' }
-    }
-
-    const sanitized = sanitizeElement(element)
-
-    assert.ok(!sanitized.text)
-    assert.equal(sanitized.sensitive, true)
-  })
-
-  test('strips email input values', () => {
-    const element = {
-      tag: 'input',
-      text: 'user@example.com',
-      ariaAttributes: { type: 'email' }
-    }
-
-    const sanitized = sanitizeElement(element)
-
-    assert.ok(!sanitized.text)
-    assert.equal(sanitized.sensitive, true)
-  })
-
-  test('preserves non-sensitive input values', () => {
-    const element = {
-      tag: 'input',
-      text: 'Search query',
-      ariaAttributes: { type: 'search' }
-    }
-
-    const sanitized = sanitizeElement(element)
-
-    assert.equal(sanitized.text, 'Search query')
-    assert.ok(!sanitized.sensitive)
-  })
-
-  test('preserves button text', () => {
-    const element = {
-      tag: 'button',
-      text: 'Submit Form'
-    }
-
-    const sanitized = sanitizeElement(element)
-
-    assert.equal(sanitized.text, 'Submit Form')
-  })
-})
-
-describe('Schema Validation', () => {
-  test('validates extension capture data structure', () => {
-    const captureData = {
-      source: 'extension',
-      captureMode: 'viewport',
-      timestamp: Date.now(),
-      url: 'http://localhost:5205/test',
-      viewport: { width: 1920, height: 1080 },
-      elements: [
-        {
-          selector: '[data-testid="button"]',
-          tag: 'button',
-          bbox: { x: 100, y: 200, width: 120, height: 40 }
-        }
-      ]
-    }
-
-    assert.ok(validateExtensionData(captureData))
-  })
-
-  test('rejects invalid URLs', () => {
-    const captureData = {
-      url: 'javascript:alert(1)',
-      viewport: { width: 1920, height: 1080 }
-    }
-
-    assert.ok(!validateExtensionData(captureData))
-  })
-
-  test('accepts localhost URLs', () => {
-    const captureData = {
-      url: 'http://localhost:5205/test',
-      viewport: { width: 1920, height: 1080 }
-    }
-
-    assert.ok(validateExtensionData(captureData))
-  })
-})
-
-describe('Theme Detection', () => {
-  test('detects light theme from white background', () => {
-    global.document = {
-      body: {}
-    }
-    global.window = {
-      getComputedStyle() {
-        return {
-          backgroundColor: 'rgb(255, 255, 255)'
-        }
-      }
-    }
-
-    const theme = detectTheme()
-    assert.equal(theme, 'light')
-  })
-
-  test('detects dark theme from black background', () => {
-    global.window = {
-      getComputedStyle() {
-        return {
-          backgroundColor: 'rgb(0, 0, 0)'
-        }
-      }
-    }
-
-    const theme = detectTheme()
-    assert.equal(theme, 'dark')
-  })
-})
-
-// Test helper implementations
-function buildRobustSelector(element) {
-  const testId = element.getAttribute && element.getAttribute('data-testid')
-  if (testId) {
-    return `[data-testid="${testId}"]`
+function add(parent, kid) {
+  if (typeof kid === 'string') {
+    parent.childNodes.push({ nodeType: 3, nodeValue: kid })
+    return
   }
-
-  const id = element.id
-  if (id && global.document?.querySelectorAll(`#${id}`).length === 1) {
-    return `#${id}`
-  }
-
-  const path = []
-  let current = element
-  while (current && current !== global.document?.body) {
-    let selector = current.tagName?.toLowerCase() || 'unknown'
-
-    if (current.id) {
-      selector += `#${current.id}`
-      path.unshift(selector)
-      break
-    }
-
-    const siblings = Array.from(current.parentNode?.children || [])
-      .filter(el => el && el.tagName && el.tagName === current.tagName)
-    if (siblings.length > 1) {
-      const index = siblings.indexOf(current) + 1
-      selector += `:nth-of-type(${index})`
-    }
-
-    path.unshift(selector)
-    current = current.parentElement
-  }
-
-  return path.join(' > ')
+  kid.parentElement = parent
+  parent.children.push(kid)
+  parent.childNodes.push(kid)
 }
-
-function extractElementMetadata(element) {
-  const rect = element.getBoundingClientRect()
-  const computedStyle = global.window?.getComputedStyle(element) || {}
-
-  const ariaAttrs = {}
-  for (const attr of element.attributes) {
-    if (attr.name.startsWith('aria-') || attr.name.startsWith('data-')) {
-      ariaAttrs[attr.name] = attr.value
-    }
-  }
-
-  return {
-    selector: buildRobustSelector(element),
-    tag: element.tagName.toLowerCase(),
-    text: element.textContent?.trim().substring(0, 100),
-    ariaLabel: element.getAttribute('aria-label'),
-    ariaAttributes: ariaAttrs,
-    bbox: {
-      x: rect.left,
-      y: rect.top,
-      width: rect.width,
-      height: rect.height,
-      normalizedX: rect.left / (global.window?.innerWidth || 1),
-      normalizedY: rect.top / (global.window?.innerHeight || 1),
-      normalizedWidth: rect.width / (global.window?.innerWidth || 1),
-      normalizedHeight: rect.height / (global.window?.innerHeight || 1)
-    },
-    computedStyles: {
-      color: computedStyle.color,
-      backgroundColor: computedStyle.backgroundColor,
-      typography: {
-        fontSize: computedStyle.fontSize,
-        fontFamily: computedStyle.fontFamily,
-        fontWeight: computedStyle.fontWeight,
-        lineHeight: computedStyle.lineHeight
-      }
-    }
-  }
+function walk(n, out = []) {
+  out.push(n)
+  for (const c of n.children) walk(c, out)
+  return out
 }
-
-function sanitizeElement(element) {
-  const sanitized = { ...element }
-
-  if (element.tag === 'input') {
-    const type = element.ariaAttributes?.type || ''
-    if (['password', 'email', 'tel', 'credit-card'].includes(type)) {
-      delete sanitized.text
-      sanitized.sensitive = true
-    }
-  }
-
-  return sanitized
-}
-
-function validateExtensionData(data) {
-  if (data.url) {
-    // Block javascript: and file: schemes
-    if (data.url.startsWith('javascript:') || data.url.startsWith('file:')) {
+function dom(root, { href = 'http://localhost:3000/app/settings', innerWidth = 1000, innerHeight = 800 } = {}) {
+  const all = walk(root)
+  const matches = (n, sel) =>
+    sel.split(',').some((part) => {
+      part = part.trim()
+      let m
+      if ((m = /^\[data-testid="(.*)"\]$/.exec(part))) return n.attrs['data-testid'] === m[1].replace(/\\"/g, '"')
+      if ((m = /^#(.+)$/.exec(part))) return n.id === m[1].replace(/\\(.)/g, '$1')
+      if ((m = /^([a-z0-9]+)\.(.+)$/.exec(part))) return n.tagName.toLowerCase() === m[1] && n.classList.includes(m[2])
+      if ((m = /^\[(role|data-testid)=(\w+)\]$/.exec(part))) return n.attrs[m[1]] === m[2]
+      if (/^[a-z0-9]+$/.test(part)) return n.tagName.toLowerCase() === part
       return false
-    }
-  }
-
-  if (!data.viewport || typeof data.viewport.width !== 'number') {
-    return false
-  }
-
-  return true
-}
-
-function detectTheme() {
-  const bgColor = global.window?.getComputedStyle(global.document?.body)?.backgroundColor || 'rgb(255, 255, 255)'
-  const rgb = bgColor.match(/\d+/g)?.map(Number) || [255, 255, 255]
-  const brightness = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000
-  return brightness > 128 ? 'light' : 'dark'
-}
-
-function mockComputedStyle() {
+    })
+  const url = new URL(href)
   return {
-    color: 'rgb(0, 0, 0)',
-    backgroundColor: 'rgb(255, 255, 255)',
-    fontSize: '14px',
-    fontFamily: 'sans-serif',
-    fontWeight: '400',
-    lineHeight: '1.5',
-    paddingTop: '0px',
-    paddingRight: '0px',
-    paddingBottom: '0px',
-    paddingLeft: '0px',
-    marginTop: '0px',
-    marginRight: '0px',
-    marginBottom: '0px',
-    marginLeft: '0px',
-    borderWidth: '0px',
-    borderStyle: 'none',
-    borderColor: 'rgb(0, 0, 0)',
-    borderRadius: '0px',
-    display: 'block',
-    position: 'static',
-    boxShadow: 'none'
+    doc: { title: 'Settings', body: root, querySelectorAll: (sel) => all.filter((n) => matches(n, sel)) },
+    win: {
+      innerWidth,
+      innerHeight,
+      devicePixelRatio: 2,
+      location: { origin: url.origin, pathname: url.pathname, href: url.href, search: url.search, hash: url.hash },
+      getComputedStyle: (n) => ({
+        color: 'rgb(17, 24, 39)', backgroundColor: 'rgb(255, 255, 255)', fontFamily: 'Inter, sans-serif', fontSize: '16px',
+        fontWeight: '400', lineHeight: '24px', padding: '8px', margin: '0px', borderRadius: '6px', display: 'block',
+        position: 'static', visibility: 'visible', opacity: '1', flexDirection: 'row', gridTemplateColumns: 'none', ...(n.style || {}),
+      }),
+    },
   }
 }
+
+describe('selector', () => {
+  const button = el('button', { attrs: { 'data-testid': 'save' }, id: 'b1' }, ['Save'])
+  const dup1 = el('li', { classes: ['row'] }), dup2 = el('li', { classes: ['row'] })
+  const plain = el('span')
+  const list = el('ul', {}, [dup1, dup2])
+  const root = el('body', {}, [button, list, el('div', { id: 'main' }, [plain]), el('a', { id: 'we"ird' })])
+  const { doc, win } = dom(root)
+  test('prefers data-testid, then a unique id, then a unique class', () => {
+    assert.equal(meta.buildSelector(button, doc, win), '[data-testid="save"]')
+    assert.equal(meta.buildSelector(root.children[2], doc, win), '#main')
+    const solo = el('p', { classes: ['solo'] })
+    add(root, solo)
+    assert.equal(meta.buildSelector(solo, dom(root).doc, win), 'p.solo')
+  })
+  test('falls back to a path with nth-of-type, anchored at the nearest unique id', () => {
+    assert.equal(meta.buildSelector(dup2, doc, win), 'body > ul > li:nth-of-type(2)')
+    assert.equal(meta.buildSelector(plain, doc, win), '#main > span')
+  })
+  test('escapes quotes in ids and test ids', () => {
+    const q = el('b', { attrs: { 'data-testid': 'a"b' } })
+    assert.equal(meta.buildSelector(q, { querySelectorAll: () => [q] }, win), '[data-testid="a\\"b"]')
+    assert.equal(meta.buildSelector(root.children[3], doc, win), '#we\\"ird')
+  })
+})
+
+describe('sensitive fields', () => {
+  const field = (attrs) => el('input', { attrs })
+  test('passwords, email, phone, cards, tokens and free-text fields are sensitive', () => {
+    for (const a of [
+      { type: 'password' }, { type: 'email' }, { type: 'tel' }, { type: 'number' }, { type: 'hidden' },
+      { type: 'text', autocomplete: 'cc-number' }, { type: 'text', name: 'api_key' }, { type: 'text', placeholder: 'Your email' },
+      { type: 'text', 'aria-label': 'One-time code', name: 'otp' },
+    ])
+      assert.equal(meta.isSensitive(field(a)), true, JSON.stringify(a))
+    assert.equal(meta.isSensitive(el('textarea')), true)
+    assert.equal(meta.isSensitive(el('select')), true)
+    assert.equal(meta.isSensitive(el('div', { attrs: { contenteditable: 'true' } })), true)
+  })
+  test('buttons, checkboxes and ordinary elements are not', () => {
+    for (const t of ['button', 'submit', 'checkbox', 'radio']) assert.equal(meta.isSensitive(field({ type: t })), false)
+    assert.equal(meta.isSensitive(el('a')), false)
+  })
+  test('a record for a sensitive field has geometry and styles only, never the value', () => {
+    const pw = el('input', { type: 'password', value: 'hunter2', id: 'pw', attrs: { 'aria-label': 'Password', 'data-testid': 'pw', placeholder: 'secret', 'data-user': 'ada@example.com' } }, ['hunter2'])
+    const { doc, win } = dom(el('body', {}, [pw]))
+    const rec = meta.describe(pw, win, doc, { x: 0, y: 0, w: 1000, h: 800 })
+    assert.equal(rec.sensitive, true)
+    for (const k of ['text', 'label', 'attrs', 'testid']) assert.equal(k in rec, false, k)
+    assert.ok(!JSON.stringify(rec).includes('hunter2'))
+    assert.ok(!JSON.stringify(rec).includes('ada@example.com'))
+  })
+  test('text never comes from form controls, textareas or editable regions', () => {
+    const card = el('div', {}, [
+      'Hello ',
+      el('textarea', { value: 'my diary' }, ['my diary']),
+      el('div', { attrs: { contenteditable: 'true' } }, ['draft email to bob']),
+      el('select', {}, [el('option', {}, ['Secret option'])]),
+      el('script', {}, ['var token = 1']),
+      el('b', {}, ['world']),
+    ])
+    assert.equal(meta.safeText(card), 'Hello world')
+    assert.equal(meta.safeText(el('input', { value: 'abc' }, ['abc'])), '')
+  })
+  test('only whitelisted attributes are copied', () => {
+    const b = el('button', { attrs: { 'aria-label': 'Go', 'data-testid': 'go', 'data-user-email': 'a@b.c', 'data-token': 'xyz', onclick: 'steal()' } }, ['Go'])
+    const { doc, win } = dom(el('body', {}, [b]))
+    const rec = meta.describe(b, win, doc, { x: 0, y: 0, w: 1000, h: 800 })
+    assert.deepEqual(J(rec.attrs), [['aria-label', 'Go'], ['data-testid', 'go']])
+    assert.ok(!JSON.stringify(rec).includes('xyz') && !JSON.stringify(rec).includes('a@b.c'))
+  })
+})
+
+describe('metadata', () => {
+  test('cleanText cuts url( and javascript: and control characters', () => {
+    const s = meta.cleanText('a url( b JavaScript : c \u0000 d', 100)
+    assert.ok(!/url\s*\(|javascript\s*:/i.test(s))
+    assert.ok(!s.includes('\u0000'))
+    assert.equal(meta.cleanText('x'.repeat(500), 10).length, 10)
+  })
+  test('page URL has no query, hash or credentials, and the route is the path', () => {
+    const body = el('body', {}, [el('button', {}, ['ok'])])
+    const { doc, win } = dom(body, { href: 'http://user:pw@localhost:3000/app/settings?token=abc#session=xyz' })
+    const m = meta.collect(win, doc, { now: 5 })
+    assert.equal(m.url, 'http://localhost:3000/app/settings')
+    assert.equal(m.route, '/app/settings')
+    assert.ok(!JSON.stringify(m).match(/token|abc|session|xyz|user|pw@/))
+    assert.deepEqual(J(m.viewport), { width: 1000, height: 800 })
+    assert.equal(m.timestamp, 5)
+    assert.equal(m.dpr, 2)
+  })
+  test('boxes are normalized to the captured area, offset and clamped into 0..1', () => {
+    assert.deepEqual(J(meta.normalizedBox({ left: 100, top: 200, width: 200, height: 100 }, { x: 0, y: 0, w: 1000, h: 1000 })), [0.1, 0.2, 0.2, 0.1])
+    assert.deepEqual(J(meta.normalizedBox({ left: 100, top: 50, width: 200, height: 100 }, { x: 0, y: 0, w: 1000, h: 1000 }, { x: 0, y: 150 })), [0.1, 0.2, 0.2, 0.1])
+    assert.deepEqual(J(meta.normalizedBox({ left: -50, top: 0, width: 200, height: 100 }, { x: 0, y: 0, w: 100, h: 100 })), [0, 0, 1, 1])
+    assert.deepEqual(J(meta.normalizedBox({ left: 60, top: 60, width: 100, height: 20 }, { x: 50, y: 50, w: 100, h: 100 })), [0.1, 0.1, 0.9, 0.2])
+  })
+  test('collect keeps visible elements in the area, test ids first, and caps the list', () => {
+    const kids = []
+    for (let i = 0; i < 60; i++) kids.push(el('button', { rect: { left: 0, top: i * 10, width: 50, height: 8 } }, ['b' + i]))
+    kids.push(el('button', { attrs: { 'data-testid': 'late' }, rect: { left: 0, top: 5, width: 50, height: 8 } }, ['late']))
+    kids.push(el('button', { style: { display: 'none' } }, ['hidden']))
+    kids.push(el('button', { rect: { left: 5000, top: 0, width: 10, height: 10 } }, ['offscreen']))
+    const { doc, win } = dom(el('body', {}, kids))
+    const m = meta.collect(win, doc, {})
+    assert.equal(m.elements.length, 40)
+    assert.equal(m.elements[0].testid, 'late')
+    assert.ok(!m.elements.some((e) => e.text === 'hidden' || e.text === 'offscreen'))
+  })
+  test('theme follows the background', () => {
+    assert.equal(meta.theme('rgb(255, 255, 255)'), 'light')
+    assert.equal(meta.theme('rgb(10, 10, 10)'), 'dark')
+    assert.equal(meta.theme('rgba(0, 0, 0, 0)'), 'light')
+    assert.equal(meta.theme('nonsense'), 'light')
+  })
+})
+
+// ---- the app side ----
+const element = (o = {}) => ({ sel: '#a', tag: 'button', role: 'button', box: [0.1, 0.1, 0.2, 0.1], text: 'Save', ...o })
+const wire = (o = {}) => ({
+  v: 1,
+  mode: 'viewport',
+  captures: [{ image: PNG, metadata: { url: 'http://localhost:3000/a?x=1#y', route: '/a', title: 'A', viewport: { width: 1000, height: 800 }, dpr: 2, theme: 'dark', timestamp: 1700000000000, elements: [element()] } }],
+  ...o,
+})
+const measure = async () => ({ w: 2000, h: 1600 })
+const state = (items = []) => ({ items, intent: normalizeIntent(null, items) })
+
+describe('payload validation', () => {
+  test('a good payload is cleaned and accepted', async () => {
+    const p = await validatePayload(wire(), measure)
+    assert.equal(p.ok, true)
+    assert.equal(p.captures[0].metadata.url, 'http://localhost:3000/a')
+    assert.equal(p.captures[0].metadata.theme, 'dark')
+    assert.deepEqual(p.captures[0].size, { w: 2000, h: 1600 })
+  })
+  test('rejects wrong versions, modes, non-rasters, SVG, bad counts and undecodable images', async () => {
+    for (const bad of [
+      null, [], 'x', wire({ v: 2 }), wire({ mode: 'steal' }), wire({ captures: [] }), wire({ captures: Array(11).fill(wire().captures[0]) }),
+      wire({ captures: [{ image: SVG }] }), wire({ captures: [{ image: 'data:image/png;base64,AAAA' }] }), wire({ captures: [{ image: 5 }] }), wire({ captures: ['x'] }),
+    ])
+      assert.equal((await validatePayload(bad, measure)).ok, false, JSON.stringify(bad)?.slice(0, 60))
+    assert.equal((await validatePayload(wire(), async () => null)).ok, false)
+    assert.equal((await validatePayload(wire(), async () => ({ w: 99999, h: 5 }))).ok, false)
+    assert.equal((await validatePayload(wire(), async () => { throw new Error('x') })).ok, false)
+  })
+  test('hostile metadata is cleaned: keys, strings, numbers, sizes', () => {
+    const evil = JSON.parse('{"url":"javascript:alert(1)","route":"/a?x#y","title":"url(http://evil)","viewport":{"width":-5,"height":1e99},"dpr":"x","theme":"neon","timestamp":-1,"__proto__":{"polluted":1},"elements":[]}')
+    for (let i = 0; i < 500; i++) evil.elements.push(element({ sel: 'url(x)' + i, text: 'javascript:go', href: 'http://evil', __proto__: { x: 1 } }))
+    const m = cleanMetadata(evil)
+    assert.equal(m.url, '')
+    assert.equal(m.route, '')
+    assert.equal(m.viewport, null)
+    assert.equal(m.theme, 'light')
+    assert.equal(m.timestamp, 0)
+    assert.equal(m.elements.length, 40)
+    assert.ok(!JSON.stringify(m).match(/url\s*\(|javascript\s*:|href|polluted/i))
+    assert.equal({}.polluted, undefined)
+    assert.equal(cleanMetadata('x'), null)
+    assert.equal(cleanElement({ ...element(), box: [0, 0, NaN, 1] }), null)
+    assert.equal(cleanElement({ ...element(), tag: '<script>' }), null)
+    assert.deepEqual(cleanElement({ ...element(), box: [-3, 2, 9, 1e9] }).box, [0, 1, 1, 1])
+  })
+  test('the app strips again what the extension should already have stripped', () => {
+    const input = cleanElement(element({ tag: 'input', type: 'password', text: 'hunter2', label: 'Password', testid: 'pw', attrs: [['aria-label', 'Password']] }))
+    assert.equal(input.sensitive, true)
+    for (const k of ['text', 'label', 'testid', 'attrs']) assert.equal(k in input, false)
+    const bare = cleanElement(element({ tag: 'input', text: 'typed', type: undefined }))
+    assert.equal(bare.sensitive, true)
+    assert.equal('text' in bare, false)
+    assert.equal(cleanElement(element({ tag: 'textarea', text: 'diary' })).sensitive, true)
+    const ok = cleanElement(element({ tag: 'input', type: 'checkbox', text: 'x' }))
+    assert.equal(ok.sensitive, undefined)
+    assert.deepEqual(cleanElement(element({ attrs: [['aria-label', 'Go'], ['onclick', 'x'], ['data-user', 'u'], ['data-testid', 'go']] })).attrs, [['aria-label', 'Go'], ['data-testid', 'go']])
+  })
+  test('text() cuts the patterns the data guard refuses', () => {
+    assert.ok(!/url\s*\(|javascript\s*:/i.test(text('a URL ( b JAVASCRIPT: c', 100)))
+  })
+})
+
+describe('committing a capture', () => {
+  const frame = { type: 'frame', id: 'f1', x: 0, y: 0, w: 400, h: 300, name: 'Home' }
+
+  async function plan(items, payload, choice) {
+    const p = await validatePayload(payload, measure)
+    assert.equal(p.ok, true)
+    return planCapture(state(items), p, choice, 1700000000000)
+  }
+  const accept = (items, out) => {
+    const s = state(items)
+    const r = applyIntent({ items: out.items, intent: s.intent }, out.intent)
+    assert.equal(r.ok, true, r.message)
+    return r.intent
+  }
+
+  test('a single capture becomes a frame, an image and a screen, and passes the guard', async () => {
+    const out = await plan([frame], wire())
+    const intent = accept([frame], out)
+    assert.equal(out.items.length, 3)
+    const key = String(out.items[1].id)
+    assert.equal(intent.screens[key].route, '/a')
+    assert.equal(intent.screens[key].viewport, '1000×800')
+    assert.equal(intent.screens[key].theme, 'dark')
+    assert.match(intent.screens[key].code, /^SCR-\d{3}$/)
+    assert.equal(intent.extensionCaptures[key].source, 'extension')
+    assert.equal(intent.extensionCaptures[key].elements[0].sel, '#a')
+    assert.ok(out.items[1].x >= 400, 'placed beside existing work')
+    assert.equal(out.items[2].src, PNG)
+    // CSS size, not device pixels
+    assert.deepEqual([out.items[1].w, out.items[1].h], [1000, 800])
+  })
+  test('survival invariant and round trip: nothing lost or moved, re-import is identical', async () => {
+    const out = await plan([frame], wire())
+    const intent = accept([frame], out)
+    assert.equal(preserves(JSON.parse(JSON.stringify(intent)), intent, out.items), '')
+    const again = normalizeIntent(JSON.parse(JSON.stringify(intent)), out.items)
+    assert.deepEqual(again, intent)
+    // an edit by another path keeps the field
+    const edited = applyIntent({ items: out.items, intent }, { ...intent, rules: { ...intent.rules } })
+    assert.equal(edited.ok, true)
+    assert.deepEqual(edited.intent.extensionCaptures, intent.extensionCaptures)
+  })
+  test('hostile text in the page cannot make the guard refuse the capture', async () => {
+    const p = wire()
+    p.captures[0].metadata.title = 'url(http://x) javascript:alert(1)'
+    p.captures[0].metadata.elements = [element({ sel: 'a[href="javascript:x"]', text: 'url(evil)', label: 'javascript:1' })]
+    const out = await plan([], p)
+    accept([], out)
+  })
+  test('sequential captures form a linked group, responsive a plain group', async () => {
+    const seq = wire({ mode: 'sequential', group: true, linked: true, captures: [wire().captures[0], wire().captures[0], wire().captures[0]] })
+    const out = await plan([], seq)
+    const intent = accept([], out)
+    const frames = out.items.filter((o) => o.type === 'frame')
+    assert.equal(frames.length, 3)
+    assert.equal(frames[0].link, frames[1].id)
+    assert.equal(frames[1].link, frames[2].id)
+    assert.equal(frames[2].link, undefined)
+    assert.deepEqual(intent.groups.at(-1).screens, frames.map((f) => String(f.id)))
+    const resp = await plan([], wire({ mode: 'responsive', group: true, captures: [wire().captures[0], wire().captures[0]] }))
+    assert.equal(resp.items.filter((o) => o.link).length, 0)
+    assert.equal(accept([], resp).groups.length, 1)
+  })
+  test('a known route can be sent as a pending revision, with the image kept hidden', async () => {
+    const items = [frame]
+    const base = state(items)
+    const withRoute = applyIntent({ items, intent: base.intent }, { ...base.intent, screens: { f1: { ...base.intent.screens.f1, route: '/a' } } })
+    assert.equal(withRoute.ok, true)
+    const st = { items, intent: withRoute.intent }
+    assert.equal(findScreenByRoute(st, '/a').key, 'f1')
+    assert.equal(findScreenByRoute(st, '/zzz'), null)
+    const p = await validatePayload(wire(), measure)
+    const out = planCapture(st, p, 'revision', 5)
+    assert.equal(out.items.length, 2)
+    assert.equal(out.items[1].hidden, true)
+    assert.equal(out.items[1].revisionOf, 'f1')
+    const r = applyIntent({ items: out.items, intent: st.intent }, out.intent)
+    assert.equal(r.ok, true, r.message)
+    const rev = r.intent.revisions[0]
+    assert.equal(rev.code, 'REV-001')
+    assert.equal(rev.screen, 'f1')
+    assert.equal(rev.status, 'pending')
+    assert.equal(rev.image, String(out.items[1].id))
+    assert.equal(r.intent.seq.REV, 1)
+    assert.equal(Object.keys(r.intent.screens).length, 1, 'no new screen')
+    assert.deepEqual(normalizeIntent(JSON.parse(JSON.stringify(r.intent)), out.items), r.intent)
+  })
+  test('captures that fill the intent budget keep the screen but drop element details', async () => {
+    let items = [], intent = state().intent, notes = 0
+    for (let i = 0; i < 40; i++) {
+      const p = wire()
+      p.captures[0].metadata.elements = Array.from({ length: 40 }, (_, j) => element({ sel: '#e' + j, styles: { color: 'red', size: '1px' } }))
+      const v = await validatePayload(p, measure)
+      const out = planCapture({ items, intent }, v, 'new')
+      const r = applyIntent({ items: out.items, intent }, out.intent)
+      assert.equal(r.ok, true, r.message)
+      items = out.items
+      intent = r.intent
+      if (out.note) notes++
+    }
+    assert.ok(notes > 0, 'the budget trimmed some')
+    assert.equal(items.filter((o) => o.type === 'frame').length, 40)
+  })
+  test('records of deleted screens are pruned', async () => {
+    const first = await plan([], wire())
+    const k = String(first.items[0].id)
+    const intent = accept([], first)
+    // frame removed from the canvas: its screen is tombstoned, its record goes on the next capture
+    const next = planCapture({ items: first.items.filter((o) => String(o.id) !== k && o.type !== 'image'), intent }, await validatePayload(wire(), measure), 'new')
+    assert.equal(k in next.intent.extensionCaptures, false)
+  })
+  test('without intent (read-only, opaque or guest) the capture is refused, not applied', async () => {
+    const out = planCapture({ items: [], intent: null }, await validatePayload(wire(), measure), 'new')
+    assert.ok(out.refuse)
+    assert.ok(limits.extra > 0)
+  })
+})
+
+describe('the message receiver', () => {
+  function harness(opts = {}) {
+    const posted = [], listeners = []
+    globalThis.location = { origin: 'http://localhost:5205' }
+    globalThis.window = {
+      addEventListener: (t, f) => listeners.push(f),
+      removeEventListener() {},
+      postMessage: (m) => posted.push(m),
+    }
+    let st = state()
+    const committed = [], notes = []
+    const dispose = initBridge(
+      {
+        getState: () => st,
+        notify: (m) => notes.push(m),
+        commit: (fn) => {
+          const patch = fn(st)
+          if (!patch) return false
+          const r = applyIntent({ items: patch.items, intent: st.intent }, patch.intent)
+          if (!r.ok) return false
+          st = { items: patch.items, intent: r.intent }
+          committed.push(st)
+          return true
+        },
+      },
+      { measure, ask: opts.ask },
+    )
+    const nonce = posted.find((m) => m.type === 'bridge-ready').nonce
+    const send = (data, over = {}) =>
+      listeners[0]({ source: globalThis.window, origin: 'http://localhost:5205', data, ...over })
+    const msg = (o = {}) => ({ app: 'crackup', type: 'capture', source: 'crackup-extension', id: 'm1', nonce, payload: wire(), ...o })
+    const results = () => posted.filter((m) => m.type === 'bridge-result')
+    return { posted, send, msg, nonce, committed, notes, results, state: () => st, dispose }
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 20))
+
+  test('announces a 32 hex nonce to its own origin only', () => {
+    const h = harness()
+    assert.match(h.nonce, /^[0-9a-f]{32}$/)
+    assert.equal(harness().nonce === h.nonce, false)
+  })
+  test('a valid message is committed and acknowledged', async () => {
+    const h = harness()
+    h.send(h.msg())
+    await settle()
+    assert.equal(h.committed.length, 1)
+    assert.equal(h.results()[0].ok, true)
+    assert.equal(h.results()[0].id, 'm1')
+  })
+  test('wrong nonce, no nonce, other window, other origin, wrong source and shapes are ignored silently', async () => {
+    const h = harness()
+    h.send(h.msg({ nonce: 'a'.repeat(32) }))
+    h.send(h.msg({ nonce: undefined }))
+    h.send(h.msg({ nonce: 5 }))
+    h.send(h.msg(), { source: {} })
+    h.send(h.msg(), { source: null })
+    h.send(h.msg(), { origin: 'https://evil.example' })
+    h.send(h.msg(), { origin: 'http://localhost:5206' })
+    h.send(h.msg({ source: 'other' }))
+    h.send(h.msg({ app: 'x' }))
+    h.send(h.msg({ type: 'other' }))
+    h.send(h.msg({ id: 7 }))
+    h.send(null)
+    h.send('crackupReceiveCapture')
+    h.send([1])
+    await settle()
+    assert.equal(h.committed.length, 0)
+    assert.equal(h.results().length, 0)
+  })
+  test('an invalid payload with the right nonce is refused with a reason and commits nothing', async () => {
+    const h = harness()
+    h.send(h.msg({ payload: wire({ captures: [{ image: SVG }] }) }))
+    await settle()
+    assert.equal(h.committed.length, 0)
+    assert.equal(h.results()[0].ok, false)
+  })
+  test('a known route asks first and honours cancel', async () => {
+    let asked = 0
+    const h = harness({ ask: async () => (asked++, null) })
+    h.send(h.msg())
+    await settle()
+    assert.equal(h.committed.length, 1) // first time: no matching route yet
+    h.send(h.msg({ id: 'm2' }))
+    await settle()
+    assert.equal(asked, 1)
+    assert.equal(h.committed.length, 1)
+    assert.equal(h.results()[1].ok, false)
+    h.dispose()
+  })
+  test('choosing revision stores a pending revision against the latest state', async () => {
+    const h = harness({ ask: async () => 'revision' })
+    h.send(h.msg())
+    await settle()
+    h.send(h.msg({ id: 'm2' }))
+    await settle()
+    assert.equal(h.state().intent.revisions.length, 1)
+    assert.equal(h.state().intent.revisions[0].status, 'pending')
+    assert.match(h.results()[1].message, /revision/)
+  })
+})

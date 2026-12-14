@@ -1,472 +1,417 @@
-// App-side bridge receiver for extension captures (M10)
-// Secure postMessage channel with validation through applyIntent
-import { applyIntent, normalizeIntent, screenInfo } from './intent.ts'
-import { isRaster, checkIntentData } from './safeData.js'
-import { uid } from './model.js'
+// App-side receiver for browser-extension captures (M10).
+//
+// Channel: window.postMessage from the extension's content script on this origin.
+// A message is accepted only if all of these hold: it came from this very window
+// (not a frame, not another window), from this origin, with the per-session nonce
+// the app announced, and a payload that survives `validatePayload`. Nothing the
+// page or the extension sent is trusted: every string is cleaned, every number
+// bounded, every field whitelisted, and the result is committed through the
+// canonical intent guard (`applyIntent`, run by `commit`) against the latest state.
+import { ensureScreens, entries, limits, routeProblem } from './intent.ts'
+import { isRaster } from './safeData.js'
+import { box, uid } from './model.js'
 
-// Per-session nonce for pairing security
-let sessionNonce = null
-let bridgeReady = false
+export const modes = ['viewport', 'fullpage', 'element', 'region', 'delayed', 'responsive', 'sequential']
+export const maxCaptures = 10
+export const maxImageChars = 28e6
+// Entries one project may hold in `extensionCaptures` (intent allows 20000 extra in all).
+export const captureBudget = 14000
+const themes = ['light', 'dark']
+const styleKeys = ['color', 'background', 'font', 'size', 'weight', 'line', 'padding', 'margin', 'radius', 'display', 'position']
+const attrNames = new Set([
+  'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-expanded', 'aria-selected', 'aria-checked', 'aria-pressed',
+  'aria-current', 'aria-disabled', 'aria-hidden', 'aria-haspopup', 'aria-controls',
+  'data-testid', 'data-test', 'data-cy', 'data-qa', 'data-state', 'data-variant', 'data-theme',
+])
+const formTags = new Set(['input', 'textarea', 'select', 'option', 'optgroup', 'datalist', 'output'])
+const guardedTypes = new Set(['password', 'email', 'tel', 'number', 'url', 'search', 'date', 'datetime-local', 'month', 'week', 'time', 'hidden'])
 
-export function initBridge(commit, getProject) {
-  if (bridgeReady) return
+// The data guard refuses `url(` and `javascript:` in any string, so they are cut.
+export function text(value, max = 200) {
+  if (typeof value !== 'string') return ''
+  const s = value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+    .replace(/url\s*\(/gi, 'url[')
+    .replace(/javascript\s*:/gi, 'javascript-')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return s.length > max ? s.slice(0, max) : s
+}
+const num = (n, min, max, places = 4) => {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return null
+  const p = 10 ** places
+  return Math.round(Math.min(max, Math.max(min, n)) * p) / p
+}
+const int = (n, min, max) => (Number.isInteger(n) && n >= min && n <= max ? n : null)
+const plainObject = (o) => !!o && typeof o === 'object' && !Array.isArray(o)
 
-  // Generate session nonce
-  sessionNonce = generateNonce()
-  bridgeReady = true
-
-  // Listen for extension messages
-  window.addEventListener('message', async (event) => {
-    // Validate origin for localhost and production
-    const allowedOrigins = [
-      window.location.origin,
-      'http://localhost:5205',
-      'https://crackup-studio.netlify.app'
-    ]
-
-    if (!allowedOrigins.includes(event.origin)) {
-      return
+export function cleanElement(raw) {
+  if (!plainObject(raw)) return null
+  const tag = text(raw.tag, 30).toLowerCase()
+  if (!/^[a-z][a-z0-9-]*$/.test(tag)) return null
+  const sel = text(raw.sel, 240)
+  if (!sel) return null
+  if (!Array.isArray(raw.box) || raw.box.length !== 4) return null
+  const boxed = raw.box.map((n) => num(n, 0, 1))
+  if (boxed.includes(null)) return null
+  const out = { sel, tag, role: text(raw.role, 30), box: boxed }
+  if (Array.isArray(raw.px) && raw.px.length === 4) {
+    const px = raw.px.map((n) => num(n, -1e6, 1e6, 1))
+    if (!px.includes(null)) out.px = px
+  }
+  if (plainObject(raw.styles)) {
+    const styles = {}
+    for (const k of styleKeys) if (typeof raw.styles[k] === 'string') styles[k] = text(raw.styles[k], 60)
+    out.styles = styles
+  }
+  if (plainObject(raw.parent)) {
+    out.parent = {
+      tag: text(raw.parent.tag, 30).toLowerCase(),
+      display: text(raw.parent.display, 30),
+      direction: text(raw.parent.direction, 30),
+      columns: text(raw.parent.columns, 60),
     }
-
-    const message = event.data
-    if (message.action !== 'crackupReceiveCapture') {
-      return
+  }
+  // Defence in depth: a form control or a field flagged sensitive keeps its
+  // geometry and styles only, whatever the sender claims.
+  const inputType = text(raw.type, 20).toLowerCase()
+  const sensitive = raw.sensitive === true || tag === 'textarea' || tag === 'select' || (tag === 'input' && (!inputType || guardedTypes.has(inputType) || inputType === 'text'))
+  if (sensitive) {
+    out.sensitive = true
+    return out
+  }
+  if (formTags.has(tag)) return out
+  const t = text(raw.text, 80)
+  if (t) out.text = t
+  const label = text(raw.label, 80)
+  if (label) out.label = label
+  const testid = text(raw.testid, 80)
+  if (testid) out.testid = testid
+  if (inputType) out.type = inputType
+  if (Array.isArray(raw.attrs)) {
+    const attrs = []
+    for (const pair of raw.attrs.slice(0, 12)) {
+      if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && attrNames.has(pair[0]) && typeof pair[1] === 'string')
+        attrs.push([pair[0], text(pair[1], 80)])
     }
+    if (attrs.length) out.attrs = attrs
+  }
+  return out
+}
 
-    if (message.source !== 'crackup-extension') {
-      return
-    }
+// Page context for one screen. URLs lose query, hash and credentials.
+export function cleanMetadata(raw) {
+  if (!plainObject(raw)) return null
+  let url = ''
+  try {
+    const u = new URL(String(raw.url))
+    if (u.protocol === 'http:' || u.protocol === 'https:') url = text(u.origin + u.pathname, 300)
+  } catch {}
+  let route = typeof raw.route === 'string' ? raw.route : ''
+  if (!route.startsWith('/') || routeProblem(route) || route.length > 200 || /[?#]/.test(route)) route = ''
+  const vw = plainObject(raw.viewport) ? int(raw.viewport.width, 1, 20000) : null
+  const vh = plainObject(raw.viewport) ? int(raw.viewport.height, 1, 20000) : null
+  const out = {
+    url,
+    route,
+    title: text(raw.title, 120),
+    viewport: vw && vh ? { width: vw, height: vh } : null,
+    dpr: num(raw.dpr, 0.5, 8, 2) || 1,
+    theme: themes.includes(raw.theme) ? raw.theme : 'light',
+    timestamp: Number.isSafeInteger(raw.timestamp) && raw.timestamp > 0 ? raw.timestamp : 0,
+    elements: [],
+  }
+  if (Array.isArray(raw.elements)) for (const e of raw.elements.slice(0, 40)) {
+    const c = cleanElement(e)
+    if (c) out.elements.push(c)
+  }
+  return out
+}
 
-    // Validate nonce (if set)
-    if (sessionNonce && message.nonce && message.nonce !== sessionNonce) {
-      console.warn('Bridge: Invalid nonce, rejecting capture')
-      return
-    }
-
-    try {
-      await handleExtensionCapture(message.data, commit, getProject)
-    } catch (error) {
-      console.error('Bridge: Failed to handle capture:', error)
-      showBridgeError('Failed to process capture: ' + error.message)
-    }
-  })
-
-  // Register with extension if present
-  if (window.chrome?.runtime) {
-    try {
-      chrome.runtime.sendMessage({
-        action: 'registerCrackup',
-        nonce: sessionNonce
+// Validate a whole payload. `measure(src)` returns the decoded {w, h} (the page
+// supplies an Image decoder; tests supply a stub). Never throws.
+export async function validatePayload(raw, measure) {
+  try {
+    if (!plainObject(raw) || raw.v !== 1) return fail('This capture uses an unknown format.')
+    if (!modes.includes(raw.mode)) return fail('Unknown capture mode.')
+    if (!Array.isArray(raw.captures) || !raw.captures.length || raw.captures.length > maxCaptures) return fail('A capture holds 1 to ' + maxCaptures + ' screens.')
+    const captures = []
+    let total = 0
+    for (const [i, c] of raw.captures.entries()) {
+      if (!plainObject(c)) return fail('A capture entry is malformed.')
+      if (typeof c.image !== 'string' || c.image.length > maxImageChars || !isRaster(c.image)) return fail('A screenshot is not a PNG, JPEG, WebP or GIF image.')
+      total += c.image.length
+      if (total > maxImageChars) return fail('The captures are too large to send together.')
+      const size = await measure(c.image)
+      if (!size || !(size.w > 0 && size.h > 0) || size.w > 30000 || size.h > 30000) return fail('A screenshot could not be decoded.')
+      captures.push({
+        image: c.image,
+        size,
+        label: text(c.label, 80),
+        step: raw.mode === 'sequential' ? i + 1 : 0,
+        metadata: c.metadata == null ? null : cleanMetadata(c.metadata),
       })
-    } catch (e) {
-      // Extension not installed, silent fail
     }
-  }
-
-  console.log('Bridge initialized with nonce:', sessionNonce)
-}
-
-async function handleExtensionCapture(data, commit, getProject) {
-  const project = getProject()
-
-  if (!project) {
-    throw new Error('No active project')
-  }
-
-  // Validate capture data structure
-  if (!data.image) {
-    throw new Error('No image in capture data')
-  }
-
-  // Check if image is valid raster
-  if (!isRaster(data.image)) {
-    throw new Error('Invalid image format')
-  }
-
-  // Handle different capture modes
-  if (data.mode === 'responsive' || data.mode === 'sequential') {
-    // Multiple captures - create a group
-    await handleMultiCapture(data, commit, project)
-  } else {
-    // Single capture
-    await handleSingleCapture(data, commit, project)
-  }
-}
-
-async function handleSingleCapture(data, commit, project) {
-  const { image, metadata, mode, crop } = data
-
-  // Check for existing screen with matching route
-  const existingScreen = metadata?.route
-    ? findScreenByRoute(project, metadata.route)
-    : null
-
-  if (existingScreen) {
-    // Offer revision flow
-    const shouldRevise = await confirmRevision(existingScreen, metadata)
-
-    if (shouldRevise) {
-      await createRevision(existingScreen, image, metadata, commit, project)
-      showBridgeSuccess('Sent as new revision for review')
-      return
-    }
-  }
-
-  // Create new screen
-  const frameId = uid()
-  const imageItem = {
-    id: uid(),
-    type: 'image',
-    x: 100,
-    y: 100,
-    w: 800,
-    h: 600,
-    src: image,
-    crop: crop ? [
-      crop.x / data.viewport?.width || 0,
-      crop.y / data.viewport?.height || 0,
-      crop.width / data.viewport?.width || 1,
-      crop.height / data.viewport?.height || 1
-    ] : undefined
-  }
-
-  const frame = {
-    id: frameId,
-    type: 'frame',
-    x: 50,
-    y: 50,
-    w: imageItem.w + 48,
-    h: imageItem.h + 48,
-    name: metadata?.title || 'Captured Screen',
-    device: inferDevice(metadata?.viewport)
-  }
-
-  // Build screen metadata with extension context
-  const screenData = {
-    name: metadata?.title || frame.name,
-    route: metadata?.route || '',
-    platform: metadata?.platform || 'web',
-    theme: metadata?.theme || 'light',
-    viewport: metadata?.viewport ? `${metadata.viewport.width}×${metadata.viewport.height}` : '',
-    notes: buildCaptureNotes(data)
-  }
-
-  // Store DOM metadata in new intent field (extension context)
-  const extensionData = metadata ? {
-    source: 'extension',
-    captureMode: mode,
-    timestamp: metadata.timestamp || Date.now(),
-    url: metadata.url,
-    viewport: metadata.viewport,
-    elements: metadata.elements || [],
-    theme: metadata.theme
-  } : null
-
-  // Apply through intent guard
-  commit((state) => {
-    const nextItems = [...state.items, frame, imageItem]
-
-    // Create screen record with extension data
-    const nextIntent = state.intent ? { ...state.intent } : {
-      schemaVersion: 4,
-      seq: { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0, CMP: 0 },
-      screens: {},
-      annotations: [],
-      references: [],
-      links: [],
-      rules: {},
-      revisions: [],
-      components: [],
-      groups: [],
-      redactions: [],
-      extensionCaptures: {} // M10 field
-    }
-
-    // Ensure extensionCaptures exists
-    if (!nextIntent.extensionCaptures) {
-      nextIntent.extensionCaptures = {}
-    }
-
-    // Add screen
-    nextIntent.screens[frameId] = screenData
-
-    // Store extension metadata
-    if (extensionData) {
-      nextIntent.extensionCaptures[frameId] = extensionData
-    }
-
-    // Validate through applyIntent
-    const result = applyIntent({ ...state, items: nextItems }, nextIntent)
-
-    if (!result.ok) {
-      throw new Error(result.message || 'Failed to apply intent')
-    }
-
     return {
-      ...state,
-      items: nextItems,
-      intent: result.intent
+      ok: true,
+      mode: raw.mode,
+      group: raw.mode === 'responsive' || raw.mode === 'sequential' ? raw.group !== false : false,
+      linked: raw.mode === 'sequential' && raw.linked !== false,
+      captures,
     }
+  } catch {
+    return fail('This capture could not be read.')
+  }
+  function fail(message) {
+    return { ok: false, message }
+  }
+}
+
+const decode = (src) =>
+  new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight })
+    img.onerror = () => resolve(null)
+    img.src = src
   })
 
-  showBridgeSuccess(`Captured ${mode} screen`)
+// ---- committing ----
+
+const GAP = 80
+const MAX_SIDE = 2400
+
+function frameSize(capture) {
+  const m = capture.metadata
+  // CSS pixels when the device pixel ratio is known; never a huge frame.
+  const dpr = m && m.dpr ? m.dpr : 1
+  let w = capture.size.w / dpr,
+    h = capture.size.h / dpr
+  const k = Math.min(1, MAX_SIDE / Math.max(w, h))
+  return { w: Math.max(40, Math.round(w * k)), h: Math.max(40, Math.round(h * k)) }
 }
 
-async function handleMultiCapture(data, commit, project) {
-  const { captures, mode, group, linked } = data
+function captureRecord(payload, capture) {
+  const m = capture.metadata
+  const rec = { source: 'extension', mode: payload.mode, captured: m ? m.timestamp : 0 }
+  if (capture.step) rec.step = capture.step
+  if (capture.label) rec.label = capture.label
+  if (m) Object.assign(rec, { url: m.url, route: m.route, title: m.title, viewport: m.viewport, dpr: m.dpr, theme: m.theme, elements: m.elements })
+  rec.image = { w: capture.size.w, h: capture.size.h }
+  return rec
+}
 
-  if (!captures || captures.length === 0) {
-    throw new Error('No captures in multi-capture data')
-  }
-
-  const frames = []
-  let xOffset = 100
-
-  for (const capture of captures) {
-    const frameId = uid()
-    const imageItem = {
-      id: uid(),
-      type: 'image',
-      x: xOffset + 24,
-      y: 124,
-      w: 800,
-      h: 600,
-      src: capture.image
-    }
-
-    const frameName = mode === 'responsive'
-      ? `${capture.viewport} - ${capture.metadata?.title || 'Screen'}`
-      : `Step ${capture.step} - ${capture.metadata?.title || 'Screen'}`
-
+// The commit function body: pure given the latest state. Returns a patch, or
+// { refuse: message }. `choice` is 'new' or 'revision' (revision only for one capture).
+export function planCapture(state, payload, choice, now = Date.now()) {
+  if (!state.intent) return { refuse: 'This sketch cannot take captures right now.' }
+  if (choice === 'revision') return planRevision(state, payload, payload.captures[0], now)
+  const items = state.items
+  const origin = items.length ? box(items) : { x: 0, y: 0, w: 0, h: 0 }
+  let x = items.length ? origin.x + origin.w + GAP : 100
+  const y = items.length ? origin.y : 100
+  const added = []
+  const placed = []
+  for (const capture of payload.captures) {
+    const { w, h } = frameSize(capture)
     const frame = {
-      id: frameId,
-      type: 'frame',
-      x: xOffset,
-      y: 100,
-      w: imageItem.w + 48,
-      h: imageItem.h + 48,
-      name: frameName,
-      device: inferDevice(capture.metadata?.viewport)
+      type: 'frame', id: uid(), name: text(capture.label || (capture.metadata && capture.metadata.title) || 'Captured screen', 80) || 'Captured screen',
+      device: capture.metadata && capture.metadata.viewport ? capture.metadata.viewport.width + '×' + capture.metadata.viewport.height : 'Capture',
+      x, y, w, h, radius: 0, fill: '#ffffff', status: false,
     }
-
-    frames.push({ frame, imageItem, frameId, metadata: capture.metadata })
-    xOffset += frame.w + 50
+    const image = { type: 'image', id: uid(), name: frame.name, src: capture.image, x, y, w, h }
+    added.push(frame, image)
+    placed.push({ frame, capture })
+    x += w + GAP
   }
-
-  commit((state) => {
-    const allItems = []
-    const nextIntent = state.intent ? { ...state.intent } : {
-      schemaVersion: 4,
-      seq: { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0, CMP: 0 },
-      screens: {},
-      annotations: [],
-      references: [],
-      links: [],
-      rules: {},
-      revisions: [],
-      components: [],
-      groups: [],
-      redactions: [],
-      extensionCaptures: {}
+  if (payload.linked) {
+    // A sequential flow is a prototype path: each step links to the next.
+    for (const [i, p] of placed.entries()) if (placed[i + 1]) p.frame.link = placed[i + 1].frame.id
+  }
+  const nextItems = [...items, ...added]
+  let intent = ensureScreens({ items: nextItems, intent: state.intent })
+  const screens = { ...intent.screens }
+  const captures = { ...(intent.extensionCaptures || {}) }
+  // Records of screens that no longer exist go with them.
+  for (const key of Object.keys(captures)) if (!screens[key] || screens[key].deleted) delete captures[key]
+  let trimmed = false
+  for (const { frame, capture } of placed) {
+    const key = String(frame.id)
+    const m = capture.metadata
+    const note = ['Captured with the browser extension (' + payload.mode + ').', m && m.url ? 'Page: ' + m.url : ''].filter(Boolean).join('\n')
+    screens[key] = {
+      ...screens[key],
+      name: frame.name,
+      platform: 'web',
+      theme: m ? m.theme : 'light',
+      ...(m && m.route ? { route: m.route } : {}),
+      ...(m && m.viewport ? { viewport: m.viewport.width + '×' + m.viewport.height } : {}),
+      notes: note,
     }
-
-    if (!nextIntent.extensionCaptures) {
-      nextIntent.extensionCaptures = {}
+    let rec = captureRecord(payload, capture)
+    if (entries({ ...captures, [key]: rec }, limits.extra) > captureBudget) {
+      rec = { ...rec, elements: [] }
+      trimmed = true
     }
-
-    // Create group if requested
-    let groupId = null
-    if (group) {
-      groupId = uid()
-      if (!nextIntent.groups) {
-        nextIntent.groups = []
-      }
-      nextIntent.groups.push({
-        id: groupId,
-        name: `${mode} capture - ${new Date().toLocaleString()}`,
-        screens: frames.map(f => f.frameId)
-      })
-    }
-
-    // Add all frames and screens
-    for (const { frame, imageItem, frameId, metadata } of frames) {
-      allItems.push(frame, imageItem)
-
-      nextIntent.screens[frameId] = {
-        name: frame.name,
-        route: metadata?.route || '',
-        platform: metadata?.platform || 'web',
-        theme: metadata?.theme || 'light',
-        viewport: metadata?.viewport ? `${metadata.viewport.width}×${metadata.viewport.height}` : ''
-      }
-
-      if (metadata) {
-        nextIntent.extensionCaptures[frameId] = {
-          source: 'extension',
-          captureMode: mode,
-          timestamp: metadata.timestamp || Date.now(),
-          url: metadata.url,
-          viewport: metadata.viewport,
-          elements: metadata.elements || []
-        }
-      }
-    }
-
-    const result = applyIntent({ ...state, items: [...state.items, ...allItems] }, nextIntent)
-
-    if (!result.ok) {
-      throw new Error(result.message || 'Failed to apply multi-capture intent')
-    }
-
-    return {
-      ...state,
-      items: [...state.items, ...allItems],
-      intent: result.intent
-    }
-  })
-
-  showBridgeSuccess(`Captured ${captures.length} ${mode} screens`)
+    captures[key] = rec
+  }
+  intent = { ...intent, screens, extensionCaptures: captures }
+  if (payload.group) {
+    intent.groups = [
+      ...intent.groups,
+      { id: uid(), name: text(payload.mode + ' capture', limits.groupName), screens: placed.map((p) => String(p.frame.id)) },
+    ]
+  }
+  return { items: nextItems, intent, note: trimmed ? 'Some element details were left out to stay within the intent budget.' : '' }
 }
 
-async function createRevision(existingScreen, image, metadata, commit, project) {
-  // For M7 integration: create revision entry
-  // Simplified for M10 - just document the pattern
-
-  const revisionNote = `Extension capture: ${metadata?.url || 'Unknown URL'}\nTimestamp: ${new Date().toLocaleString()}`
-
-  commit((state) => {
-    const nextIntent = { ...state.intent }
-
-    if (!nextIntent.revisions) {
-      nextIntent.revisions = []
-    }
-
-    const revisionId = uid()
-    nextIntent.revisions.push({
-      id: revisionId,
-      code: `REV-${String(nextIntent.seq.REV + 1).padStart(3, '0')}`,
-      screen: existingScreen.id,
-      image: image,
-      metadata: metadata,
-      notes: revisionNote,
-      created: Date.now(),
-      updated: Date.now()
-    })
-
-    nextIntent.seq.REV += 1
-
-    const result = applyIntent(state, nextIntent)
-
-    if (!result.ok) {
-      throw new Error(result.message || 'Failed to create revision')
-    }
-
-    return {
-      ...state,
-      intent: result.intent
-    }
-  })
+function planRevision(state, payload, capture, now) {
+  const route = capture.metadata && capture.metadata.route
+  const target = findScreenByRoute(state, route)
+  if (!target) return { refuse: 'The screen for that route is gone.' }
+  const frame = state.items.find((o) => String(o.id) === target.key)
+  const image = {
+    type: 'image', id: uid(), name: 'Revision for ' + (target.screen.code || target.key), src: capture.image,
+    x: frame.x, y: frame.y, w: frame.w, h: frame.h, hidden: true, revisionOf: target.key,
+  }
+  const base = state.intent
+  const seq = base.seq.REV + 1
+  const revision = {
+    id: uid(),
+    code: 'REV-' + String(seq).padStart(3, '0'),
+    screen: target.key,
+    source: 'extension',
+    // M7 reads this: a pending revision has an image layer and no review verdict yet.
+    status: 'pending',
+    image: String(image.id),
+    created: now,
+    capture: captureRecord(payload, capture),
+  }
+  const intent = { ...base, seq: { ...base.seq, REV: seq }, revisions: [...base.revisions, revision] }
+  return { items: [...state.items, image], intent, revised: target.screen.code || '' }
 }
 
-function findScreenByRoute(project, route) {
-  if (!project.intent?.screens) return null
-
-  for (const [frameId, screen] of Object.entries(project.intent.screens)) {
-    if (screen.route === route) {
-      const frame = project.items.find(item => String(item.id) === frameId)
-      return frame ? { id: frameId, frame, screen } : null
-    }
+export function findScreenByRoute(state, route) {
+  if (!route || !state.intent) return null
+  const live = new Set(state.items.filter((o) => o.type === 'frame').map((o) => String(o.id)))
+  for (const [key, screen] of Object.entries(state.intent.screens)) {
+    if (!screen.deleted && screen.route === route && live.has(key)) return { key, screen }
   }
-
   return null
 }
 
-function inferDevice(viewport) {
-  if (!viewport) return undefined
+// ---- the receiver ----
 
-  const width = viewport.width
-
-  if (width >= 1920) return 'Desktop 1920×1080'
-  if (width >= 1280) return 'Desktop 1280×800'
-  if (width >= 1024) return 'iPad Pro 1024×1366'
-  if (width >= 768) return 'iPad 768×1024'
-  if (width >= 390) return 'iPhone 14 Pro 390×844'
-
-  return undefined
+function nonce() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-function buildCaptureNotes(data) {
-  const lines = []
-  lines.push('Captured via Crackup Extension')
-  lines.push(`Mode: ${data.mode}`)
+// A small, accessible choice dialog. Resolves with the chosen value, or null.
+function ask(title, body, choices) {
+  return new Promise((resolve) => {
+    const shade = document.createElement('div')
+    shade.setAttribute('data-testid', 'bridge-dialog')
+    shade.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:16px'
+    const card = document.createElement('div')
+    card.setAttribute('role', 'dialog')
+    card.setAttribute('aria-modal', 'true')
+    card.setAttribute('aria-label', title)
+    card.style.cssText = 'background:#fff;color:#111;max-width:420px;width:100%;border-radius:14px;padding:20px;font:14px/1.45 system-ui,sans-serif;box-shadow:0 12px 40px rgba(0,0,0,.3)'
+    const h = document.createElement('h2')
+    h.textContent = title
+    h.style.cssText = 'margin:0 0 6px;font-size:16px'
+    const p = document.createElement('p')
+    p.textContent = body
+    p.style.cssText = 'margin:0 0 14px'
+    const row = document.createElement('div')
+    row.style.cssText = 'display:flex;flex-direction:column;gap:8px'
+    const done = (v) => {
+      shade.remove()
+      document.removeEventListener('keydown', onKey, true)
+      resolve(v)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        done(null)
+      }
+    }
+    for (const [i, c] of choices.entries()) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = c.label
+      b.setAttribute('data-choice', c.value ?? 'cancel')
+      b.style.cssText = 'min-height:44px;border-radius:10px;border:1px solid #6366f1;font:inherit;cursor:pointer;' + (i === 0 ? 'background:#6366f1;color:#fff' : 'background:#fff;color:#4338ca')
+      b.addEventListener('click', () => done(c.value))
+      row.append(b)
+    }
+    card.append(h, p, row)
+    shade.append(card)
+    document.addEventListener('keydown', onKey, true)
+    document.body.append(shade)
+    row.firstChild.focus()
+  })
+}
 
-  if (data.metadata?.url) {
-    lines.push(`URL: ${data.metadata.url}`)
+/** Start listening. `api` = { commit, notify, getState } where getState returns the
+ * latest { items, intent } and commit takes a function of the latest state. */
+export function initBridge(api, options = {}) {
+  const secret = nonce()
+  const measure = options.measure || decode
+  const choose = options.ask || ask
+  let busy = false
+  const reply = (id, ok, message) => window.postMessage({ app: 'crackup', type: 'bridge-result', id, ok, message }, location.origin)
+  const announce = () => window.postMessage({ app: 'crackup', type: 'bridge-ready', nonce: secret }, location.origin)
+
+  async function receive(d) {
+    const payload = await validatePayload(d.payload, measure)
+    if (!payload.ok) return reply(d.id, false, payload.message)
+    let choice = 'new'
+    const state = api.getState()
+    const match = payload.captures.length === 1 && state ? findScreenByRoute(state, payload.captures[0].metadata && payload.captures[0].metadata.route) : null
+    if (match) {
+      choice = await choose('This route already has a screen', (match.screen.code || 'A screen') + ' uses ' + match.screen.route + '. Send the capture as a new revision to review, or add it as a new screen?', [
+        { label: 'Send as new revision for review', value: 'revision' },
+        { label: 'Add as a new screen', value: 'new' },
+        { label: 'Cancel', value: null },
+      ])
+      if (!choice) return reply(d.id, false, 'Cancelled in Crackup.')
+    }
+    // Planned against the latest state at commit time, never a snapshot taken earlier.
+    let result = null
+    const ok = api.commit((latest) => {
+      const plan = planCapture(latest, payload, choice)
+      if (plan.refuse) {
+        result = plan
+        api.notify(plan.refuse)
+        return null
+      }
+      result = plan
+      return { items: plan.items, intent: plan.intent }
+    })
+    if (!ok) return reply(d.id, false, (result && result.refuse) || 'Crackup could not add the capture.')
+    const n = payload.captures.length
+    const message = result.revised
+      ? 'Sent as a new revision for ' + result.revised + '.'
+      : 'Added ' + n + (n === 1 ? ' screen' : ' screens') + ' from the extension.' + (result.note ? ' ' + result.note : '')
+    api.notify(message)
+    reply(d.id, true, message)
   }
 
-  if (data.metadata?.elements) {
-    lines.push(`Interactive elements: ${data.metadata.elements.length}`)
+  const onMessage = (event) => {
+    // Same window, same origin: no frame, popup or other site can reach this.
+    if (event.source !== window || event.origin !== location.origin) return
+    const d = event.data
+    if (!plainObject(d) || d.app !== 'crackup') return
+    if (d.type === 'bridge-hello') return announce()
+    if (d.type !== 'capture' || d.source !== 'crackup-extension') return
+    if (typeof d.id !== 'string' || typeof d.nonce !== 'string' || d.nonce !== secret) return
+    if (busy) return reply(d.id, false, 'Crackup is still handling another capture.')
+    busy = true
+    receive(d)
+      .catch(() => reply(d.id, false, 'Crackup could not add the capture.'))
+      .finally(() => (busy = false))
   }
-
-  return lines.join('\n')
-}
-
-async function confirmRevision(existingScreen, metadata) {
-  // For now, auto-confirm revisions
-  // In production UI, this would show a dialog
-  return true
-}
-
-function showBridgeSuccess(message) {
-  // TODO: Integrate with app's notification system
-  console.log('Bridge success:', message)
-
-  // Show temporary toast
-  const toast = document.createElement('div')
-  toast.textContent = message
-  toast.style.cssText = `
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    padding: 12px 20px;
-    background: #10b981;
-    color: white;
-    border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    z-index: 10000;
-    font-family: system-ui, sans-serif;
-    font-size: 14px;
-  `
-
-  document.body.appendChild(toast)
-  setTimeout(() => toast.remove(), 3000)
-}
-
-function showBridgeError(message) {
-  console.error('Bridge error:', message)
-
-  const toast = document.createElement('div')
-  toast.textContent = message
-  toast.style.cssText = `
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    padding: 12px 20px;
-    background: #ef4444;
-    color: white;
-    border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    z-index: 10000;
-    font-family: system-ui, sans-serif;
-    font-size: 14px;
-  `
-
-  document.body.appendChild(toast)
-  setTimeout(() => toast.remove(), 5000)
-}
-
-function generateNonce() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')
+  window.addEventListener('message', onMessage)
+  announce()
+  return () => window.removeEventListener('message', onMessage)
 }

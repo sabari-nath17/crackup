@@ -343,11 +343,17 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     window.addEventListener('resize', match)
     return () => window.removeEventListener('resize', match)
   }, [remoteView])
-  // M10: Initialize extension bridge receiver
+  // M10: extension bridge receiver. It reads the latest commit/notify through a ref,
+  // so a capture that arrives late still commits against the latest state.
+  const bridgeApi = useRef()
+  bridgeApi.current = { commit, notify, getState: latest }
   useEffect(() => {
-    if (!guest) {
-      initBridge(commit, () => latest().project)
-    }
+    if (guest) return
+    return initBridge({
+      commit: (fn) => bridgeApi.current.commit(fn),
+      notify: (m) => bridgeApi.current.notify(m),
+      getState: () => bridgeApi.current.getState(),
+    })
   }, [guest])
   useEffect(() => {
     if (guest) return
