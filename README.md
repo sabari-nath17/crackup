@@ -100,6 +100,7 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
    Strict annotations become required criteria. Preserve regions become "Do not modify" items. Design rules and things to avoid become checks.
 
 The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. 
+
 ### Hide private areas and hand over a package
 
 1. Choose the **Redact** tool (the crossed-eye button, or press **X**) and drag over a screen. The style bar picks **Blur** or **Solid** for new masks. A tap adds nothing. Masks show on the canvas as a labelled overlay (`RED-001`). Hide the overlay with **Hide overlay**, or in **Sketch menu → Redactions**. That panel also lists every mask, changes its style, jumps to it and deletes it.
