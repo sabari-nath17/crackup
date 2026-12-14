@@ -71,7 +71,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 
 | # | Status | Commit |
 | --- | --- | --- |
-| 1 | In progress | |
+| 1 | Done | 44cfea9 |
 | 2 | Planned | |
 | 3 | Planned | |
 | 4 | Planned | |
