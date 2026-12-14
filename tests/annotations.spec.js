@@ -298,7 +298,7 @@ test('inspector edits, selection, handles, delete key and the panel', async ({ p
   await p.keyboard.press('v')
   await note(p, 'ANN-001').locator('.note-badge').click()
   await expect(p.locator('.panel.annotation')).toBeVisible()
-  await expect(p.locator('.note-inspector h4')).toContainText('ANN-001')
+  await expect(p.locator('.note-inspector > h4')).toContainText('ANN-001')
   await expect(btn(p, 'Style')).toHaveCount(0)
   // Preserve protects every scope by default and is drawn distinctly.
   for (const s of ['All', 'Visual', 'Layout', 'Logic & data', 'Accessibility', 'All properties'])
@@ -367,7 +367,7 @@ test('inspector edits, selection, handles, delete key and the panel', async ({ p
   await p.getByLabel('Search annotations').fill('paginated')
   await expect(p.locator('.note-row')).toHaveCount(1)
   await p.locator('.note-row').click()
-  await expect(p.locator('.note-inspector h4')).toContainText('ANN-002')
+  await expect(p.locator('.note-inspector > h4')).toContainText('ANN-002')
   // Delete removes the selected annotation in one undo step.
   await p.evaluate(() => document.activeElement?.blur())
   await p.keyboard.press('Delete')

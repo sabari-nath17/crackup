@@ -468,7 +468,7 @@ test('budgets cover the canonical project, and near capacity frames still delete
   const sparse = {
     schemaVersion: 2,
     annotations: Array.from({ length: 20000 }, (_, i) => ({ id: 'a' + i, screen: 'f' })),
-    groups: Array.from({ length: 16000 }, () => ({ data: Array(19).fill(0) })),
+    redactions: Array.from({ length: 16000 }, () => ({ data: Array(19).fill(0) })),
   }
   assert.ok(entries(sparse, 1e6) < limits.total)
   // An older file that cannot be upgraded within budget stays readable as it
@@ -498,7 +498,7 @@ test('budgets cover the canonical project, and near capacity frames still delete
       code: 'ANN-' + String(n + 1).padStart(3, '0'),
     })),
   }
-  near.groups = [{ fill: new Array(Math.max(0, limits.total - intentCost(near) - 5)).fill(0) }]
+  near.redactions = [{ fill: new Array(Math.max(0, limits.total - intentCost(near) - 5)).fill(0) }]
   assert.ok(intentCost(near) <= limits.total && intentCost(near) > limits.total - 10)
   const file = base(items, near)
   const first = await readProject(new Blob([JSON.stringify(file)]))
@@ -718,14 +718,14 @@ test('A: lifecycle edits at capacity are refused, ratios keep full precision and
   const { createCode, exchange } = await import('../src/cloud.js')
   const items = [frame('f'), { id: 'r', type: 'rect', x: 1, y: 1, w: 20, h: 20 }]
   const [, bare] = addAnnotation(coded(items), { screen: 'f' })
-  const full = { ...bare, groups: [{ fill: new Array(limits.total - intentCost(bare) - 2).fill(0) }] }
+  const full = { ...bare, redactions: [{ fill: new Array(limits.total - intentCost(bare) - 2).fill(0) }] }
   assert.equal(intentCost(full), limits.total)
   assert.equal(intentProblem(full, items), '')
   // Replacing the screenshot adds aspect and alignment, which would not re-import.
   // The pure helper refuses on its own, whoever calls it.
   assert.throws(() => replaceShot(full, 'f', 0.5, 500 / 800), (e) => e.name === 'IntentCapacity')
   // Room for the replacement but not its dismissal.
-  const roomy = { ...bare, groups: [{ fill: new Array(limits.total - intentCost(bare) - 2 - 4).fill(0) }] }
+  const roomy = { ...bare, redactions: [{ fill: new Array(limits.total - intentCost(bare) - 2 - 4).fill(0) }] }
   const once = replaceShot(roomy, 'f', 0.5, 500 / 800)
   assert.equal(intentProblem(once, items), '')
   assert.throws(() => dismissAlignment(once, 'f'), /as much intent/)

@@ -82,6 +82,7 @@ import {
 import { label as enumLabel, noteColor, noteNumber } from './annotations'
 import { devices } from './devices'
 import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from './refs'
+import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryPanel'
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -818,6 +819,8 @@ function Screen({ E: e, frame }) {
         Screen <code>{s.code}</code>
       </h4>
       <LinkedReferences E={e} target={{ kind: 'screen', id: String(frame.id) }} />
+      <ScreenGroups E={e} frame={frame} />
+      <RuleSection E={e} target={{ kind: 'screen', id: String(frame.id) }} />
       <Field label="Screen name" type="text" empty limit={limits.text} value={s.name} change={set('name')} />
       <Field
         label="Route"
@@ -1087,6 +1090,7 @@ function NoteInspector({ E: e }) {
       </label>
       {a.orphaned && <Reattach E={e} a={a} />}
       <LinkedReferences E={e} target={{ kind: 'annotation', id: a.id }} />
+      <RuleSection E={e} target={{ kind: 'annotation', id: a.id }} />
       <p>
         {pin ? 'Pin at ' + pct(a.region[0]) + ', ' + pct(a.region[1]) : 'Region ' + pct(a.region[0]) + ', ' + pct(a.region[1]) + ' · ' + pct(a.region[2]) + ' × ' + pct(a.region[3])}
         {a.ink.length > 0 && ' · ' + a.ink.length + ' ink stroke' + (a.ink.length > 1 ? 's' : '')}
@@ -1640,6 +1644,8 @@ export function Panel({ E: e }) {
     annotation: 'Annotation',
     annotations: 'Annotations',
     references: 'References',
+    memory: 'Design memory',
+    rule: 'Rule',
   }
   return (
     <aside
@@ -1699,6 +1705,9 @@ export function Panel({ E: e }) {
                 </Row>
                 <Row icon={Link} onClick={() => go('references')}>
                   References
+                </Row>
+                <Row icon={Shapes} onClick={() => go('memory')}>
+                  Design memory
                 </Row>
                 <Toggle
                   label="Show annotations"
@@ -1886,6 +1895,8 @@ export function Panel({ E: e }) {
         {k === 'layers' && <LayerList E={e} />}
         {k === 'annotation' && <NoteInspector E={e} />}
         {k === 'annotations' && <NotesPanel E={e} />}
+        {k === 'memory' && <MemoryPanel E={e} />}
+        {k === 'rule' && <RuleInspector E={e} />}
         {k === 'references' && (
           <>
             <ListTabs E={e} />

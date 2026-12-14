@@ -87,7 +87,7 @@ test('the shared guard canonicalizes, and refuses past budget or invalid results
   const ok = applyIntent(p, (i) => i)
   assert.equal(ok.ok, true)
   // A function result over budget is refused with a typed reason.
-  const fat = applyIntent(p, (i) => ({ ...i, groups: [{ fill: new Array(limits.total).fill(0) }] }))
+  const fat = applyIntent(p, (i) => ({ ...i, redactions: [{ fill: new Array(limits.total).fill(0) }] }))
   assert.deepEqual([fat.ok, fat.reason], [false, 'budget'])
   // An unreadable result is refused too.
   const bad = applyIntent(p, (i) => ({
@@ -105,7 +105,7 @@ test('the shared guard canonicalizes, and refuses past budget or invalid results
 test('every persisting helper refuses growth past budget when called directly', () => {
   const { list, intent, r1, a } = setup()
   const [l, linked] = addLink(intent, { ref: r1.id, target: { kind: 'screen', id: 's1' } })
-  const pad = (i) => ({ ...i, groups: [{ fill: new Array(limits.total - intentCost(i) - 2).fill(0) }] })
+  const pad = (i) => ({ ...i, redactions: [{ fill: new Array(limits.total - intentCost(i) - 2).fill(0) }] })
   const full = pad(ensureScreens(base(list, replaceShot(linked, 's1', 0.5, 0.75))))
   assert.equal(intentCost(full), limits.total)
   const cap = (e) => e.name === 'IntentCapacity'

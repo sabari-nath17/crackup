@@ -336,7 +336,9 @@ export function useCanvas(E) {
       panel !== 'prototype' &&
       panel !== 'annotation' &&
       panel !== 'annotations' &&
-      panel !== 'references'
+      panel !== 'references' &&
+      panel !== 'memory' &&
+      panel !== 'rule'
     ) {
       setPanel(null)
       if (!['pen', 'colors', 'shapes', 'zoom'].includes(panel)) return

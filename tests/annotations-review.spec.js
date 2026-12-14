@@ -402,7 +402,7 @@ test('A: a thin raster and a replacement past capacity are refused, and accepted
   const { intentCost, limits, ensureScreens } = await import('../src/intent.ts')
   // Opening never writes, so count the screen record the first edit adds.
   const room = limits.total - intentCost(ensureScreens(data)) - 2
-  await upload(p, { ...data, intent: { ...data.intent, groups: filler(room) } })
+  await upload(p, { ...data, intent: { ...data.intent, redactions: filler(room) } })
   expect(intentCost(ensureScreens(await download(p)))).toBe(limits.total)
   await choose(p, await png(p, 500, 800))
   await expect(p.locator('.toast')).toContainText('as much intent')

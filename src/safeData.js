@@ -79,8 +79,29 @@ const plainFields = { annotations: { 2: ['text'], 3: ['text'] }, references: { 3
 /** The data part of the intent boundary check: generic checks everywhere, with
  * plain-text exceptions for fields of the supported schema. Throws when invalid. */
 export function checkIntentData(intent) {
-  const { screens, annotations, references, links, ...rest } = intent
+  const { screens, annotations, references, links, rules, ...rest } = intent
   checkData(rest, 1)
+  // Rule text (value, note, prior values) in schema 3 is plain text, cleaned at
+  // canonicalization: an unsafe value is removed and flagged, never fatal.
+  if (intent.schemaVersion === 3 && rules && typeof rules === 'object' && !Array.isArray(rules)) {
+    for (const [key, r] of Object.entries(rules)) {
+      requireValid(!reservedKeys.has(key))
+      if (r && typeof r === 'object' && !Array.isArray(r)) {
+        const { value, note, history, ...fields } = r
+        for (const t of [value, note]) requireValid(t == null || typeof t !== 'object')
+        if (Array.isArray(history))
+          for (const h of history) {
+            if (h && typeof h === 'object' && !Array.isArray(h)) {
+              const { value: hv, ...hf } = h
+              requireValid(hv == null || typeof hv !== 'object')
+              checkData(hf, 4)
+            } else checkData(h, 4)
+          }
+        else checkData(history, 3)
+        checkData(fields, 3)
+      } else checkData(r, 3)
+    }
+  } else checkData(rules, 1)
   // Legacy records before migration and opaque newer ones get the generic checks.
   const v = intent.schemaVersion
   for (const [key, list] of Object.entries({ annotations, references, links })) {

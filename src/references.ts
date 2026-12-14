@@ -10,6 +10,8 @@ import {
   screenInfo,
   traits,
   effectiveLinks,
+  effectiveRules,
+  ruleIndex,
   screenRole,
   variantsOf,
   type Annotation,
@@ -165,6 +167,8 @@ export interface FocusSet {
   items: Set<string>
   annotations: Set<string>
   references: Set<string>
+  /** Rules in effect for the screen or any of its annotations. */
+  rules: Set<string>
 }
 
 /** What Focus Mode keeps for one screen, derived from edges(). A frame used as
@@ -172,8 +176,9 @@ export interface FocusSet {
 export function focusSet(p: ProjectLike, screenId: string): FocusSet {
   const items = new Set<string>(),
     annotations = new Set<string>(),
-    references = new Set<string>()
-  const out = { screen: String(screenId), items, annotations, references }
+    references = new Set<string>(),
+    rules = new Set<string>()
+  const out = { screen: String(screenId), items, annotations, references, rules }
   const intent = view(p)
   const f = p.items.find((o) => o.type === 'frame' && String(o.id) === String(screenId))
   if (!f || !screenRole(p, intent).screen(String(f.id))) return out
@@ -204,6 +209,12 @@ export function focusSet(p: ProjectLike, screenId: string): FocusSet {
     const r = intent.references.find((o) => o.id === e.from)
     if (r) own(r.item)
   }
+  const index = ruleIndex(p, intent)
+  for (const t of [
+    { kind: 'screen' as const, id: String(f.id) },
+    ...[...annotations].map((id) => ({ kind: 'annotation' as const, id })),
+  ])
+    for (const x of effectiveRules(p, t, intent, index)) rules.add(x.rule)
   return out
 }
 

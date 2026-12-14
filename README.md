@@ -66,6 +66,19 @@ Duplicating a frame copies its annotations onto the copy with new codes, along w
 
 If a sketch from an earlier version stored a source address that is no longer accepted, it still opens. The address is corrected when that's unambiguous, or removed and marked **Source removed**. Deleting a referenced layer keeps the reference as an orphan in the References list. Undo restores the layer. From the list you can also delete the orphan. Links follow their screens when they move, resize, rotate or get a new screenshot. Duplicating a screen copies its links. References, links and connectors never appear in exported images or Preview, and they save with the sketch and in `.crackup` files.
 
+## Keep design decisions
+
+1. Open **Sketch menu → Design memory**. The **Design direction** card shows the project's colours, type sizes, spacing, radius, elevation and motion, plus what to avoid.
+2. Add a rule in the row below the card: choose a category, name it (for example `brand.primary`) and give it a value. **Applies to** sets the level: the project, a screen group, the selected screen or the selected annotation. Press Enter to add it. Escape clears a field.
+3. Rules cascade from the most general to the most specific: project, group, screen, then annotation region. A screen's variants inherit from their base screen first. The most specific rule wins. Two rules on one level that disagree show a conflict chip, and **Overrides same-level rules** settles it. A screen in two groups whose rules disagree is a conflict too. Until you settle it, the group listed first wins.
+4. Select a screen or an annotation to see its **Design rules**, with the level each one comes from. **Save as local decision** adds a rule just for it, and the arrow beside a local rule promotes it to the project.
+5. Hover or focus a token to highlight every screen and annotation that uses it. Screens where a more specific rule overrides it are marked with a dashed orange outline.
+6. Click a token or rule to edit it. Changing an approved rule's value keeps the earlier values as numbered versions. Proposed rules are listed but have no effect until approved.
+7. **New group from selected screens** creates a screen group. Rename groups in the panel. A screen's groups appear as toggles in its Screen section.
+8. **Import tokens** reads a W3C Design Tokens JSON file or CSS custom properties. Tokens that can't be used are skipped and counted, and the rest are kept. **JSON** and **CSS** export the approved project rules. If the sketch has text styles, the panel offers them as typography rules without adding anything until you choose to.
+
+Rules and groups save with the sketch, in `.crackup` files and in cloud sync.
+
 ## Find a layer
 
 In the editor, tap the stacked sheets beside the sketch title. Search by name, text, icon or object type. Tap an eye to hide or show one layer, or tap a row for the full name and Style controls. Reopening Layers scrolls to the selected object. The adjacent **Pair iPad** button opens pairing in Design and Prototype.

@@ -89,6 +89,25 @@ export const traits = traitGroups.flatMap((g) => g.traits)
 // component and state targets are reserved for M9.
 export const linkTargets = ['screen', 'annotation', 'component', 'state'] as const
 export const linkScopes = ['target', 'variants'] as const
+// Design memory (M4). Levels in precedence order, least to most specific.
+export const ruleLevels = ['project', 'group', 'screen', 'component', 'instance', 'region', 'state'] as const
+export const ruleCategories = [
+  'colors',
+  'typography',
+  'spacing',
+  'geometry',
+  'layout',
+  'elevation',
+  'motion',
+  'iconography',
+  'accessibility',
+  'responsive',
+  'component',
+  'negative',
+] as const
+export const ruleStatuses = ['proposed', 'approved'] as const
+// Rule keys are dotted lowercase paths, such as `brand.primary` or `radius.card`.
+export const ruleKeyPattern = /^[a-z0-9]+(?:\.[a-z0-9]+)*$/
 export const codePattern = /^(SCR|ANN|REF|RUL|REV|CMP)-(\d{3,6})$/
 // list: records per collection, also the screen record budget including tombstones.
 // total: array elements and object keys anywhere in intent, including extension
@@ -105,6 +124,10 @@ export const limits = {
   affects: 24,
   ink: 2000,
   source: 2000,
+  ruleValue: 2000,
+  ruleKey: 80,
+  history: 20,
+  groupName: 80,
 }
 
 export type Kind = (typeof kinds)[number]
@@ -122,6 +145,41 @@ export type RefKind = (typeof refKinds)[number]
 export type Trait = (typeof traits)[number]
 export type LinkTarget = (typeof linkTargets)[number]
 export type LinkScope = (typeof linkScopes)[number]
+export type RuleLevel = (typeof ruleLevels)[number]
+export type RuleCategory = (typeof ruleCategories)[number]
+export type RuleStatus = (typeof ruleStatuses)[number]
+/** A design decision. `scope.target` is '' at project level, a group ID, a
+ * frame ID (screen), an annotation ID (region) or a reserved component,
+ * instance or state ID. Negative rules (category `negative`) carry free text in
+ * `value`, have no key and never collide. Editing an approved rule's value
+ * bumps `version` and keeps prior values in `history` (newest last, bounded). */
+export interface Rule {
+  id: string
+  code: string
+  scope: { level: RuleLevel; target: string }
+  category: RuleCategory
+  key: string
+  value: string
+  note?: string
+  source?: { ref: string }
+  status: RuleStatus
+  version: number
+  history?: { version: number; value: string; updated: number }[]
+  /** Explicitly wins over same-level rules with the same key. */
+  overrides?: true
+  /** The W3C design token `$type` this rule came from or exports as. */
+  tokenType?: string
+  /** Set when an imported value was unsafe and removed. */
+  valueRemoved?: true
+  created: number
+  updated: number
+}
+/** A named set of screens. A screen may belong to several groups. */
+export interface Group {
+  id: string
+  name: string
+  screens: string[]
+}
 /** A layer (image or frame) used as a reference. `crop` is the reference's own
  * sub-region of the item, [x, y, w, h] in 0..1, independent of any artwork crop.
  * `orphaned` is set exactly while the item is missing. */
@@ -208,10 +266,10 @@ export interface Intent {
   annotations: Annotation[]
   references: Reference[]
   links: Link[]
-  rules: Record<string, Entity>
+  rules: Record<string, Rule>
   revisions: Entity[]
   components: Entity[]
-  groups: Entity[]
+  groups: Group[]
   redactions: Entity[]
   // v1 extension fields are kept within limits.extra.
   [extension: string]: unknown
@@ -283,12 +341,13 @@ export type NPoint = [number, number]
 type Raw = Record<string, unknown>
 type End = { kind: EndpointKind; id: string; code?: string }
 const entityLists = { revisions: 'REV', components: 'CMP' } as const
-const plainLists = ['groups', 'redactions'] as const
+const plainLists = ['redactions'] as const
 const known = new Set([
   'schemaVersion',
   'seq',
   'screens',
   'rules',
+  'groups',
   'annotations',
   'references',
   'links',
@@ -392,7 +451,8 @@ export function upgradesCleanly(raw: unknown, items?: Item[]): boolean {
 }
 /** Intent this build must keep as it is and show read-only: written by a newer
  * build, or older intent that would lose data or relationships on upgrade. */
-export const isOpaqueIntent = (raw: unknown, items?: Item[]) => isFutureIntent(raw) || !upgradesCleanly(raw, items)
+export const isOpaqueIntent = (raw: unknown, items?: Item[]) =>
+  isFutureIntent(raw) || !upgradesCleanly(raw, items)
 export const isFutureIntent = (raw: unknown) =>
   plain(raw) && Number.isInteger(raw.schemaVersion) && (raw.schemaVersion as number) > schemaVersion
 
@@ -447,7 +507,8 @@ const migrations: Record<number, (raw: Raw) => Raw> = {
     // A v2 target named a screen or an annotation by ID. Annotation IDs win
     // here; upgradesCleanly keeps a file read-only when that is ambiguous.
     const notes = new Set<string>()
-    if (Array.isArray(raw.annotations)) for (const a of raw.annotations) if (plain(a) && validKey(a.id)) notes.add(a.id)
+    if (Array.isArray(raw.annotations))
+      for (const a of raw.annotations) if (plain(a) && validKey(a.id)) notes.add(a.id)
     out.references = raw.references.map((o) => {
       if (!plain(o)) return o
       const { target, targets, ...rest } = o
@@ -643,6 +704,72 @@ function linkOk(o: Raw) {
     (o.note == null || (typeof o.note === 'string' && o.note.length <= limits.notes)) &&
     (o.scope == null || has(linkScopes, o.scope))
   )
+}
+const ruleKeyOf = (v: unknown) =>
+  typeof v === 'string'
+    ? v
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_\-/]+/g, '.')
+        .replace(/[^a-z0-9.]/g, '')
+        .replace(/\.{2,}/g, '.')
+        .replace(/^\.|\.$/g, '')
+        .slice(0, limits.ruleKey)
+    : ''
+/** Canonical rule key: lowercase dotted path. `Brand Primary` → `brand.primary`. */
+export const ruleKey = ruleKeyOf
+const unsafeValue = (v: string) => /url\s*\(|javascript\s*:/i.test(v)
+/** Canonical rule fields in a fixed key order. Tolerant: unknown enums fall
+ * back to defaults and an unsafe value is removed and flagged. */
+export function cleanRule(o: Raw, key?: string): Rule {
+  const sc = plain(o.scope) ? o.scope : {}
+  const level: RuleLevel = has(ruleLevels, sc.level) ? sc.level : 'project'
+  const category: RuleCategory = has(ruleCategories, o.category) ? o.category : 'component'
+  const raw =
+    typeof o.value === 'string'
+      ? o.value.slice(0, limits.ruleValue)
+      : typeof o.value === 'number' && Number.isFinite(o.value)
+        ? String(o.value)
+        : ''
+  const out: Rule = {
+    id: validKey(o.id) ? o.id : key && validKey(key) ? key : uid(),
+    code: typeof o.code === 'string' ? o.code : '',
+    scope: { level, target: level === 'project' ? '' : validKey(sc.target) ? sc.target : '' },
+    category,
+    key: category === 'negative' ? '' : ruleKeyOf(o.key),
+    value: unsafeValue(raw) ? '' : raw,
+    status: has(ruleStatuses, o.status) ? o.status : 'approved',
+    version: Number.isSafeInteger(o.version) && (o.version as number) >= 1 ? (o.version as number) : 1,
+    created: finiteTime(o.created),
+    updated: finiteTime(o.updated),
+  }
+  const note = text(o.note, limits.notes)
+  if (note) out.note = note
+  if (plain(o.source) && validKey(o.source.ref)) out.source = { ref: o.source.ref }
+  if (Array.isArray(o.history)) {
+    const h = o.history
+      .filter(plain)
+      .filter((x) => Number.isSafeInteger(x.version) && typeof x.value === 'string' && !unsafeValue(x.value))
+      .map((x) => ({
+        version: x.version as number,
+        value: (x.value as string).slice(0, limits.ruleValue),
+        updated: finiteTime(x.updated),
+      }))
+      .slice(-limits.history)
+    if (h.length) out.history = h
+  }
+  if (o.overrides === true) out.overrides = true
+  if (typeof o.tokenType === 'string' && /^[a-zA-Z]{1,40}$/.test(o.tokenType)) out.tokenType = o.tokenType
+  if (unsafeValue(raw) || o.valueRemoved === true) out.valueRemoved = true
+  return out
+}
+/** Canonical group fields. Screen IDs are unique and valid. */
+export function cleanGroup(o: Raw): Group {
+  return {
+    id: validKey(o.id) ? o.id : uid(),
+    name: text(o.name, limits.groupName) ?? '',
+    screens: Array.isArray(o.screens) ? uniq(o.screens.filter(validKey)).slice(0, limits.list) : [],
+  }
 }
 const linkKey = (l: Link) => l.ref + '\n' + l.target.kind + '\n' + l.target.id
 const byLink = (a: Link, b: Link) =>
@@ -890,12 +1017,32 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     const list = src[k]
     if (Array.isArray(list)) out[k] = list.filter(plain).slice(0, limits.list) as Entity[]
   }
-  if (plain(src.rules))
-    for (const [key, r] of Object.entries(src.rules).slice(0, limits.list))
-      if (plain(r) && validKey(key)) {
-        const c = keep(r.code, 'RUL')
-        out.rules[key] = c ? { ...r, code: c } : strip(r)
-      }
+  if (Array.isArray(src.groups)) {
+    const ids = new Set<string>()
+    for (const o of src.groups.filter(plain).slice(0, limits.list)) {
+      const g = cleanGroup(o)
+      while (ids.has(g.id)) g.id = uid()
+      ids.add(g.id)
+      out.groups.push(g)
+    }
+  }
+  if (plain(src.rules)) {
+    // Rules are keyed by their ID and ordered by code, so the same rules always
+    // serialize the same way. Codes lost to damage are reissued.
+    const list: Rule[] = []
+    const ids = new Set<string>()
+    for (const [key, r] of Object.entries(src.rules).slice(0, limits.list)) {
+      if (!plain(r) || !validKey(key)) continue
+      const rule = cleanRule(r, key)
+      rule.code = keep(rule.code, 'RUL')
+      while (ids.has(rule.id)) rule.id = uid()
+      ids.add(rule.id)
+      list.push(rule)
+    }
+    for (const r of list) if (!r.code && out.seq.RUL < limits.seq) r.code = pad('RUL', ++out.seq.RUL)
+    list.sort((a, b) => codeNumber(a.code, 'RUL') - codeNumber(b.code, 'RUL'))
+    for (const r of list) if (r.code) out.rules[r.id] = r
+  }
   let extra = 0
   for (const [k, v] of Object.entries(src)) {
     if (known.has(k) || !validKey(k)) continue
@@ -1020,6 +1167,15 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     if (rules.length > limits.list) return false
     for (const [key, r] of rules) if (!validKey(key) || !plain(r) || !code(r.code, 'RUL')) return false
   }
+  if (raw.groups != null) {
+    if (!Array.isArray(raw.groups) || raw.groups.length > limits.list) return false
+    const ids = new Set<unknown>()
+    for (const g of raw.groups) {
+      if (!plain(g) || !str(g.id, limits.id) || (g.id != null && ids.has(g.id))) return false
+      ids.add(g.id)
+      if (g.screens != null && (!Array.isArray(g.screens) || g.screens.length > limits.list)) return false
+    }
+  }
   let extra = 0
   for (const [k, v] of Object.entries(raw)) {
     if (known.has(k) || k === 'version') continue
@@ -1059,7 +1215,7 @@ export const isCanonical = (i: unknown): i is Intent =>
   kinds.every((k) => Number.isSafeInteger((i.seq as Raw)[k])) &&
   plain(i.screens) &&
   plain(i.rules) &&
-  ['annotations', 'references', 'links', ...Object.keys(entityLists), ...plainLists].every((k) =>
+  ['annotations', 'references', 'links', 'groups', ...Object.keys(entityLists), ...plainLists].every((k) =>
     Array.isArray(i[k]),
   )
 
@@ -1457,6 +1613,40 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
           region,
         })
     }
+  if (want('inherits') || want('overrides')) {
+    // inherits: a screen or annotation → each rule it inherits from a less
+    // specific scope. overrides: a winning rule → each rule it shadows.
+    const index = ruleIndex(p, intent)
+    const rule = (id: string): End => {
+      const c = intent.rules[id]?.code
+      return c ? { kind: 'rule', id, code: c } : { kind: 'rule', id }
+    }
+    const seenPair = new Set<string>()
+    const visit = (t: RuleTarget, end: End, own: string) => {
+      for (const r of effectiveRules(p, t, intent, index)) {
+        const at = scopeKey(r.scope.level, r.scope.target)
+        if (want('inherits') && at !== own)
+          push('inherits', end, rule(r.rule), { category: r.category, key: r.key, level: r.scope.level })
+        if (want('overrides'))
+          for (const o of r.overrides) {
+            const k = r.rule + '\n' + o
+            if (seenPair.has(k)) continue
+            seenPair.add(k)
+            push('overrides', rule(r.rule), rule(o), { category: r.category, key: r.key })
+          }
+      }
+    }
+    for (const f of frames)
+      if (index.roles.screen(String(f.id)))
+        visit({ kind: 'screen', id: String(f.id) }, screen(f.id), scopeKey('screen', String(f.id)))
+    for (const a of intent.annotations)
+      if (!a.orphaned && index.roles.screen(a.screen))
+        visit(
+          { kind: 'annotation', id: a.id },
+          a.code ? { kind: 'annotation', id: a.id, code: a.code } : { kind: 'annotation', id: a.id },
+          scopeKey('region', a.id),
+        )
+  }
   if (want('references')) {
     const refs = new Map(intent.references.map((r) => [r.id, r]))
     const notes = new Map(intent.annotations.map((a) => [a.id, a]))
@@ -2036,4 +2226,297 @@ export function effectiveLinks(p: ProjectLike, intent: Intent): Effective[] {
     out.push(e)
   }
   return out
+}
+
+// Design memory: resolution, conflicts and editing.
+//
+// Precedence, least to most specific:
+//   project → group → base screens of a variant (farthest first) → screen →
+//   component → instance → region (an annotation) → state.
+// The most specific level that has a rule for a category and key wins. Within
+// one level, rules with different values conflict: an explicit `overrides`
+// rule wins if it is the only one, otherwise the earliest scope wins (groups in
+// `groups` order, then the lowest code) and the conflict is reported.
+// Only approved rules resolve. Rules on deleted or dormant targets are ignored.
+// Component, instance and state rules are stored but resolve from M9 on.
+
+export type RuleTarget = { kind: 'screen' | 'annotation'; id: string }
+export interface Resolved {
+  category: RuleCategory
+  key: string
+  value: string
+  rule: string
+  scope: Rule['scope']
+  /** Less specific rules for the same key that this one shadows. */
+  overrides: string[]
+  /** Same-level rules with a different value, when there is a conflict. */
+  conflict?: string[]
+}
+const rank = (l: RuleLevel) => ruleLevels.indexOf(l)
+const scopeKey = (level: string, target: string) => level + ':' + target
+
+/** Rules by scope, approved only, with live targets only. Indexed once. */
+export function ruleIndex(p: ProjectLike, intent: Intent) {
+  const roles = screenRole(p, intent)
+  const notes = new Map(intent.annotations.map((a) => [a.id, a]))
+  const groups = new Set(intent.groups.map((g) => g.id))
+  const live = (r: Rule) => {
+    const t = r.scope.target
+    switch (r.scope.level) {
+      case 'project':
+        return true
+      case 'group':
+        return groups.has(t)
+      case 'screen':
+        return roles.screen(t)
+      case 'region': {
+        const a = notes.get(t)
+        return !!a && !a.orphaned && roles.screen(a.screen)
+      }
+      default:
+        return false
+    }
+  }
+  const by = new Map<string, Rule[]>()
+  for (const r of Object.values(intent.rules)) {
+    if (r.status !== 'approved' || !live(r)) continue
+    const k = scopeKey(r.scope.level, r.scope.target)
+    if (!by.has(k)) by.set(k, [])
+    by.get(k)!.push(r)
+  }
+  return { by, roles, notes }
+}
+
+/** The ordered scopes that apply to a target, least specific first. Each entry
+ * is a tier: scopes in one tier are the same level (several groups, say). */
+export function ruleChain(p: ProjectLike, intent: Intent, target: RuleTarget): string[][] {
+  const roles = screenRole(p, intent)
+  let screen = target.id,
+    region = ''
+  if (target.kind === 'annotation') {
+    const a = intent.annotations.find((o) => o.id === target.id)
+    if (!a || a.orphaned) return []
+    screen = a.screen
+    region = a.id
+  }
+  if (!roles.screen(screen)) return []
+  const tiers: string[][] = [[scopeKey('project', '')]]
+  const gs = intent.groups.filter((g) => g.screens.includes(screen)).map((g) => scopeKey('group', g.id))
+  if (gs.length) tiers.push(gs)
+  // Variants inherit their base screens' rules, farthest base first.
+  const bases: string[] = []
+  const seen = new Set([screen])
+  for (let at = intent.screens[screen]?.variantOf; at && !seen.has(at); at = intent.screens[at]?.variantOf) {
+    seen.add(at)
+    if (roles.screen(at)) bases.unshift(at)
+  }
+  for (const b of bases) tiers.push([scopeKey('screen', b)])
+  tiers.push([scopeKey('screen', screen)])
+  if (region) tiers.push([scopeKey('region', region)])
+  return tiers
+}
+
+/** The rules in effect for a screen or annotation, sorted by category then
+ * key, then every negative preference that applies. Pure and deterministic. */
+export function effectiveRules(
+  p: ProjectLike,
+  target: RuleTarget,
+  intent = readView(p),
+  index = ruleIndex(p, intent),
+): Resolved[] {
+  const { by } = index
+  const tiers = ruleChain(p, intent, target)
+  const won = new Map<string, Resolved>()
+  const negatives: Resolved[] = []
+  for (const tier of tiers) {
+    const here = new Map<string, Rule[]>()
+    for (const sk of tier)
+      for (const r of by.get(sk) || []) {
+        if (r.category === 'negative') {
+          negatives.push({
+            category: r.category,
+            key: '',
+            value: r.value,
+            rule: r.id,
+            scope: r.scope,
+            overrides: [],
+          })
+          continue
+        }
+        const k = r.category + '\n' + r.key
+        if (!here.has(k)) here.set(k, [])
+        here.get(k)!.push(r)
+      }
+    for (const [k, rs] of here) {
+      const values = new Set(rs.map((r) => r.value))
+      const forced = rs.filter((r) => r.overrides)
+      const order = (a: Rule, b: Rule) =>
+        tier.indexOf(scopeKey(a.scope.level, a.scope.target)) -
+          tier.indexOf(scopeKey(b.scope.level, b.scope.target)) ||
+        codeNumber(a.code, 'RUL') - codeNumber(b.code, 'RUL')
+      const pick = (forced.length === 1 ? forced : [...rs].sort(order))[0]
+      const prior = won.get(k)
+      const shadow = prior ? [prior.rule, ...prior.overrides] : []
+      const res: Resolved = {
+        category: pick.category,
+        key: pick.key,
+        value: pick.value,
+        rule: pick.id,
+        scope: pick.scope,
+        overrides: shadow,
+      }
+      if (values.size > 1 && forced.length !== 1)
+        res.conflict = rs
+          .filter((r) => r !== pick)
+          .map((r) => r.id)
+          .sort()
+      won.set(k, res)
+    }
+  }
+  const cat = (c: RuleCategory) => ruleCategories.indexOf(c)
+  return [
+    ...[...won.values()].sort(
+      (a, b) => cat(a.category) - cat(b.category) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+    ),
+    ...negatives,
+  ]
+}
+
+export interface RuleConflict {
+  /** 'scope': two rules on one scope with one key and different values.
+   * 'groups': a screen in several groups whose rules disagree. */
+  kind: 'scope' | 'groups'
+  category: RuleCategory
+  key: string
+  /** The scope ('scope' kind) or the screen ('groups' kind). */
+  at: { level: RuleLevel; target: string }
+  rules: string[]
+  values: string[]
+}
+/** Same-level disagreements, from live approved rules only. Linear: one pass
+ * over the index, then one pass over screens in two or more groups. */
+export function ruleConflicts(p: ProjectLike, intent = readView(p)): RuleConflict[] {
+  const { by, roles } = ruleIndex(p, intent)
+  const out: RuleConflict[] = []
+  const split = (rs: Rule[], at: RuleConflict['at'], kind: RuleConflict['kind']) => {
+    const keys = new Map<string, Rule[]>()
+    for (const r of rs) {
+      if (r.category === 'negative') continue
+      const k = r.category + '\n' + r.key
+      if (!keys.has(k)) keys.set(k, [])
+      keys.get(k)!.push(r)
+    }
+    for (const list of keys.values()) {
+      const values = [...new Set(list.map((r) => r.value))].sort()
+      if (values.length < 2 || list.filter((r) => r.overrides).length === 1) continue
+      out.push({
+        kind,
+        category: list[0].category,
+        key: list[0].key,
+        at,
+        rules: list.map((r) => r.id).sort(),
+        values,
+      })
+    }
+  }
+  for (const [sk, rs] of by) {
+    const i = sk.indexOf(':')
+    split(rs, { level: sk.slice(0, i) as RuleLevel, target: sk.slice(i + 1) }, 'scope')
+  }
+  const member = new Map<string, string[]>()
+  for (const g of intent.groups)
+    for (const s of g.screens) if (roles.screen(s)) (member.get(s) || member.set(s, []).get(s)!).push(g.id)
+  for (const [screen, gs] of member) {
+    if (gs.length < 2) continue
+    const rs: Rule[] = []
+    for (const g of gs) for (const r of by.get(scopeKey('group', g)) || []) rs.push(r)
+    // Only disagreements between different groups; same-group ones are reported above.
+    const keys = new Map<string, Rule[]>()
+    for (const r of rs) {
+      if (r.category === 'negative') continue
+      const k = r.category + '\n' + r.key
+      if (!keys.has(k)) keys.set(k, [])
+      keys.get(k)!.push(r)
+    }
+    for (const list of keys.values()) {
+      if (new Set(list.map((r) => r.scope.target)).size < 2) continue
+      const values = [...new Set(list.map((r) => r.value))].sort()
+      if (values.length < 2 || list.filter((r) => r.overrides).length === 1) continue
+      out.push({
+        kind: 'groups',
+        category: list[0].category,
+        key: list[0].key,
+        at: { level: 'screen', target: screen },
+        rules: list.map((r) => r.id).sort(),
+        values,
+      })
+    }
+  }
+  const k = (c: RuleConflict) => [c.kind, c.at.level, c.at.target, c.category, c.key].join('\n')
+  return out.sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0))
+}
+
+/** Add a rule. Allocates the next RUL code. Approved by default. */
+export function addRule(
+  intent: Intent,
+  fields: Partial<Rule> & Pick<Rule, 'category'>,
+  now = Date.now(),
+): [Rule, Intent] {
+  if (Object.keys(intent.rules).length >= limits.list) throw capacity('RUL')
+  const [code, next] = allocate(intent, 'RUL')
+  const r = cleanRule({ ...fields, id: fields.id || uid(), code, version: 1, created: now, updated: now })
+  if (intent.rules[r.id]) throw new Error('A rule with that ID exists.')
+  return [r, withinBudget({ ...next, rules: { ...intent.rules, [r.id]: r } })]
+}
+/** Change a rule. Code, ID and creation time are immutable. Changing an
+ * approved rule's value bumps its version and keeps the prior value. */
+export function setRule(intent: Intent, id: string, changes: Partial<Rule>, now = Date.now()): Intent {
+  const old = intent.rules[id]
+  if (!old) return intent
+  const { code, id: _, created, version, history, ...rest } = changes
+  const r = cleanRule({ ...old, ...rest, id: old.id, code: old.code })
+  r.updated = old.updated
+  if (equal(r, old)) return intent
+  if (old.status === 'approved' && r.value !== old.value) {
+    r.version = old.version + 1
+    r.history = [
+      ...(old.history || []),
+      { version: old.version, value: old.value, updated: old.updated },
+    ].slice(-limits.history)
+    delete r.valueRemoved
+  }
+  r.updated = now
+  return withinBudget({ ...intent, rules: { ...intent.rules, [id]: r } })
+}
+export function removeRule(intent: Intent, id: string): Intent {
+  if (!intent.rules[id]) return intent
+  const { [id]: _, ...rules } = intent.rules
+  return { ...intent, rules }
+}
+/** Move a rule to another scope, such as promoting a local decision to the project. */
+export const promoteRule = (intent: Intent, id: string, level: RuleLevel, target = '', now = Date.now()) =>
+  setRule(intent, id, { scope: { level, target: level === 'project' ? '' : target } }, now)
+
+export function addGroup(intent: Intent, name: string, screens: string[] = []): [Group, Intent] {
+  if (intent.groups.length >= limits.list) throw capacity('SCR')
+  const g = cleanGroup({ id: uid(), name, screens })
+  return [g, withinBudget({ ...intent, groups: [...intent.groups, g] })]
+}
+export function setGroup(
+  intent: Intent,
+  id: string,
+  changes: Partial<Pick<Group, 'name' | 'screens'>>,
+): Intent {
+  const i = intent.groups.findIndex((g) => g.id === id)
+  if (i < 0) return intent
+  const g = cleanGroup({ ...intent.groups[i], ...changes, id })
+  if (equal(g, intent.groups[i])) return intent
+  const groups = intent.groups.slice()
+  groups[i] = g
+  return withinBudget({ ...intent, groups })
+}
+/** Remove a group. Its group-level rules stay stored and become dormant. */
+export function removeGroup(intent: Intent, id: string): Intent {
+  const groups = intent.groups.filter((g) => g.id !== id)
+  return groups.length === intent.groups.length ? intent : { ...intent, groups }
 }

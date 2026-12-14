@@ -777,3 +777,32 @@ export function ReferencesPanel({ E: e }) {
 }
 
 export { screenInfo }
+
+/** A hidden halo on every screen, lit by rule highlighting. */
+export function ScreenHalos({ E: e, display }) {
+  if (!e.intent || !Object.keys(e.intent.rules).length) return null
+  const z = e.cam.z
+  const ids = new Set(e.screenFrames.map((f) => String(f.id)))
+  return (
+    <g className="screen-halos" pointerEvents="none">
+      {display
+        .filter((f) => f.type === 'frame' && !f.hidden && ids.has(String(f.id)))
+        .map((f) => (
+          <rect
+            key={f.id}
+            data-hl-screen={f.id}
+            className="ref-halo"
+            transform={f.rotation ? `rotate(${f.rotation} ${f.x + f.w / 2} ${f.y + f.h / 2})` : undefined}
+            x={f.x - 9 / z}
+            y={f.y - 9 / z}
+            width={f.w + 18 / z}
+            height={f.h + 18 / z}
+            rx={12 / z}
+            fill="none"
+            stroke={refColor}
+            strokeWidth={4 / z}
+          />
+        ))}
+    </g>
+  )
+}

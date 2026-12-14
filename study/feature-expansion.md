@@ -258,6 +258,70 @@ This is the single description of what Milestone 2 stores and guarantees. Later 
   - Optional dimming in Focus Mode instead of hiding.
   - A phone layout for the link popover so it does not cover the Style panel.
 
+## Milestone 4 contract
+
+**Schema.** M4 needs no schema bump: `schemaVersion` stays 3. `rules` and `groups` were reserved as loose records in versions 1 to 3, and canonicalization now gives them the M4 shape. An M3 build keeps both as loose data, so files stay lossless in both directions.
+
+**Rule.**
+
+```
+{ id, code: 'RUL-###', scope: { level, target }, category, key, value, note?, source?: { ref },
+  status: 'proposed' | 'approved', version, history?, overrides?, tokenType?, valueRemoved?, created, updated }
+```
+
+- `rules` is keyed by rule ID and ordered by code.
+- Levels, least to most specific: `project, group, screen, component, instance, region, state`.
+  - `target` is `''` for project, a group ID, a frame ID (screen), or an annotation ID (region).
+  - Component, instance and state rules are stored but do not resolve until M9.
+- Categories: colors, typography, spacing, geometry, layout, elevation, motion, iconography, accessibility, responsive, component and negative.
+  - Negative rules have no key, accumulate and never conflict.
+- `key` is a lowercase dotted path (`ruleKey`).
+- Editing an approved rule's value bumps `version` and appends the prior value to `history`, which keeps the last 20.
+- Tolerant import:
+  - Unknown enums fall back to defaults.
+  - An unsafe value (`url(`, `javascript:`) is removed and sets `valueRemoved`.
+  - Damaged codes are reissued and duplicate IDs are repaired.
+  - Only structurally hostile input is refused, as are duplicate codes.
+
+**Group.** `{ id, name, screens: frameId[] }`, in `groups` order. A screen may be in several groups.
+
+**Guard.**
+- Every rule and group helper refuses growth past the budget: `addRule`, `setRule`, `promoteRule`, `addGroup`, `setGroup`. `removeRule` and `removeGroup` only shrink.
+- The editor commits every change through `applyIntent`.
+- Rule text is exempt from the generic data check and is cleaned instead, so one bad value never rejects a file.
+
+**Resolution** (`effectiveRules(project, { kind: 'screen' | 'annotation', id })`).
+- Precedence runs project → groups → base screens of a variant (farthest first) → screen → region.
+- The most specific tier that has a category and key wins, and `overrides` lists what it shadows.
+- Within one tier, different values conflict. A single `overrides: true` rule wins and settles the conflict. Otherwise the earliest scope wins (groups in `groups` order, then the lowest code), and `conflict` lists the others.
+- Only approved rules resolve.
+- Rules on deleted screens, removed groups, orphaned annotations or reference frames are dormant: they never resolve or conflict.
+- `ruleIndex` builds one index per call and `ruleChain` gives the tiers. Both are linear, and 5,000 rules resolve for 50 screens, with conflicts and edges, well within a second.
+
+**Conflicts** (`ruleConflicts(project)`). Each entry is `{ kind: 'scope' | 'groups', category, key, at, rules, values }`:
+- `scope`: one scope with different values for one key.
+- `groups`: one screen in several groups that disagree.
+
+**Graph.**
+- `inherits` runs from a screen or annotation to each rule it inherits from a less specific scope.
+- `overrides` runs from the winning rule to each rule it shadows, with data `{ category, key }`.
+- `focusSet` now includes `rules`, the rules in effect for the screen and its annotations.
+
+**Tokens** (`src/memory.ts`).
+- `importTokens` reads the W3C community-group format: nested groups, `$value`, and `$type` that inherits down groups.
+- `importCss` reads custom properties.
+- The category comes from the first path segment, else `$type`, else the value.
+- Colours must pass the editor's paint guard. Dimensions and durations need a unit.
+- Imports are tolerant: bad tokens go into `skipped` with a reason, never fail the import, and are capped at 5,000.
+- `exportTokens` and `exportCss` write the approved project rules (proposed on request). CSS writes cubic-bezier arrays as `cubic-bezier()` and leaves other structured values to JSON.
+- `seedTypography(textStyles)` proposes rules and writes nothing.
+
+**For M5.**
+- `effectiveRules`, `ruleConflicts`, `ruleChain` and the `inherits` and `overrides` edges are the compiler's inputs.
+- Group conflicts carry the screen.
+- Negative rules are the "avoid" list.
+- `valueRemoved` and `status: 'proposed'` should surface as warnings rather than requirements.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -269,7 +333,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 1 | Done (review fixes) | 44cfea9, 5a77b6b |
 | 2 | Done (second review fixes) | 134f372, 22bc763, 58fcd7a |
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
-| 4 | Planned | |
+| 4 | Done, awaiting review | see `git log` for Milestone 4 |
 | 5 | Planned | |
 | 6 | Planned | |
 | 7 | Planned | |

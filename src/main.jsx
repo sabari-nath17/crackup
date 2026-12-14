@@ -35,6 +35,8 @@ import {
   regionIn,
   replaceShot,
   worldBounds,
+  ruleIndex,
+  effectiveRules,
   applyIntent,
   addLink,
   setLink,
@@ -46,7 +48,7 @@ import {
   limits,
 } from './intent.ts'
 import { NoteLayer, ActionBar } from './annotations'
-import { RefLayer, LinkBar } from './refs'
+import { RefLayer, LinkBar, ScreenHalos } from './refs'
 import { linkIndex, focusSet } from './references.ts'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
@@ -198,6 +200,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     [mode, setMode] = useState('Design'),
     [protoTarget, target] = useState(null)
   // The selected annotation (by ID) and a new annotation awaiting its action bar.
+  const [ruleId, setRuleId] = useState(null)
   const [note, setNote] = useState(null),
     [draft, setDraft] = useState(null),
     [linkDraft, setLinkDraft] = useState(null)
@@ -391,7 +394,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setDraft(null)
     setLinkDraft(null)
     target(null)
-    if (!['layers', 'annotations', 'references'].includes(panel)) setPanel(null)
+    if (!['layers', 'annotations', 'references', 'memory', 'rule'].includes(panel)) setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)
@@ -640,7 +643,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   // never re-renders. Reference ↔ targets, both ways.
   const lit = useRef([])
   function highlight(kind, id) {
-    for (const el of lit.current) el.classList.remove('hl')
+    for (const el of lit.current) el.classList.remove('hl', 'hl-override')
     lit.current = []
     const root = canvas.current
     if (!root || !kind) return
@@ -659,6 +662,31 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     }
     if (kind !== 'ref') mark({ kind, id: String(id) })
     for (const el of lit.current) el.classList.add('hl')
+  }
+  // Light every screen and region that inherits a rule, and, in another colour,
+  // every one where a more specific rule overrides it. Classes only.
+  function highlightRule(id) {
+    highlight(null)
+    const root = canvas.current
+    if (!root || !id || !intent) return
+    const p = { ...project, intent }
+    const idx = ruleIndex(p, intent)
+    const esc = (v) => CSS.escape(String(v))
+    const mark = (t, cls) => {
+      for (const el of root.querySelectorAll(t.kind === 'screen' ? `[data-hl-screen="${esc(t.id)}"]` : `[data-note="${esc(t.id)}"]`)) {
+        el.classList.add(cls)
+        lit.current.push(el)
+      }
+    }
+    const targets = [
+      ...screenFrames.map((f) => ({ kind: 'screen', id: String(f.id) })),
+      ...intent.annotations.filter((a) => !a.orphaned).map((a) => ({ kind: 'annotation', id: a.id })),
+    ]
+    for (const t of targets)
+      for (const x of effectiveRules(p, t, intent, idx)) {
+        if (x.rule === id) mark(t, 'hl')
+        else if (x.overrides.includes(id)) mark(t, 'hl-override')
+      }
   }
   function hoverAt(el) {
     const ref = el?.closest?.('[data-ref-mark],[data-link-ref]')
@@ -1098,6 +1126,12 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     cancelDraft: () => setDraft(null),
     inspectorFocus,
     commitIntent,
+    ruleId,
+    openRule: (id) => {
+      setRuleId(id)
+      setPanel('rule')
+    },
+    highlightRule,
     change,
     refByItem,
     screenFrames,
@@ -1357,6 +1391,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
               {/* Frame labels, hotspots and links stay above annotation badges. */}
               <NoteLayer E={E} display={display} ghost={ghost} />
               <RefLayer E={E} display={display} />
+              <ScreenHalos E={E} display={display} />
               <Connections E={E} display={display} />
               <Selection E={E} display={display} />
               <g pointerEvents="none">
