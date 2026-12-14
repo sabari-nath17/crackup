@@ -1,6 +1,6 @@
-// M12: Rule conflict detection (reuses existing ruleConflicts from memory.ts)
+// M12: Rule conflict detection (reuses existing ruleConflicts from intent.ts)
 
-import { ruleConflicts } from '../memory.ts'
+import { ruleConflicts } from '../intent.ts'
 
 /** Analyze rule conflicts in the project.
  * @param {Object} project - Project with items and intent
