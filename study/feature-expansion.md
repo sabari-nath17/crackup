@@ -23,7 +23,7 @@ Source: the product feature specification "Visual Direction Workspace for AI-Ass
 
 1. **Intent lives in one project-level object, `project.intent`.** It is not a new item type. Project-level fields already pass `validateProject`, travel through undo (`commit` spreads the project), `.crackup` export, import and cloud sync. Annotations do not belong in painter's order and must never be erased, lassoed or rendered into exported artwork.
 2. **One canonical TypeScript schema.** `src/intent.ts` (types, constants, `migrateIntent`, validators) uses erasable syntax only, so Node 26 runs it directly and Vite bundles it. The canvas store, IndexedDB persistence, `.crackup` import/export, cloud sync, compiler, ZIP exporter, browser extension bridge and MCP server all import it. No parallel types. `npm run typecheck` gates every milestone.
-3. **Shape:** `intent = { schemaVersion, seq: { SCR, ANN, REF, RUL, REV, CMP }, screens: { [frameId]: meta }, groups: [], annotations: [], references: [], rules: {}, components: [], redactions: [], revisions: [] }`. Every entity has an internal `id` (uid) and an immutable human `code` (`SCR-001`, `ANN-019`). Codes are never reused, even after deletion. Projects without `intent`, including every existing `.crackup` file, load with defaults.
+3. **Shape:** `intent = { schemaVersion, seq: { SCR, ANN, REF, RUL, REV, CMP }, screens: { [frameId]: meta }, groups: [], annotations: [], references: [], links: [], rules: {}, components: [], redactions: [], revisions: [], verifications: [], reviews: [], acks?, agentReports?, extensionCaptures?, voice? }` (v5; see Schema v5 and integration). Every entity has an internal `id` (uid) and an immutable human `code` (`SCR-001`, `ANN-019`). Codes are never reused, even after deletion. Projects without `intent`, including every existing `.crackup` file, load with defaults.
 4. **Normalized anchors:** regions, annotations and redaction masks store `[x, y, w, h]` clamped to `0..1` relative to the parent screen. Moving, resizing, cropping or replacing a screen keeps intent aligned with no extra writes. A replacement with a significantly different aspect ratio raises a non-blocking alignment warning.
 5. **Graph as queries, not storage.** `edges(project, filter)` derives all 12 relationship types deterministically: `targets`, `references`, `contains`, `inherits`, `overrides`, `protects`, `navigates_to`, `transitions_to`, `variant_of`, `instance_of`, `supersedes`, `verifies`. There is no separate edge store to keep in sync.
 6. **Rule precedence:** Project → Screen Group → Screen → Component → Instance → Region → State. An explicit local `overrides` beats inherited rules. Conflicting rules at the same level are flagged by the compiler.
@@ -627,6 +627,35 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **Cut.** Sharing the selection between devices is not implemented. Revision status travels with the rest of intent as ordinary operations on `revisions`, but there is no pad UI for it.
 
+**Integration** (integrator). `voice` is typed from v5 (`VoiceNote`, `validVoice` and `voiceLimits` now live in `intent.ts`, and `voice.js` re-exports them). A voice note reaches only the `<audio>` element, through `voiceSrc`; the compiler, handover, MCP and extension never read it. Pad sync is generic over keyed records, so it carries every M6 to M12 field. `tests/padFields.test.mjs` syncs one record of each between two devices through a concurrent Mac edit, converges the pad, and refuses a forged record of each kind. Concurrent masks with the same `RED` code both survive: the recode no longer writes a `seq` counter for kinds that have none.
+
+## Schema v5 and integration
+
+All twelve milestones are merged on `feature-expansion` by one integrator, one branch at a time, in the order M7, M8, M6, M12, M10, M9 and M11, each through the full gate. After the last one, a single bump moves the intent schema to **v5**.
+
+**What v5 covers.** Every field M6 to M12 added while v4 was current: `redactions` (M6), `revisions` and `verifications` (M7), `agentReports` (M8), `components` (M9), `extensionCaptures` (M10), `voice` (M11) and `reviews` (M12). Each has a type in `src/intent.ts`, a boundary check in `validIntent`, a cleaner in `normalizeIntent`, list coverage in `isCanonical` where it is a list, and its records and relationships in `preserves`. `agentReports`, `extensionCaptures` and `voice` are optional and absent when empty, like `acks`, and keyed records are written in key order.
+
+**Migration 4 → 5.** The builds that wrote these fields already used the typed shapes, so the migration moves the data as it is and canonicalization fills empty lists. v4 carried `extensionCaptures` and `voice` as extension data: a v4 file whose capture or voice field does not have the typed shape opens opaque and read-only (`older`), exactly as stored, and the same data in v5 is refused. Before v4, reserved `revisions` and `redactions` upgrade only when they already have the M7 or M6 shape; otherwise the file stays opaque. Newer (v6) intent is kept as it is, read-only. `safeData.currentSchema` is 5.
+
+**Tests.** `tests/schema5.test.mjs` takes a record of every field (`tests/fields.helpers.mjs`, built with each milestone's own helpers) as a v4 file through import and the cloud, and checks that every record is kept, that the result is v5 and canonical, and that the cloud copy re-imports identically. It does the same for a file from the released pre-intent build, a v3 file (including an M3 reserved revision, which stays opaque) and a v6 file. `tests/padFields.test.mjs` syncs a record of each field between two devices (see M11). `tests/integration.test.mjs` covers the M7 and M8 seams.
+
+**Integration fixes**, each a commit of its own:
+- M7: a revision dropped on the Review panel also reached the stage's drop handler, which placed it as artwork and closed the panel.
+- M7 × M8: `agentReports` is typed; Import agent report turns review artifacts into M7 revisions in the same guarded step.
+- M6 privacy: a mask now records a fingerprint of its screen's raster layers. If the screenshot moves, is resized, cropped or replaced afterwards, every export path waits (`E-REDACTION-REVIEW`, the Export panel, MCP) until the masks are confirmed or edited. New masks are solid by default; the mosaic is opt-in.
+- M6 × M8: MCP `covered()` also checks stored mask records, so a mask whose screen canonicalization emptied still withholds pixels.
+- M7: pre-v4 files with reserved revisions open opaque instead of being refused. The test budget filler uses valid revisions (`tests/filler.helpers.mjs`).
+- M6 × M12: guest review mode bakes masks. `reviews` joins `isCanonical`. In WebKit, Backspace no longer leaves review mode.
+- M7 × M10: Send as new revision creates an M7 revision with `addRevision`, with no hidden layer.
+- M8 × M9: MCP `get_component_spec` serves the compiler's component mode. M6 × M9: the handover ZIP carries `components/CMP-###.spec.json` as compiled. M9 on WebKit: the Components panel's selects are full height.
+- M6 × M11: two devices that draw a mask at once both keep it; the pad's recode no longer writes a counter M6 does not have.
+
+**Still open.**
+- Verify the `/sandbox/*` headers on a draft deploy (see the M9 contract). The rest of the site keeps its headers either way.
+- MCP `get_screen` refuses whenever a mask may cover the screen: Node has no rasteriser to bake masks.
+- Free text in revision, verification and agent-report notes, guest comments and capture text is not exempt from the generic `url(` and `javascript:` check. Text containing those is refused with a message, not stored.
+- Handover images omit ink and shapes, and those are outside the mask fingerprint. Revision images are shown without masks in Review and travel only inside `.crackup` files.
+
 ## Working method
 
 Each milestone runs as one Orca worker in this worktree, in order. The coordinator reviews each report against the quality gate before starting the next milestone.
@@ -640,10 +669,11 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
 | 4 | Done | a814cc5, 995d579, 1df570b, c87a115, e58996c |
 | 5 | Done | 594dd63, b125d0f (7ff33a0) |
-| 6 | Done, awaiting review (finished after a first worker left the Redact tool and the export audit open) | 2589df3, 164edc0 |
-| 7 | Done (finished and verified in worktree m7-review, branch sabari-nath17/m7-review) | 2b556d3, 0d27291, 7571589, 8514251 |
-| 8 | Done, awaiting review | see worker report |
-| 9 | Done, awaiting review | 3e98d3f, b55778c |
-| 10 | Done. Rebuilt and verified in the follow-up worker; see the M10 contract. | f7575b2, 7e94800, then the verification commits |
-| 11 | Done. Repair merge of the iPad line and feature-expansion (eraser), `intent` capability and record-operation sync, modes, promotion pill, voice notes, transcription. | Unit, mock transport, promotion, voice and two-device Playwright specs. |
-| 12 | Done. Canvas Tab stops, optional Focus dimming and the phone link-popover layout still deferred from M3. | see the M12 report |
+| 6 | Done, integrated | 2589df3, 164edc0; merge 76efa40, fixes f82eef3, 200744d, 20dc257 |
+| 7 | Done, integrated | 2b556d3, 0d27291, 7571589, 8514251; merge 1fec1d8, fix 35202bd |
+| 8 | Done, integrated | merge 1886f39, fix db54a99 |
+| 9 | Done, integrated | 3e98d3f, b55778c; merge d8a4227, fixes 3e8f8f0, f6f0513, 1722927 |
+| 10 | Done, integrated | f7575b2, 7e94800, 51da969; merge 0bac371, fix 63145f3 |
+| 11 | Done, integrated. Repair merge of the iPad line and feature-expansion (eraser), `intent` capability and record-operation sync, modes, promotion pill, voice notes, transcription. | 77e0da3, 37e3725, b2081a2, 5746c33; merge 642c1a2 |
+| 12 | Done, integrated. Canvas Tab stops, optional Focus dimming and the phone link-popover layout still deferred from M3. | 61805d6, b76ca60, 2dd369f; merge 566cc36, fixes 7b07b49, 4020a3f |
+| v5 | Schema bump and integration (see Schema v5 and integration) | db4dba2, 0df9161 |
