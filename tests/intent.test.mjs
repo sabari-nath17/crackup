@@ -636,14 +636,16 @@ test('capacity: tombstones compact, the counter is kept and overflow is explicit
   assert.equal(ensureScreens(base([], maxed)), maxed)
 })
 
-test('extension fields are kept within budget and components are reserved', () => {
+test('extension fields are kept within budget and components keep their identity', () => {
   const items = [frame('a')]
   const intent = { ...ensureScreens(base(items)), plugin: { note: 'kept' } }
   intent.seq = { ...intent.seq, CMP: 2 }
   intent.components = [{ id: 'c', code: 'CMP-002', name: 'Button' }]
   const round = canonicalProject(validateProject(JSON.parse(JSON.stringify(base(items, intent)))))
   assert.deepEqual(round.intent.plugin, { note: 'kept' })
-  assert.deepEqual(round.intent.components, intent.components)
+  // M9: a component is canonicalized to its full shape; id, code and name are kept.
+  assert.deepEqual(round.intent.components.map((c) => [c.id, c.code, c.name]), [['c', 'CMP-002', 'Button']])
+  assert.deepEqual(round.intent.components[0].states, {})
   assert.equal(round.intent.seq.CMP, 2)
   assert.equal(allocate(round.intent, 'CMP')[0], 'CMP-003')
   assert.equal(normalizeIntent({ schemaVersion: 1, extra: new Array(30000).fill(0) }).extra, undefined)

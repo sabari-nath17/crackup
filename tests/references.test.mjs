@@ -558,7 +558,7 @@ test('1: what the guard accepts survives export, import and cloud, for every tar
   // Reserved kinds and dead endpoints are refused, never accepted then dropped.
   assert.throws(
     () => addLink(intent, { ref: r1.id, target: { kind: 'component', id: 'btn' } }),
-    /later version/,
+    /no longer exists/, // M9: component links are live; this sketch has no such component
   )
   assert.throws(
     () => addLink(intent, { ref: r1.id, target: { kind: 'annotation', id: 'gone' } }),

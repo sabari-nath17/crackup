@@ -95,7 +95,7 @@ test('compile: issues, jump and fix, modes, copy, undo/redo, reload and round tr
   await expect(panel(p).locator('.compile-status')).toHaveText('Ready to hand over.')
   await sameAsSaved(p, { mode: 'screen', screens: ['home'] })
 
-  // Modes: responsive covers the variant group; rules is design memory only; component is reserved.
+  // Modes: responsive covers the variant group; rules is design memory only; component needs a component (M9).
   await panel(p).getByLabel('Mode').selectOption('responsive')
   await expect.poll(() => preview(p, 'intent.json')).toContain('"base": "SCR-001"')
   expect(await preview(p, 'instructions.md')).toContain('SCR-002')
@@ -103,7 +103,7 @@ test('compile: issues, jump and fix, modes, copy, undo/redo, reload and round tr
   await expect.poll(() => preview(p, 'intent.json')).toContain('"mode": "rules"')
   expect(JSON.parse(await preview(p, 'intent.json')).changes).toEqual([])
   await panel(p).getByLabel('Mode').selectOption('component')
-  await expect.poll(() => issueCodes(p)).toEqual(['E-MODE-UNAVAILABLE'])
+  await expect.poll(() => issueCodes(p)).toEqual(['E-NO-SCOPE']) // M9: component mode is live; this sketch has no components
   await panel(p).getByLabel('Mode').selectOption('project')
   await expect.poll(() => preview(p, 'intent.json')).toContain('"mode": "project"')
   // Acknowledgements carry across modes, from the sketch itself.

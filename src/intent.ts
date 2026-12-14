@@ -144,7 +144,7 @@ export type Priority = (typeof priorities)[number]
 export type Status = (typeof statuses)[number]
 export type Scope = (typeof scopes)[number]
 export type EndpointKind =
-  'screen' | 'layer' | 'annotation' | 'reference' | 'rule' | 'revision' | 'component' | 'state'
+  'screen' | 'layer' | 'annotation' | 'reference' | 'rule' | 'revision' | 'component' | 'state' | 'instance'
 export type RefKind = (typeof refKinds)[number]
 export type Trait = (typeof traits)[number]
 export type LinkTarget = (typeof linkTargets)[number]
@@ -327,6 +327,110 @@ function cleanAgentReports(v: unknown): Record<string, AgentReport> | undefined 
   }
   return out
 }
+
+// M9: Component library, states and motion. Stored in intent.components (CMP codes).
+export const componentCategories = [
+  'navigation',
+  'inputs',
+  'display',
+  'feedback',
+  'overlays',
+  'motion',
+  'commerce',
+  'layout',
+] as const
+/** Every state of spec §10.1: interaction, data, disclosure, validation, motion and context. */
+export const componentStates = [
+  'default',
+  'hover',
+  'pressed',
+  'focused',
+  'enabled',
+  'disabled',
+  'loading',
+  'populated',
+  'empty',
+  'error',
+  'selected',
+  'unselected',
+  'indeterminate',
+  'collapsed',
+  'expanded',
+  'valid',
+  'invalid',
+  'submitting',
+  'completed',
+  'active',
+  'inactive',
+  'hidden',
+  'entering',
+  'visible',
+  'exiting',
+  'light',
+  'dark',
+  'desktop',
+  'tablet',
+  'mobile',
+] as const
+export const motionTriggers = ['click', 'hover', 'focus', 'scroll', 'swipe'] as const
+export const easingCurves = ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'spring'] as const
+export const interruptionBehaviors = ['jump', 'reverse', 'complete'] as const
+export type ComponentCategory = (typeof componentCategories)[number]
+export type ComponentState = (typeof componentStates)[number]
+export type MotionTrigger = (typeof motionTriggers)[number]
+export type EasingCurve = (typeof easingCurves)[number]
+export type InterruptionBehavior = (typeof interruptionBehaviors)[number]
+/** Props are plain data: strings, finite numbers, booleans and short lists of those. */
+export type PropValue = string | number | boolean | (string | number | boolean)[]
+export type Props = Record<string, PropValue>
+
+/** One state of a component. Reference links to a state are intent links of kind `state`. */
+export interface StateSpec {
+  instruction?: string
+  /** Prop changes in this state, as a diff over the resolved props. */
+  props?: Props
+}
+/** A transition between two states of a component (`transitions_to`). */
+export interface MotionSpec {
+  trigger: MotionTrigger
+  from: ComponentState
+  to: ComponentState
+  animation: string
+  durationMs: number
+  easing: EasingCurve
+  interruption: InterruptionBehavior
+  keyboard?: string
+  reducedMotion: boolean
+  /** A screen ID the transition navigates to (`navigates_to`). */
+  navigatesTo?: string
+}
+/** One placement of a component on a screen (`instance_of`). */
+export interface ComponentInstance {
+  id: string
+  screen: string
+  /** Normalized [x, y, w, h] on the screen. */
+  region: NRect
+}
+export interface Component {
+  id: string
+  code: string
+  /** A registry ID, or the URL of an external reference (never rendered live). */
+  source: string
+  category: ComponentCategory
+  name: string
+  /** The upstream props as first placed. */
+  props: Props
+  /** Only the props the user changed. Exports carry just this diff. */
+  overrides: Props
+  states: Partial<Record<ComponentState, StateSpec>>
+  motion: MotionSpec[]
+  instances: ComponentInstance[]
+  /** Per-instance prop changes, by instance ID. An instance with an entry stops following the component's overrides for those props. */
+  instanceOverrides: Record<string, Props>
+  created: number
+  updated: number
+}
+
 export interface Entity {
   id?: string
   code?: string
@@ -341,7 +445,7 @@ export interface Intent {
   links: Link[]
   rules: Record<string, Rule>
   revisions: Revision[]
-  components: Entity[]
+  components: Component[]
   groups: Group[]
   redactions: Redaction[]
   verifications: Verification[]
@@ -604,6 +708,24 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
     !kept(REV, n.reviews, revIds) // M12
   )
     return 'lossy'
+  // M9: every component is kept, under its ID, with its code, instances and placements.
+  const C = list(m.components)
+  if (n.components.length !== C.length) return lost('CMP')
+  const cIds = counts(C.map((o) => o.id))
+  for (const [i, c] of C.entries()) {
+    if (unique(cIds, c.id) && n.components[i].id !== c.id) return 'lossy'
+    const ins = (Array.isArray(c.instances) ? c.instances.filter(plain) : []) as Raw[]
+    const out = new Map(n.components[i].instances.map((x) => [x.id, x]))
+    for (const x of ins) {
+      if (!validKey(x.screen)) continue
+      const same = validKey(x.id) ? out.get(x.id) : undefined
+      if (validKey(x.id) && (!same || same.screen !== x.screen)) return 'lossy'
+    }
+    // Each state and motion record that held something still does.
+    if (plain(c.states))
+      for (const s of componentStates) if (plain(c.states[s]) && Object.keys(c.states[s] as Raw).length && !n.components[i].states[s] && stateHolds(c.states[s] as Raw)) return 'lossy'
+    if (Array.isArray(c.motion) && n.components[i].motion.length !== Math.min(c.motion.filter(plain).length, MOTION_MAX)) return 'lossy'
+  }
   for (const id of ruleIds.keys()) if (ruleIds.get(id) === 1 && !n.rules[id]) return 'lossy'
   // Every relationship that pointed at something still points at the same thing.
   for (const [i, a] of A.entries()) if (validKey(a.screen) && n.annotations[i].screen !== a.screen) return 'lossy'
@@ -1470,6 +1592,26 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
       return true
     })
   }
+  // M9: components. Every one is kept under its ID, with a code reissued if damaged.
+  if (Array.isArray(src.components)) {
+    const raw = src.components.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'component',
+    )
+    out.components = raw
+      .map((o, n) => {
+        const c = cleanComponent(o, ids[n])
+        c.code = keep(c.code, 'CMP')
+        return c
+      })
+      .filter((c) => {
+        if (c.code) return true
+        if (out.seq.CMP >= limits.seq) return false
+        c.code = pad('CMP', ++out.seq.CMP)
+        return true
+      })
+  }
   if (Array.isArray(src.links)) {
     const refs = new Set(out.references.map((r) => r.id))
     const notes = new Set(out.annotations.map((a) => a.id))
@@ -1522,7 +1664,7 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
     out.verifications = raw.map((o, n) => cleanVerification({ ...o, id: ids[n] }))
   }
   for (const [k, kind] of Object.entries(entityLists) as [keyof typeof entityLists, Kind][]) {
-    if (k === 'revisions') continue
+    if (k === 'revisions' || k === 'components') continue // M7 and M9: cleaned above
     const list = src[k]
     if (Array.isArray(list))
       out[k] = list
@@ -1684,7 +1826,7 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     if (list == null) continue
     if (!Array.isArray(list) || list.length > limits.list) return false
     for (const o of list)
-      if (!plain(o) || (kind && !code(o.code, kind)) || !str(o.id, limits.id)) return false
+      if (!plain(o) || (kind && !code(o.code, kind)) || !str(o.id, limits.id) || (k === 'components' && !componentOk(o))) return false
   }
   // M7: a revision holds a raster image and a screen; a verification names an annotation, a revision and a result.
   // Before v4 revisions were reserved loose records: the entity check above is all
@@ -2243,6 +2385,40 @@ export function edges(p: ProjectLike, q: EdgeQuery = {}): Edge[] {
           scopeKey('region', a.id),
         )
   }
+  // M9: components. instance_of: an instance → its component. overrides: an
+  // instance → its component, for the props it sets itself. transitions_to: a
+  // state → the state it moves to. navigates_to: a component → a screen.
+  if (want('instance_of') || want('overrides') || want('transitions_to') || want('navigates_to')) {
+    const croles = screenRole(p, intent)
+    for (const c of intent.components) {
+      const comp: End = c.code ? { kind: 'component', id: c.id, code: c.code } : { kind: 'component', id: c.id }
+      for (const i of c.instances) {
+        if (!croles.screen(i.screen)) continue
+        const inst: End = { kind: 'instance', id: i.id }
+        if (want('instance_of')) push('instance_of', inst, comp, { screen: i.screen, region: [...i.region] })
+        const mine = instanceShadows(c, i.id)
+        if (want('overrides') && mine.length) push('overrides', inst, comp, { props: mine })
+      }
+      const seenTo = new Set<string>()
+      for (const m of c.motion) {
+        const pair = m.from + '>' + m.to
+        if (want('transitions_to') && !seenTo.has(pair)) {
+          seenTo.add(pair)
+          push('transitions_to', { kind: 'state', id: stateId(c.id, m.from) }, { kind: 'state', id: stateId(c.id, m.to) }, {
+            trigger: m.trigger,
+            animation: m.animation,
+            durationMs: m.durationMs,
+            easing: m.easing,
+          })
+        }
+        const nav = 'n>' + m.navigatesTo
+        if (want('navigates_to') && m.navigatesTo && croles.screen(m.navigatesTo) && !seenTo.has(nav)) {
+          seenTo.add(nav)
+          push('navigates_to', comp, screen(m.navigatesTo), { trigger: m.trigger, from: m.from })
+        }
+      }
+    }
+  }
   if (want('references')) {
     const refs = new Map(intent.references.map((r) => [r.id, r]))
     const notes = new Map(intent.annotations.map((a) => [a.id, a]))
@@ -2700,8 +2876,13 @@ export function addLink(
     throw new Error('Unknown reference.')
   const l = cleanLink({ ...fields, id: fields.id || uid() })
   // The target must exist now: a live screen record or a live annotation.
-  if (l.target.kind === 'component' || l.target.kind === 'state')
-    throw new Error('Component and state links arrive in a later version.')
+  // M9: component and state targets must exist now.
+  if (l.target.kind === 'component' && !intent.components.some((c) => c.id === l.target.id))
+    throw new Error('That component no longer exists.')
+  if (l.target.kind === 'state') {
+    const st = parseStateId(l.target.id)
+    if (!st || !intent.components.some((c) => c.id === st.component)) throw new Error('That component no longer exists.')
+  }
   if (l.target.kind === 'screen' && (!intent.screens[l.target.id] || intent.screens[l.target.id].deleted))
     throw new Error('That screen no longer exists.')
   if (l.target.kind === 'annotation' && !intent.annotations.some((a) => a.id === l.target.id && !a.orphaned))
@@ -2990,7 +3171,10 @@ export function effectiveLinks(p: ProjectLike, intent: Intent): Effective[] {
 // Only approved rules resolve. Rules on deleted or dormant targets are ignored.
 // Component, instance and state rules are stored but resolve from M9 on.
 
-export type RuleTarget = { kind: 'screen' | 'annotation'; id: string }
+export type RuleTarget =
+  | { kind: 'screen' | 'annotation'; id: string }
+  // M9: a component, or one of its instances (by instance ID), optionally in one state.
+  | { kind: 'component' | 'instance'; id: string; state?: ComponentState }
 export interface Resolved {
   category: RuleCategory
   key: string
@@ -3023,6 +3207,15 @@ export function ruleIndex(p: ProjectLike, intent: Intent) {
         const a = notes.get(t)
         return !!a && !a.orphaned && roles.screen(a.screen)
       }
+      // M9: component, instance and state rules resolve while their target is live.
+      case 'component':
+        return intent.components.some((c) => c.id === t)
+      case 'instance':
+        return intent.components.some((c) => c.instances.some((i) => i.id === t && roles.screen(i.screen)))
+      case 'state': {
+        const st = parseStateId(t)
+        return !!st && intent.components.some((c) => c.id === st.component)
+      }
       default:
         return false
     }
@@ -3045,6 +3238,21 @@ export function ruleChain(p: ProjectLike, intent: Intent, target: RuleTarget): s
   const roles = screenRole(p, intent)
   let screen = target.id,
     region = ''
+  // M9: a component's chain is project → component → state. An instance adds its
+  // screen's chain first, then the component, the instance and the state.
+  if (target.kind === 'component' || target.kind === 'instance') {
+    const c =
+      target.kind === 'component'
+        ? intent.components.find((o) => o.id === target.id)
+        : intent.components.find((o) => o.instances.some((i) => i.id === target.id))
+    const inst = target.kind === 'instance' ? c?.instances.find((i) => i.id === target.id) : undefined
+    if (!c || (target.kind === 'instance' && (!inst || !roles.screen(inst.screen)))) return []
+    const tiers = inst ? ruleChain(p, intent, { kind: 'screen', id: inst.screen }) : [[scopeKey('project', '')]]
+    tiers.push([scopeKey('component', c.id)])
+    if (inst) tiers.push([scopeKey('instance', inst.id)])
+    if (target.state && has(componentStates, target.state)) tiers.push([scopeKey('state', stateId(c.id, target.state))])
+    return tiers
+  }
   if (target.kind === 'annotation') {
     const a = intent.annotations.find((o) => o.id === target.id)
     if (!a || a.orphaned) return []
@@ -3426,3 +3634,272 @@ export function applyTokens(
   const next = withinBudget({ ...intent, seq: { ...intent.seq, RUL: seq }, rules })
   return { intent: next, added, updated }
 }
+
+// M9: components, states, motion and instances. Pure helpers; every edit goes through applyIntent.
+const PROP_KEYS = 40
+const PROP_ITEMS = 24
+const PROP_TEXT = 500
+const MOTION_MAX = 40
+const INSTANCE_MAX = 200
+const propValue = (v: unknown): v is string | number | boolean =>
+  (typeof v === 'string' && v.length <= PROP_TEXT) || (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean'
+/** Plain-data props: bounded keys, strings, finite numbers, booleans and short lists. Anything else is dropped. */
+export function cleanProps(v: unknown): Props {
+  const out: Props = {}
+  if (!plain(v)) return out
+  for (const [k, x] of Object.entries(v).slice(0, PROP_KEYS * 4)) {
+    if (Object.keys(out).length >= PROP_KEYS) break
+    if (!validKey(k)) continue
+    if (propValue(x)) out[k] = x
+    else if (Array.isArray(x)) out[k] = x.filter(propValue).slice(0, PROP_ITEMS)
+  }
+  return out
+}
+/** True when `v` is data cleanProps would keep whole (nothing dropped). */
+export const propsOk = (v: unknown) => plain(v) && sameJson(cleanProps(v), v)
+const stateHolds = (r: Raw) => (typeof r.instruction === 'string' && !!r.instruction.trim()) || Object.keys(cleanProps(r.props)).length > 0
+const propEqual = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+/** The one stable ID of a state, used by links and rules: `<componentId>.<state>`. */
+export const stateId = (component: string, state: ComponentState) => component + '.' + state
+export function parseStateId(id: string): { component: string; state: ComponentState } | null {
+  const i = id.lastIndexOf('.')
+  const state = id.slice(i + 1)
+  return i > 0 && has(componentStates, state) ? { component: id.slice(0, i), state } : null
+}
+const oneLine = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '')
+
+function cleanMotion(o: Raw): MotionSpec {
+  const m: MotionSpec = {
+    trigger: has(motionTriggers, o.trigger) ? o.trigger : 'click',
+    from: has(componentStates, o.from) ? o.from : 'default',
+    to: has(componentStates, o.to) ? o.to : 'default',
+    animation: oneLine(o.animation, limits.text) || 'fade',
+    durationMs:
+      typeof o.durationMs === 'number' && Number.isFinite(o.durationMs) ? Math.round(clamp(o.durationMs, 0, 10000) as number) : 200,
+    easing: has(easingCurves, o.easing) ? o.easing : 'ease',
+    interruption: has(interruptionBehaviors, o.interruption) ? o.interruption : 'jump',
+    reducedMotion: o.reducedMotion !== false,
+  }
+  const key = oneLine(o.keyboard, 40)
+  if (key) m.keyboard = key
+  if (validKey(o.navigatesTo)) m.navigatesTo = o.navigatesTo
+  return m
+}
+/** Canonical component fields in a fixed key order. `code` is left to the caller. */
+export function cleanComponent(o: Raw, id: string): Component {
+  const instRaw = (Array.isArray(o.instances) ? o.instances.filter(plain) : []).slice(0, INSTANCE_MAX) as Raw[]
+  const instIds = assignIds(
+    instRaw.map((i) => i.id),
+    'instance',
+  )
+  const instances = instRaw
+    .map((i, n) => ({ id: instIds[n], screen: validKey(i.screen) ? i.screen : '', region: clampRegion(i.region) }))
+    .filter((i) => i.screen)
+  const live = new Set(instances.map((i) => i.id))
+  const instanceOverrides: Record<string, Props> = {}
+  if (plain(o.instanceOverrides))
+    for (const [k, v] of Object.entries(o.instanceOverrides).slice(0, INSTANCE_MAX)) {
+      const p = cleanProps(v)
+      if (live.has(k) && Object.keys(p).length) instanceOverrides[k] = p
+    }
+  const states: Partial<Record<ComponentState, StateSpec>> = {}
+  if (plain(o.states))
+    for (const s of componentStates) {
+      const raw = o.states[s]
+      if (!plain(raw)) continue
+      const spec: StateSpec = {}
+      const instruction = text(raw.instruction, limits.notes)?.trim()
+      if (instruction) spec.instruction = instruction
+      const props = cleanProps(raw.props)
+      if (Object.keys(props).length) spec.props = props
+      if (Object.keys(spec).length) states[s] = spec
+    }
+  const source = oneLine(o.source, limits.source)
+  return {
+    id,
+    code: typeof o.code === 'string' ? o.code : '',
+    source,
+    category: has(componentCategories, o.category) ? o.category : 'display',
+    name: oneLine(o.name, limits.text) || source || 'Component',
+    props: cleanProps(o.props),
+    overrides: cleanProps(o.overrides),
+    states,
+    motion: (Array.isArray(o.motion) ? o.motion.filter(plain) : []).slice(0, MOTION_MAX).map((m) => cleanMotion(m as Raw)),
+    instances,
+    instanceOverrides,
+    created: finiteTime(o.created),
+    updated: finiteTime(o.updated),
+  }
+}
+/** Shape check for validIntent: a malformed component is repaired, only absurd sizes are refused. */
+export function componentOk(o: Raw) {
+  return (
+    (o.id == null || validKey(o.id)) &&
+    (o.states == null || plain(o.states)) &&
+    (o.motion == null || (Array.isArray(o.motion) && o.motion.length <= MOTION_MAX * 4)) &&
+    (o.instances == null || (Array.isArray(o.instances) && o.instances.length <= INSTANCE_MAX * 4))
+  )
+}
+
+/** Add a component. Allocates the next CMP code. */
+export function addComponent(
+  intent: Intent,
+  fields: Partial<Component> & Pick<Component, 'source' | 'category' | 'name'>,
+  now = Date.now(),
+): [Component, Intent] {
+  if (intent.components.length >= limits.list) throw capacity('CMP')
+  const [code, next] = allocate(intent, 'CMP')
+  const props = cleanProps(fields.props)
+  const raw = { ...fields, props, overrides: fields.overrides || {}, created: now, updated: now }
+  const c = { ...cleanComponent(raw, fields.id && validKey(fields.id) ? fields.id : uid()), code }
+  return [c, withinBudget({ ...next, components: [...next.components, c] })]
+}
+const getComponent = (intent: Intent, id: string) => intent.components.find((c) => c.id === id)
+/** Replace one component through a function. Unchanged output returns `intent`. */
+function editComponent(intent: Intent, id: string, fn: (c: Component) => Component, now = Date.now()): Intent {
+  const i = intent.components.findIndex((c) => c.id === id)
+  if (i < 0) return intent
+  const old = intent.components[i]
+  const next = cleanComponent({ ...fn(old) }, old.id)
+  next.code = old.code
+  next.created = old.created
+  next.updated = old.updated
+  if (equal(next, old)) return intent
+  next.updated = now
+  const components = intent.components.slice()
+  components[i] = next
+  return withinBudget({ ...intent, components })
+}
+/** Change a component's name or source. Code, ID and creation time are fixed. */
+export function setComponent(intent: Intent, id: string, changes: Partial<Pick<Component, 'name' | 'source' | 'category'>>, now = Date.now()) {
+  return editComponent(intent, id, (c) => ({ ...c, ...changes }), now)
+}
+/** Remove a component with its instances, and every link to it or its states. Its code stays retired. */
+export function removeComponent(intent: Intent, id: string): Intent {
+  const components = intent.components.filter((c) => c.id !== id)
+  if (components.length === intent.components.length) return intent
+  const gone = (l: Link) =>
+    (l.target.kind === 'component' && l.target.id === id) || (l.target.kind === 'state' && parseStateId(l.target.id)?.component === id)
+  return { ...intent, components, links: intent.links.filter((l) => !gone(l)) }
+}
+/** Set one prop of a component (instance: of that instance only). Setting it back to the original removes the override. */
+export function setComponentProp(intent: Intent, id: string, key: string, value: PropValue, instance?: string, now = Date.now()) {
+  if (!validKey(key) || !cleanProps({ [key]: value }).hasOwnProperty(key)) return intent
+  return editComponent(
+    intent,
+    id,
+    (c) => {
+      if (instance) {
+        if (!c.instances.some((i) => i.id === instance)) return c
+        const mine = { ...(c.instanceOverrides[instance] || {}), [key]: value }
+        return { ...c, instanceOverrides: { ...c.instanceOverrides, [instance]: mine } }
+      }
+      const overrides = { ...c.overrides, [key]: value }
+      if (propEqual(c.props[key], value)) delete overrides[key]
+      return { ...c, overrides }
+    },
+    now,
+  )
+}
+/** Drop a modified prop, back to the original (instance: back to following the component). */
+export function resetComponentProp(intent: Intent, id: string, key: string, instance?: string, now = Date.now()) {
+  return editComponent(
+    intent,
+    id,
+    (c) => {
+      if (instance) {
+        const mine = { ...(c.instanceOverrides[instance] || {}) }
+        delete mine[key]
+        return { ...c, instanceOverrides: { ...c.instanceOverrides, [instance]: mine } }
+      }
+      const overrides = { ...c.overrides }
+      delete overrides[key]
+      return { ...c, overrides }
+    },
+    now,
+  )
+}
+/** Instruction text or prop diff for one state. Empty text and empty props clear the state. */
+export function setStateSpec(intent: Intent, id: string, state: ComponentState, changes: StateSpec, now = Date.now()) {
+  if (!has(componentStates, state)) return intent
+  return editComponent(
+    intent,
+    id,
+    (c) => ({ ...c, states: { ...c.states, [state]: { ...c.states[state], ...changes } } }),
+    now,
+  )
+}
+/** Add a transition. Returns the new index with the intent. */
+export function addMotion(intent: Intent, id: string, fields: Partial<MotionSpec> = {}, now = Date.now()): [number, Intent] {
+  const c = getComponent(intent, id)
+  if (!c || c.motion.length >= MOTION_MAX) return [-1, intent]
+  const next = editComponent(intent, id, (x) => ({ ...x, motion: [...x.motion, cleanMotion({ ...fields })] }), now)
+  return [c.motion.length, next]
+}
+export function setMotion(intent: Intent, id: string, index: number, changes: Partial<MotionSpec>, now = Date.now()) {
+  return editComponent(
+    intent,
+    id,
+    (c) => {
+      if (!c.motion[index]) return c
+      const motion = c.motion.slice()
+      const merged: Raw = { ...c.motion[index], ...changes }
+      for (const k of ['keyboard', 'navigatesTo']) if (merged[k] === '' || merged[k] == null) delete merged[k]
+      motion[index] = cleanMotion(merged)
+      return { ...c, motion }
+    },
+    now,
+  )
+}
+export function removeMotion(intent: Intent, id: string, index: number, now = Date.now()) {
+  return editComponent(intent, id, (c) => ({ ...c, motion: c.motion.filter((_, i) => i !== index) }), now)
+}
+/** Place a component on a screen. The screen must be live. */
+export function addInstance(
+  intent: Intent,
+  id: string,
+  at: { screen: string; region?: NRect; id?: string },
+  now = Date.now(),
+): [ComponentInstance | null, Intent] {
+  const c = getComponent(intent, id)
+  const sc = intent.screens[at.screen]
+  if (!c || !sc || sc.deleted) throw new Error('That screen no longer exists.')
+  if (c.instances.length >= INSTANCE_MAX) throw new Error('This component is used as often as it can be.')
+  const inst: ComponentInstance = {
+    id: at.id && validKey(at.id) && !c.instances.some((i) => i.id === at.id) ? at.id : uid(),
+    screen: at.screen,
+    region: clampRegion(at.region || [0.1, 0.1, 0.4, 0.2]),
+  }
+  return [inst, editComponent(intent, id, (x) => ({ ...x, instances: [...x.instances, inst] }), now)]
+}
+export function setInstanceRegion(intent: Intent, id: string, instance: string, region: NRect, now = Date.now()) {
+  return editComponent(
+    intent,
+    id,
+    (c) => ({ ...c, instances: c.instances.map((i) => (i.id === instance ? { ...i, region: clampRegion(region) } : i)) }),
+    now,
+  )
+}
+export function removeInstance(intent: Intent, id: string, instance: string, now = Date.now()) {
+  return editComponent(intent, id, (c) => ({ ...c, instances: c.instances.filter((i) => i.id !== instance) }), now)
+}
+/** The props in effect, least to most specific: original, the component's changes,
+ * the state's, then (for an instance) its own. An instance keeps following the
+ * component for every prop it has not set itself. */
+export function resolveProps(c: Component, at: { instance?: string; state?: ComponentState } = {}): Props {
+  return {
+    ...c.props,
+    ...c.overrides,
+    ...(at.state ? c.states[at.state]?.props : undefined),
+    ...(at.instance ? c.instanceOverrides[at.instance] : undefined),
+  }
+}
+/** Original versus modified, only for props that differ: what the export carries. */
+export function propDelta(c: Component): { key: string; from: PropValue | undefined; to: PropValue }[] {
+  return Object.keys(c.overrides)
+    .sort()
+    .filter((k) => !propEqual(c.props[k], c.overrides[k]))
+    .map((k) => ({ key: k, from: c.props[k], to: c.overrides[k] }))
+}
+/** Instances whose own changes shadow a prop of the component: the `overrides` edge. */
+export const instanceShadows = (c: Component, instance: string) => Object.keys(c.instanceOverrides[instance] || {}).sort()

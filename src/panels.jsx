@@ -94,6 +94,8 @@ const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default:
 const ReviewPanel = lazy(() => import('./reviewPanel').then((m) => ({ default: m.ReviewPanel })))
 // M8: Import agent report.
 const AgentReportPanel = lazy(() => import('./agentReportPanel').then((m) => ({ default: m.AgentReportPanel })))
+// M9: interactive components
+const ComponentsPanel = lazy(() => import('./components/ComponentsPanel').then((m) => ({ default: m.ComponentsPanel })))
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -1673,6 +1675,7 @@ export function Panel({ E: e }) {
     agent: 'Agent report',
     masks: 'Redactions', // M6
     suggestions: 'Suggestions', // M12
+    components: 'Components', // M9
   }
   return (
     <aside
@@ -1739,6 +1742,9 @@ export function Panel({ E: e }) {
                 </Row>
                 <Row icon={Shapes} onClick={() => go('memory')}>
                   Design memory
+                </Row>
+                <Row icon={Shapes} onClick={() => go('components')}>
+                  Components
                 </Row>
                 <Row icon={FileCode} onClick={() => go('compile')}>
                   Compile
@@ -1959,6 +1965,11 @@ export function Panel({ E: e }) {
         {k === 'agent' && (
           <Suspense fallback={<p className="compile-note">Loading…</p>}>
             <AgentReportPanel E={e} />
+          </Suspense>
+        )}
+        {k === 'components' && (
+          <Suspense fallback={<p className="compile-note">Loading components…</p>}>
+            <ComponentsPanel E={e} />
           </Suspense>
         )}
         {k === 'rule' && <RuleInspector E={e} />}

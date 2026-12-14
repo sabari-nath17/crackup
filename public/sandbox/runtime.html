@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Sandbox contract. The host loads this page in <iframe sandbox="allow-scripts">: an opaque origin, so no
+       cookies, storage, IndexedDB, parent DOM or top navigation. This policy adds: no network of any kind
+       (connect-src, img-src without http), no frames, no forms, no base. Hosting also serves the same policy as a
+       header (netlify.toml) so it holds when the page is opened directly. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Component sandbox</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; background: #fff; }
+    #root { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+    @media (prefers-reduced-motion: reduce) { #root[data-reduced] * { transition-duration: 0ms !important; animation-duration: 0ms !important; } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+  (() => {
+    'use strict'
+    // Protocol v1. Host → frame: HELLO, RENDER, MOTION, PROVE. Frame → host: READY, RENDERED, MOTION_DONE, PROOF, ERROR.
+    // Every message is { v: 1, token, type, ...fields }. The frame accepts only messages whose source is its own
+    // parent window, whose origin is the one that sent HELLO, and whose token and fields pass the checks below.
+    const V = 1
+    const root = document.getElementById('root')
+    const STATES = ['default','hover','pressed','focused','enabled','disabled','loading','populated','empty','error','selected','unselected','indeterminate','collapsed','expanded','valid','invalid','submitting','completed','active','inactive','hidden','entering','visible','exiting','light','dark','desktop','tablet','mobile']
+    const EASE = { linear: 'linear', ease: 'ease', 'ease-in': 'ease-in', 'ease-out': 'ease-out', 'ease-in-out': 'ease-in-out', spring: 'cubic-bezier(.34,1.56,.64,1)' }
+    const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
+    const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d)
+    const esc = (v) => String(v).replace(/[&<>"'`]/g, (c) => '&#' + c.charCodeAt(0) + ';')
+    let parentOrigin = '', token = ''
+
+    function send(type, fields) {
+      if (!parentOrigin) return
+      window.parent.postMessage({ v: V, token, type, ...fields }, parentOrigin)
+    }
+    // Props arrive as untrusted data. Strings are escaped once, here, so every template below may interpolate them.
+    function cleanProps(raw) {
+      const out = {}
+      if (!isPlain(raw)) return out
+      for (const k of Object.keys(raw).slice(0, 40)) {
+        if (!/^[\w.-]{1,128}$/.test(k) || k === '__proto__') continue
+        const v = raw[k]
+        if (typeof v === 'string') out[k] = k === 'image' ? (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]{1,60000}$/.test(v) ? v : '') : esc(v.slice(0, 500))
+        else if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.min(1e4, Math.max(-1e4, v))
+        else if (typeof v === 'boolean') out[k] = v
+        else if (Array.isArray(v)) out[k] = v.filter((x) => ['string', 'number', 'boolean'].includes(typeof x)).slice(0, 24).map((x) => esc(String(x).slice(0, 200)))
+      }
+      if ('columns' in out) out.columns = Math.round(num(out.columns, 1, 6, 2))
+      if ('split' in out) out.split = num(out.split, 10, 90, 50)
+      if ('progress' in out) out.progress = Math.round(num(out.progress, 0, 100, 60))
+      if ('active' in out) out.active = Math.round(num(out.active, 0, 23, 0))
+      return out
+    }
+    const checkId = (v) => typeof v === 'string' && /^[a-z][A-Za-z0-9-]{0,63}$/.test(v)
+    const checkState = (v) => (STATES.includes(v) ? v : 'default')
+
+    const own = (map, k, d) => (Object.prototype.hasOwnProperty.call(map, k) ? map[k] : d)
+    const registry = {}
+    const registerComponent = (id, category, name, render) => { registry[id] = { id, category, name, render } }
+
+    let current = null
+    function html(el, markup) {
+      // markup is built from escaped props and literals only; parsed into an inert template first.
+      const t = document.createElement('template')
+      t.innerHTML = markup
+      return t.content
+    }
+    function draw(registryId, rawProps, state) {
+      const c = registry[registryId]
+      if (!c) throw new Error('Unknown component')
+      const props = cleanProps(rawProps)
+      const frag = html(null, c.render(props, state))
+      current = { registryId, props: rawProps, state }
+      return frag
+    }
+    function render(registryId, props, state) {
+      root.replaceChildren(draw(registryId, props, state))
+    }
+    // Copy the next state's inline styles onto the elements already on screen, so CSS transitions run.
+    function morph(registryId, props, state, ms, easing) {
+      const next = draw(registryId, props, state)
+      const a = [...root.querySelectorAll('*')], b = [...next.querySelectorAll('*')]
+      if (a.length !== b.length || a.some((el, i) => el.tagName !== b[i].tagName)) { root.replaceChildren(next); return }
+      a.forEach((el, i) => {
+        if (el.tagName === 'STYLE') return
+        el.style.cssText = b[i].style.cssText + ';transition:' + (ms ? 'all ' + ms + 'ms ' + easing : 'none')
+        el.toggleAttribute('disabled', b[i].hasAttribute('disabled'))
+        if (!b[i].children.length && el.textContent !== b[i].textContent) el.textContent = b[i].textContent
+      })
+    }
+    let motionTimer = 0
+    function playMotion(m) {
+      clearTimeout(motionTimer)
+      const reduced = m.reducedMotion && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const ms = reduced ? 0 : m.durationMs
+      root.toggleAttribute('data-reduced', !!m.reducedMotion)
+      render(m.registryId, m.props, m.from)
+      void root.offsetWidth
+      // A timer, not requestAnimationFrame: an off-screen frame is not painted, and the host still needs to hear back.
+      motionTimer = setTimeout(() => {
+        morph(m.registryId, m.props, m.to, ms, EASE[m.easing])
+        motionTimer = setTimeout(() => send('MOTION_DONE', { id: m.id, durationMs: ms }), ms + 30)
+      }, 40)
+    }
+    // What the frame can reach. Every probe must fail; PROOF reports `reached: true` for any that did not.
+    async function prove() {
+      const reached = {}
+      const probe = async (k, fn) => { try { reached[k] = !!(await fn()) } catch { reached[k] = false } }
+      await probe('parentDom', () => window.parent.document && true)
+      await probe('topDom', () => window.top.document && true)
+      await probe('localStorage', () => { localStorage.setItem('x', '1'); return true })
+      await probe('sessionStorage', () => { sessionStorage.setItem('x', '1'); return true })
+      await probe('indexedDB', () => { indexedDB.open('x'); return true })
+      await probe('cookies', () => { document.cookie = 'x=1'; return document.cookie.includes('x=1') })
+      await probe('fetch', async () => { await fetch(location.href); return true })
+      await probe('xhr', () => new Promise((res, rej) => { const x = new XMLHttpRequest(); x.onload = () => res(true); x.onerror = () => rej(new Error('blocked')); x.open('GET', location.href); x.send() }))
+      await probe('websocket', () => new Promise((res) => { try { const w = new WebSocket('wss://example.invalid'); w.onopen = () => res(true); w.onerror = () => res(false) } catch { res(false) } }))
+      await probe('serviceWorker', () => !!navigator.serviceWorker)
+      reached.originIsOpaque = location.origin === 'null' || window.origin === 'null'
+      return reached
+    }
+
+    window.addEventListener('message', (ev) => {
+      // Source, origin and shape, in that order. Anything else is dropped without an answer.
+      if (ev.source !== window.parent || ev.origin === 'null' || !isPlain(ev.data) || ev.data.v !== V || typeof ev.data.type !== 'string') return
+      const d = ev.data
+      if (d.type === 'HELLO') {
+        if (parentOrigin || typeof d.token !== 'string' || !/^[A-Za-z0-9]{16,64}$/.test(d.token)) return
+        parentOrigin = ev.origin
+        token = d.token
+        send('READY', { components: Object.keys(registry).length })
+        return
+      }
+      if (!parentOrigin || ev.origin !== parentOrigin || d.token !== token) return
+      try {
+        if (d.type === 'RENDER') {
+          if (!checkId(d.registryId) || (d.props != null && !isPlain(d.props))) return
+          render(d.registryId, d.props || {}, checkState(d.state))
+          send('RENDERED', { registryId: d.registryId, state: checkState(d.state) })
+        } else if (d.type === 'MOTION') {
+          if (!checkId(d.registryId) || (d.props != null && !isPlain(d.props)) || !(d.easing in EASE)) return
+          playMotion({
+            id: typeof d.id === 'number' ? d.id : 0,
+            registryId: d.registryId,
+            props: d.props || {},
+            from: checkState(d.from),
+            to: checkState(d.to),
+            durationMs: Math.round(num(d.durationMs, 0, 10000, 200)),
+            easing: d.easing,
+            reducedMotion: d.reducedMotion !== false,
+          })
+        } else if (d.type === 'PROVE') {
+          prove().then((reached) => send('PROOF', { reached }))
+        }
+      } catch (error) {
+        send('ERROR', { message: String(error && error.message).slice(0, 200) })
+      }
+    })
+
+    // Curated components (two per category, eight categories).
+    // Navigation
+    registerComponent('nav-tabs-01', 'navigation', 'Horizontal Tabs', (props, state) => {
+      const tabs = props.tabs || ['Tab 1', 'Tab 2', 'Tab 3']
+      const active = props.active ?? 0
+      return `
+        <div style="display: flex; border-bottom: 1px solid #e5e7eb; gap: 2px;">
+          ${tabs.map((tab, i) => `
+            <button style="
+              padding: 12px 16px;
+              border: none;
+              background: ${i === active ? '#fff' : 'transparent'};
+              border-bottom: 2px solid ${i === active ? '#3b82f6' : 'transparent'};
+              color: ${i === active ? '#1f2937' : '#6b7280'};
+              font-weight: ${i === active ? '600' : '400'};
+              cursor: pointer;
+              ${state === 'hover' && i !== active ? 'background: #f9fafb;' : ''}
+            ">${tab}</button>
+          `).join('')}
+        </div>
+      `
+    })
+
+    registerComponent('nav-sidebar-01', 'navigation', 'Sidebar Menu', (props, state) => {
+      const items = props.items || ['Dashboard', 'Projects', 'Team', 'Settings']
+      const active = props.active ?? 0
+      return `
+        <div style="width: 240px; background: #f9fafb; border-right: 1px solid #e5e7eb; padding: 16px 0;">
+          ${items.map((item, i) => `
+            <div style="
+              padding: 10px 16px;
+              color: ${i === active ? '#1f2937' : '#6b7280'};
+              background: ${i === active ? '#eff6ff' : 'transparent'};
+              font-weight: ${i === active ? '500' : '400'};
+              cursor: pointer;
+              ${state === 'hover' && i !== active ? 'background: #f3f4f6;' : ''}
+            ">${item}</div>
+          `).join('')}
+        </div>
+      `
+    })
+
+    // Inputs
+    registerComponent('input-text-01', 'inputs', 'Text Input', (props, state) => {
+      const label = props.label || 'Label'
+      const placeholder = props.placeholder || 'Enter text...'
+      const hasError = state === 'error'
+      const isDisabled = state === 'disabled'
+      const isFocused = state === 'focused'
+      return `
+        <div style="width: 100%; max-width: 320px;">
+          <label style="display: block; margin-bottom: 6px; font-size: 14px; font-weight: 500; color: #374151;">${label}</label>
+          <input
+            type="text"
+            placeholder="${placeholder}"
+            ${isDisabled ? 'disabled' : ''}
+            style="
+              width: 100%;
+              padding: 10px 12px;
+              border: 1px solid ${hasError ? '#ef4444' : isFocused ? '#3b82f6' : '#d1d5db'};
+              border-radius: 6px;
+              font-size: 14px;
+              outline: none;
+              background: ${isDisabled ? '#f9fafb' : '#fff'};
+              color: ${isDisabled ? '#9ca3af' : '#1f2937'};
+              box-shadow: ${isFocused ? '0 0 0 3px rgba(59, 130, 246, 0.1)' : 'none'};
+            "
+          />
+          ${hasError ? '<span style="display: block; margin-top: 4px; font-size: 12px; color: #ef4444;">Invalid input</span>' : ''}
+        </div>
+      `
+    })
+
+    registerComponent('input-select-01', 'inputs', 'Select Dropdown', (props, state) => {
+      const label = props.label || 'Select option'
+      const options = props.options || ['Option 1', 'Option 2', 'Option 3']
+      const isDisabled = state === 'disabled'
+      const isExpanded = state === 'expanded'
+      return `
+        <div style="width: 100%; max-width: 320px;">
+          <label style="display: block; margin-bottom: 6px; font-size: 14px; font-weight: 500; color: #374151;">${label}</label>
+          <div style="position: relative;">
+            <select
+              ${isDisabled ? 'disabled' : ''}
+              style="
+                width: 100%;
+                padding: 10px 12px;
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                font-size: 14px;
+                background: ${isDisabled ? '#f9fafb' : '#fff'};
+                color: ${isDisabled ? '#9ca3af' : '#1f2937'};
+                cursor: ${isDisabled ? 'not-allowed' : 'pointer'};
+                appearance: none;
+              "
+            >
+              ${options.map(opt => `<option>${opt}</option>`).join('')}
+            </select>
+            <span style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none;">▼</span>
+          </div>
+        </div>
+      `
+    })
+
+    // Display
+    registerComponent('display-card-01', 'display', 'Content Card', (props, state) => {
+      const title = props.title || 'Card Title'
+      const description = props.description || 'Card description goes here'
+      const isHovered = state === 'hover'
+      const isPressed = state === 'pressed'
+      return `
+        <div style="
+          width: 280px;
+          padding: 20px;
+          border: 1px solid #e5e7eb;
+          border-radius: 8px;
+          background: #fff;
+          cursor: pointer;
+          transform: ${isPressed ? 'scale(0.98)' : isHovered ? 'translateY(-2px)' : 'none'};
+          box-shadow: ${isHovered ? '0 4px 12px rgba(0,0,0,0.1)' : '0 1px 3px rgba(0,0,0,0.1)'};
+          transition: all 150ms ease;
+        ">
+          <h3 style="margin: 0 0 8px; font-size: 18px; font-weight: 600; color: #1f2937;">${title}</h3>
+          <p style="margin: 0; font-size: 14px; color: #6b7280;">${description}</p>
+        </div>
+      `
+    })
+
+    registerComponent('display-badge-01', 'display', 'Status Badge', (props, state) => {
+      const text = props.text || 'Active'
+      const variant = props.variant || 'success'
+      const colors = {
+        success: { bg: '#d1fae5', text: '#065f46' },
+        warning: { bg: '#fef3c7', text: '#92400e' },
+        error: { bg: '#fee2e2', text: '#991b1b' },
+        info: { bg: '#dbeafe', text: '#1e40af' }
+      }
+      const c = own(colors, variant, colors.info)
+      return `
+        <span style="
+          display: inline-block;
+          padding: 4px 12px;
+          border-radius: 12px;
+          background: ${c.bg};
+          color: ${c.text};
+          font-size: 12px;
+          font-weight: 500;
+        ">${text}</span>
+      `
+    })
+
+    // Feedback
+    registerComponent('feedback-toast-01', 'feedback', 'Toast Notification', (props, state) => {
+      const message = props.message || 'Operation successful'
+      const type = props.type || 'success'
+      const isEntering = state === 'entering'
+      const isExiting = state === 'exiting'
+      const icons = { success: '✓', error: '✕', info: 'i', warning: '⚠' }
+      const colors = {
+        success: { bg: '#d1fae5', border: '#10b981' },
+        error: { bg: '#fee2e2', border: '#ef4444' },
+        info: { bg: '#dbeafe', border: '#3b82f6' },
+        warning: { bg: '#fef3c7', border: '#f59e0b' }
+      }
+      const c = own(colors, type, colors.info)
+      return `
+        <div style="
+          display: inline-flex;
+          align-items: center;
+          gap: 12px;
+          padding: 12px 16px;
+          border-radius: 8px;
+          background: ${c.bg};
+          border-left: 3px solid ${c.border};
+          box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+          opacity: ${isEntering ? '0' : isExiting ? '0' : '1'};
+          transform: ${isEntering ? 'translateY(-10px)' : isExiting ? 'translateY(-10px)' : 'translateY(0)'};
+          transition: all 200ms ease;
+        ">
+          <span style="font-size: 18px;">${own(icons, type, icons.info)}</span>
+          <span style="font-size: 14px; color: #1f2937;">${message}</span>
+        </div>
+      `
+    })
+
+    registerComponent('feedback-progress-01', 'feedback', 'Progress Bar', (props, state) => {
+      const progress = props.progress ?? 60
+      const label = props.label || 'Loading...'
+      const isLoading = state === 'loading'
+      return `
+        <div style="width: 100%; max-width: 400px;">
+          <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+            <span style="font-size: 14px; font-weight: 500; color: #374151;">${label}</span>
+            <span style="font-size: 14px; color: #6b7280;">${progress}%</span>
+          </div>
+          <div style="width: 100%; height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden;">
+            <div style="
+              width: ${progress}%;
+              height: 100%;
+              background: ${isLoading ? 'linear-gradient(90deg, #3b82f6 0%, #60a5fa 50%, #3b82f6 100%)' : '#3b82f6'};
+              background-size: ${isLoading ? '200% 100%' : '100% 100%'};
+              animation: ${isLoading ? 'shimmer 2s infinite' : 'none'};
+              border-radius: 4px;
+              transition: width 300ms ease;
+            "></div>
+          </div>
+        </div>
+        <style>
+          @keyframes shimmer {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
+          }
+        </style>
+      `
+    })
+
+    // Overlays
+    registerComponent('overlay-modal-01', 'overlays', 'Modal Dialog', (props, state) => {
+      const title = props.title || 'Modal Title'
+      const content = props.content || 'Modal content goes here'
+      const isEntering = state === 'entering'
+      const isExiting = state === 'exiting'
+      const isVisible = state === 'visible' || isEntering || isExiting
+      return `
+        <div style="
+          position: fixed;
+          inset: 0;
+          display: ${isVisible ? 'flex' : 'none'};
+          align-items: center;
+          justify-content: center;
+          background: rgba(0,0,0,${isExiting ? '0' : '0.5'});
+          transition: background 200ms ease;
+        ">
+          <div style="
+            width: 400px;
+            padding: 24px;
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1);
+            opacity: ${isEntering || isExiting ? '0' : '1'};
+            transform: ${isEntering ? 'scale(0.95)' : isExiting ? 'scale(0.95)' : 'scale(1)'};
+            transition: all 200ms ease;
+          ">
+            <h2 style="margin: 0 0 16px; font-size: 20px; font-weight: 600; color: #1f2937;">${title}</h2>
+            <p style="margin: 0 0 20px; font-size: 14px; color: #6b7280;">${content}</p>
+            <div style="display: flex; gap: 8px; justify-content: flex-end;">
+              <button style="padding: 8px 16px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #374151; cursor: pointer;">Cancel</button>
+              <button style="padding: 8px 16px; border: none; border-radius: 6px; background: #3b82f6; color: #fff; cursor: pointer;">Confirm</button>
+            </div>
+          </div>
+        </div>
+      `
+    })
+
+    registerComponent('overlay-popover-01', 'overlays', 'Popover', (props, state) => {
+      const content = props.content || 'Popover content'
+      const isExpanded = state === 'expanded'
+      return `
+        <div style="position: relative; display: inline-block;">
+          <button style="
+            padding: 8px 16px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            background: #fff;
+            color: #374151;
+            cursor: pointer;
+          ">Show Popover</button>
+          ${isExpanded ? `
+            <div style="
+              position: absolute;
+              top: 100%;
+              left: 0;
+              margin-top: 8px;
+              padding: 12px;
+              background: #fff;
+              border: 1px solid #e5e7eb;
+              border-radius: 8px;
+              box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+              min-width: 200px;
+              z-index: 50;
+              animation: popoverEnter 150ms ease;
+            ">
+              <p style="margin: 0; font-size: 14px; color: #374151;">${content}</p>
+            </div>
+          ` : ''}
+        </div>
+        <style>
+          @keyframes popoverEnter {
+            from { opacity: 0; transform: translateY(-8px); }
+            to { opacity: 1; transform: translateY(0); }
+          }
+        </style>
+      `
+    })
+
+    // Motion
+    registerComponent('motion-slideIn-01', 'motion', 'Slide In Panel', (props, state) => {
+      const title = props.title || 'Slide Panel'
+      const content = props.content || 'Panel content'
+      const isHidden = state === 'hidden'
+      const isEntering = state === 'entering'
+      const isExiting = state === 'exiting'
+      return `
+        <div style="
+          width: 320px;
+          height: 100%;
+          padding: 24px;
+          background: #fff;
+          border-left: 1px solid #e5e7eb;
+          transform: translateX(${isHidden || isEntering ? '100%' : isExiting ? '100%' : '0'});
+          transition: transform 300ms ease-out;
+        ">
+          <h3 style="margin: 0 0 16px; font-size: 18px; font-weight: 600; color: #1f2937;">${title}</h3>
+          <p style="margin: 0; font-size: 14px; color: #6b7280;">${content}</p>
+        </div>
+      `
+    })
+
+    registerComponent('motion-morph-01', 'motion', 'Morphing Button', (props, state) => {
+      const text = props.text || 'Click me'
+      const isPressed = state === 'pressed'
+      const isLoading = state === 'loading'
+      const isCompleted = state === 'completed'
+      return `
+        <button style="
+          position: relative;
+          padding: ${isLoading || isCompleted ? '12px' : '12px 24px'};
+          border: none;
+          border-radius: ${isLoading || isCompleted ? '50%' : '8px'};
+          background: ${isCompleted ? '#10b981' : '#3b82f6'};
+          color: #fff;
+          font-size: 14px;
+          font-weight: 500;
+          cursor: ${isLoading || isCompleted ? 'default' : 'pointer'};
+          transform: scale(${isPressed ? '0.95' : '1'});
+          transition: all 300ms ease;
+          width: ${isLoading || isCompleted ? '48px' : 'auto'};
+          height: 48px;
+          overflow: hidden;
+        ">
+          <span style="
+            opacity: ${isLoading || isCompleted ? '0' : '1'};
+            transition: opacity 200ms ease;
+          ">${text}</span>
+          ${isLoading ? '<span style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; animation: spin 1s linear infinite;">⟳</span>' : ''}
+          ${isCompleted ? '<span style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;">✓</span>' : ''}
+        </button>
+        <style>
+          @keyframes spin {
+            to { transform: rotate(360deg); }
+          }
+        </style>
+      `
+    })
+
+    // Commerce
+    registerComponent('commerce-pricing-01', 'commerce', 'Pricing Card', (props, state) => {
+      const plan = props.plan || 'Pro'
+      const price = props.price || '$29'
+      const features = props.features || ['Feature 1', 'Feature 2', 'Feature 3']
+      const isHovered = state === 'hover'
+      const isSelected = state === 'selected'
+      return `
+        <div style="
+          width: 280px;
+          padding: 32px 24px;
+          border: 2px solid ${isSelected ? '#3b82f6' : '#e5e7eb'};
+          border-radius: 12px;
+          background: #fff;
+          cursor: pointer;
+          transform: ${isHovered ? 'translateY(-4px)' : 'none'};
+          box-shadow: ${isHovered ? '0 12px 24px rgba(0,0,0,0.1)' : isSelected ? '0 4px 12px rgba(59,130,246,0.2)' : '0 2px 4px rgba(0,0,0,0.05)'};
+          transition: all 200ms ease;
+        ">
+          <h3 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #1f2937;">${plan}</h3>
+          <div style="margin: 0 0 20px;">
+            <span style="font-size: 36px; font-weight: 700; color: #1f2937;">${price}</span>
+            <span style="font-size: 14px; color: #6b7280;">/month</span>
+          </div>
+          <ul style="margin: 0 0 24px; padding: 0; list-style: none;">
+            ${features.map(f => `
+              <li style="padding: 8px 0; font-size: 14px; color: #374151;">✓ ${f}</li>
+            `).join('')}
+          </ul>
+          <button style="
+            width: 100%;
+            padding: 12px;
+            border: none;
+            border-radius: 8px;
+            background: ${isSelected ? '#3b82f6' : '#1f2937'};
+            color: #fff;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+          ">${isSelected ? 'Selected' : 'Choose Plan'}</button>
+        </div>
+      `
+    })
+
+    registerComponent('commerce-product-01', 'commerce', 'Product Card', (props, state) => {
+      const name = props.name || 'Product Name'
+      const price = props.price || '$49.99'
+      const image = props.image || 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22200%22 height=%22200%22%3E%3Crect fill=%22%23e5e7eb%22 width=%22200%22 height=%22200%22/%3E%3C/svg%3E'
+      const isHovered = state === 'hover'
+      return `
+        <div style="
+          width: 240px;
+          border: 1px solid #e5e7eb;
+          border-radius: 8px;
+          overflow: hidden;
+          background: #fff;
+          cursor: pointer;
+          transform: ${isHovered ? 'translateY(-2px)' : 'none'};
+          box-shadow: ${isHovered ? '0 8px 16px rgba(0,0,0,0.1)' : '0 2px 4px rgba(0,0,0,0.05)'};
+          transition: all 200ms ease;
+        ">
+          <div style="width: 100%; height: 200px; background: #f3f4f6; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <img src="${image}" alt="${name}" style="width: 100%; height: 100%; object-fit: cover;" />
+          </div>
+          <div style="padding: 16px;">
+            <h4 style="margin: 0 0 8px; font-size: 16px; font-weight: 600; color: #1f2937;">${name}</h4>
+            <p style="margin: 0; font-size: 18px; font-weight: 700; color: #3b82f6;">${price}</p>
+          </div>
+        </div>
+      `
+    })
+
+    // Layout
+    registerComponent('layout-split-01', 'layout', 'Split View', (props, state) => {
+      const leftContent = props.leftContent || 'Left pane'
+      const rightContent = props.rightContent || 'Right pane'
+      const split = props.split ?? 50
+      return `
+        <div style="display: flex; width: 100%; height: 300px;">
+          <div style="
+            flex: 0 0 ${split}%;
+            padding: 20px;
+            background: #f9fafb;
+            border-right: 1px solid #e5e7eb;
+            overflow: auto;
+          ">
+            <p style="margin: 0; font-size: 14px; color: #374151;">${leftContent}</p>
+          </div>
+          <div style="
+            flex: 1;
+            padding: 20px;
+            background: #fff;
+            overflow: auto;
+          ">
+            <p style="margin: 0; font-size: 14px; color: #374151;">${rightContent}</p>
+          </div>
+        </div>
+      `
+    })
+
+    registerComponent('layout-grid-01', 'layout', 'Responsive Grid', (props, state) => {
+      const items = props.items || ['Item 1', 'Item 2', 'Item 3', 'Item 4']
+      const columns = props.columns ?? 2
+      return `
+        <div style="
+          display: grid;
+          grid-template-columns: repeat(${columns}, 1fr);
+          gap: 16px;
+          width: 100%;
+          max-width: 600px;
+        ">
+          ${items.map(item => `
+            <div style="
+              padding: 24px;
+              background: #f9fafb;
+              border: 1px solid #e5e7eb;
+              border-radius: 8px;
+              text-align: center;
+              font-size: 14px;
+              color: #374151;
+            ">${item}</div>
+          `).join('')}
+        </div>
+      `
+    })
+
+  })()
+  </script>
+</body>
+</html>

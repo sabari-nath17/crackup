@@ -54,6 +54,7 @@ import { NoteLayer, ActionBar } from './annotations'
 import { MaskLayer, MaskExport } from './redactions' // M6
 import { addRedaction, setRedaction, removeRedaction, redactionBasis, staleRedactions, confirmRedactions } from './redact.ts' // M6
 import { RefLayer, LinkBar, ScreenHalos } from './refs'
+import { ComponentLayer } from './components/ComponentLayer' // M9
 import { linkIndex, focusSet } from './references.ts'
 import { initBridge } from './bridge.js'
 import '@fontsource-variable/caveat'
@@ -484,7 +485,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setDraft(null)
     setLinkDraft(null)
     target(null)
-    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile', 'review', 'agent', 'masks', 'suggestions'].includes(panel))
+    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile', 'review', 'agent', 'masks', 'suggestions', 'components'].includes(panel))
       setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
@@ -1608,6 +1609,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
               <NoteLayer E={E} display={display} ghost={ghost} />
               <RefLayer E={E} display={display} />
               <ScreenHalos E={E} display={display} />
+              <ComponentLayer E={E} display={display} />
               <Connections E={E} display={display} />
               <Selection E={E} display={display} />
               <g pointerEvents="none">
