@@ -500,7 +500,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 4 | Done | a814cc5, 995d579, 1df570b, c87a115, e58996c |
 | 5 | Done | 594dd63, b125d0f (7ff33a0) |
 | 6 | Planned | |
-| 7 | Done (in worktree m7-review) | 2b556d3, 0d27291, 7571589 |
+| 7 | Done (finished and verified in worktree m7-review, branch sabari-nath17/m7-review) | 2b556d3, 0d27291, 7571589, 8514251 |
 | 8 | Planned | |
 | 9 | Planned. Component and state link-target editing deferred from M3. | |
 | 10 | Planned. A Duplicate as reference workflow deferred from M3, if capture needs it. | |
