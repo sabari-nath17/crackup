@@ -138,3 +138,166 @@ test('a project without intent imports and the deleted frame keeps its code', as
   const after = intent.screens.f0
   expect(after).toMatchObject({ code: 'SCR-001', deleted: true })
 })
+
+const download = async (p) => {
+  await p.evaluate(() => document.activeElement?.blur())
+  const pending = p.waitForEvent('download')
+  await p.keyboard.press('Control+s')
+  return JSON.parse(await fs.readFile(await (await pending).path(), 'utf8'))
+}
+const upload = async (p, data) => {
+  await btn(p, 'Projects').click()
+  await p.locator('input[type=file][accept*=crackup]').setInputFiles({
+    name: 'sketch.crackup',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(data)),
+  })
+  await expect(btn(p, 'Preview')).toBeVisible()
+}
+const frame = (id, x = 0, extra = {}) => ({ id, type: 'frame', name: id, x, y: 0, w: 300, h: 500, ...extra })
+const sketch = (intent, items = [frame('a'), frame('b', 350)]) => ({
+  id: 'probe',
+  name: 'Probe',
+  updated: 1,
+  items,
+  ...(intent ? { intent } : {}),
+})
+const field = (p, label) => p.getByLabel(label, { exact: label.length < 2 })
+async function setField(p, label, value) {
+  await field(p, label).fill(String(value))
+  await field(p, label).press('Enter')
+}
+
+test('a created frame keeps its code through move, resize, undo, reload and re-import', async ({
+  page: p,
+}) => {
+  await btn(p, 'Open Library').click()
+  await p.getByPlaceholder('Search frames').fill('iPhone 18')
+  await p.locator('.card').first().click()
+  await btn(p, 'Style').click()
+  await expect(screen(p).locator('h4 code')).toHaveText('SCR-004')
+  await setField(p, 'X', 2000)
+  await setField(p, 'W', 500)
+  await expect(screen(p)).toContainText('Viewport 500×')
+  await btn(p, 'Undo').click()
+  await btn(p, 'Redo').click()
+  await p.waitForTimeout(300)
+  await p.reload()
+  await expect(btn(p, 'Preview')).toBeVisible()
+  const saved = await download(p)
+  const made = saved.items.find((o) => o.type === 'frame' && saved.intent.screens[o.id]?.code === 'SCR-004')
+  expect([made.x, made.w]).toEqual([2000, 500])
+  await pick(p, made.id)
+  await expect(field(p, 'X')).toHaveValue('2000')
+  await expect(field(p, 'W')).toHaveValue('500')
+  await expect(screen(p).locator('h4 code')).toHaveText('SCR-004')
+  await upload(p, saved)
+  await pick(p, made.id)
+  await expect(field(p, 'X')).toHaveValue('2000')
+  await expect(field(p, 'W')).toHaveValue('500')
+  await expect(screen(p).locator('h4 code')).toHaveText('SCR-004')
+  const again = await download(p)
+  expect(again.intent.screens[made.id].code).toBe('SCR-004')
+  expect(again.intent.seq.SCR).toBe(4)
+})
+
+test('undo, redo and a new branch never reissue a code, including after reload', async ({ page: p }) => {
+  const dup = async () => {
+    await pick(p, 'details')
+    await p.locator('.panel').getByRole('button', { name: 'Duplicate', exact: true }).click()
+    const data = await download(p)
+    const id = Object.keys(data.intent.screens).find(
+      (k) => !['explore', 'details', 'saved'].includes(k) && !data.intent.screens[k].deleted,
+    )
+    return { id, code: data.intent.screens[id].code, seq: data.intent.seq.SCR }
+  }
+  const first = await dup()
+  expect(first.code).toBe('SCR-004')
+  await btn(p, 'Undo').click()
+  await btn(p, 'Redo').click()
+  const redone = await download(p)
+  expect(redone.intent.screens[first.id].code).toBe('SCR-004')
+  await btn(p, 'Undo').click()
+  const second = await dup()
+  expect(second.id).not.toBe(first.id)
+  expect(second.code).toBe('SCR-005')
+  await btn(p, 'Undo').click()
+  await p.waitForTimeout(300)
+  await p.reload()
+  await expect(btn(p, 'Preview')).toBeVisible()
+  const third = await dup()
+  expect(third.code).toBe('SCR-006')
+})
+
+test('Escape commits nothing, routes are checked inline and hidden variant links stay visible', async ({
+  page: p,
+}) => {
+  const intent = {
+    schemaVersion: 1,
+    seq: { SCR: 2 },
+    screens: {
+      a: { code: 'SCR-001', route: '  /original  ', notes: '  Imported notes  ', variantOf: 'b' },
+      b: { code: 'SCR-002' },
+    },
+  }
+  await upload(p, sketch(intent, [frame('a'), frame('b', 350, { hidden: true })]))
+  await pick(p, 'a')
+  await expect(field(p, 'Variant of')).toHaveValue('b')
+  await expect(field(p, 'Variant of').locator('option:checked')).toHaveText('SCR-002 · b (hidden)')
+  await field(p, 'Route').fill('/draft')
+  await field(p, 'Route').press('Escape')
+  await screen(p).locator('textarea').fill('Draft')
+  await screen(p).locator('textarea').press('Escape')
+  await field(p, 'Route').focus()
+  await field(p, 'Route').blur()
+  await expect(btn(p, 'Undo')).toBeDisabled()
+  let data = await download(p)
+  expect(data.intent.screens.a).toMatchObject({
+    route: '  /original  ',
+    notes: '  Imported notes  ',
+    variantOf: 'b',
+  })
+  // The same rule as import refuses a route, with the reason shown inline.
+  await field(p, 'Route').fill('/a\tb')
+  await field(p, 'Route').press('Enter')
+  await expect(screen(p).getByRole('alert')).toContainText('control characters')
+  await expect(btn(p, 'Undo')).toBeDisabled()
+  await setField(p, 'Route', '/find?q=url(example)')
+  await expect(screen(p).getByRole('alert')).toHaveCount(0)
+  await field(p, 'Variant of').selectOption('')
+  data = await download(p)
+  expect(data.intent.screens.a.route).toBe('/find?q=url(example)')
+  expect(data.intent.screens.a.variantOf).toBeUndefined()
+  // What the inspector saved imports again.
+  await upload(p, { ...data, name: 'Again' })
+  await pick(p, 'a')
+  await expect(field(p, 'Route')).toHaveValue('/find?q=url(example)')
+})
+
+test('intent from a newer version is read-only and survives edits untouched', async ({ page: p }) => {
+  const future = {
+    schemaVersion: 2,
+    screens: { a: { code: 'SCR-011', recordField: 'retain' } },
+    nextField: ['retain'],
+  }
+  await upload(p, sketch(future))
+  await pick(p, 'a')
+  await expect(screen(p)).toContainText('newer version')
+  await expect(field(p, 'Route')).toHaveCount(0)
+  await setField(p, 'X', 40)
+  const data = await download(p)
+  expect(data.items.find((o) => o.id === 'a').x).toBe(40)
+  expect(data.intent).toEqual(future)
+})
+
+test('a title-only first edit stores the derived codes', async ({ page: p }) => {
+  await btn(p, 'Sketch menu').click()
+  await setField(p, 'Title', 'Trail Finder renamed')
+  const data = await download(p)
+  expect(data.name).toBe('Trail Finder renamed')
+  expect(Object.fromEntries(Object.entries(data.intent.screens).map(([k, s]) => [k, s.code]))).toEqual({
+    explore: 'SCR-001',
+    details: 'SCR-002',
+    saved: 'SCR-003',
+  })
+})

@@ -22,6 +22,12 @@ import {
   RELATIONS,
   variantChoices,
   schemaVersion,
+  canonicalProject,
+  raiseSeq,
+  isFutureIntent,
+  routeProblem,
+  limits,
+  variantCycles,
 } from '../src/intent.ts'
 import { validateProject } from '../src/io.js'
 
@@ -225,18 +231,33 @@ test('io validation accepts good intent and rejects hostile intent', () => {
   assert.ok(validateProject(base(items, emptyIntent())))
   assert.ok(validateProject(base(items, { version: 1 })))
   assert.ok(validateProject(base(items, {})))
-  assert.ok(validateProject(base(items, { ...good, screens: { a: { variantOf: 'b' }, b: {} } })))
+  assert.ok(
+    validateProject(base(items, { ...good, screens: { a: { variantOf: 'b' }, b: { deleted: true } } })),
+  )
+  // Routes and notes are plain text, so CSS-like words are allowed there only.
+  const words = { ...good, screens: { a: { route: '/find?q=url(example)', notes: 'javascript: url(x)' } } }
+  assert.equal(validateProject(base(items, words)).intent, words)
+  assert.ok(validateProject(base(items, { schemaVersion: 2, anything: { goes: [1, 2] } })))
   const bad = [
     'intent',
     [],
-    { schemaVersion: 2 },
+    { schemaVersion: 1001 },
+    { schemaVersion: 2, big: new Array(500001).fill(0) },
+    { ...good, extra: new Array(20001).fill(0) },
+    { ...good, 'bad key': 1 },
+    { ...good, screens: { missing: { code: 'SCR-009' } } },
+    { ...good, screens: { a: { variantOf: 'missing' } } },
+    { ...good, screens: { a: { code: 'SCR-001' }, b: { code: 'SCR-001', deleted: true } } },
+    { ...good, screens: { a: { route: '/a\tb' } } },
+    { ...good, screens: { a: { code: 'SCR-000' } } },
+    { ...good, components: [{ code: 'SCR-005' }] },
     { schemaVersion: '1' },
     { schemaVersion: -1 },
     { version: 3 },
     { ...good, groups: {} },
     { ...good, redactions: [7] },
     { ...good, screens: { a: { variantOf: 'a' } } },
-    { ...good, screens: { a: { variantOf: 'b' }, b: { variantOf: 'a' } } },
+    { ...good, screens: { a: { variantOf: 'b' }, b: { variantOf: 'a', deleted: true } } },
     { ...good, screens: { a: { breakpoint: 'watch' } } },
     { ...good, seq: { SCR: 1.5 } },
     { ...good, seq: { SCR: -1 } },
@@ -267,13 +288,16 @@ test('io validation accepts good intent and rejects hostile intent', () => {
   ]
   // Caught by the project-wide data check rather than the intent schema.
   const hostile = [
-    { ...good, screens: { a: { route: 'javascript:alert(1)' } } },
-    { ...good, screens: { a: { name: 'url(x)', route: 'url(https://x)' } } },
+    { ...good, screens: { a: { device: 'javascript:alert(1)' } } },
+    { ...good, screens: { a: { viewport: 'url(https://x)' } } },
+    { ...good, screens: { a: { route: { nested: 'x' } } } },
+    { schemaVersion: 2, theme: 'url(evil)' },
     { ...good, screens: { a: { deep: JSON.parse('['.repeat(25) + ']'.repeat(25)) } } },
     { ...good, screens: { a: { n: Infinity } } },
     { ...good, annotations: [{ code: 'ANN-001', style: 'url(evil)' }] },
   ]
-  for (const intent of bad) assert.equal(validIntent(intent), false, JSON.stringify(intent)?.slice(0, 80))
+  for (const intent of bad)
+    assert.equal(validIntent(intent, items), false, JSON.stringify(intent)?.slice(0, 80))
   for (const intent of [...bad, ...hostile])
     assert.throws(() => validateProject(base(items, intent)), /Invalid/, JSON.stringify(intent)?.slice(0, 80))
 })
@@ -281,12 +305,13 @@ test('io validation accepts good intent and rejects hostile intent', () => {
 test('emptyIntent reserves every collection and migrations chain from legacy data', () => {
   assert.deepEqual(emptyIntent(), {
     schemaVersion: 1,
-    seq: { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0 },
+    seq: { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0, CMP: 0 },
     screens: {},
     annotations: [],
     references: [],
     rules: {},
     revisions: [],
+    components: [],
     groups: [],
     redactions: [],
   })
@@ -391,33 +416,50 @@ test('edges lists all relation types and returns sorted deterministic edges', ()
   intent = setScreen(intent, 'a', { variantOf: 'b', breakpoint: 'mobile' })
   const p = base(items, intent)
   const all = edges(p)
+  const S = (id, code) => ({ kind: 'screen', id, code })
+  const edge = (type, a, b, data) => ({
+    type,
+    from: a.id,
+    fromKind: a.kind || 'layer',
+    ...(a.code ? { fromCode: a.code } : {}),
+    to: b.id,
+    toKind: b.kind || 'layer',
+    ...(b.code ? { toCode: b.code } : {}),
+    ...(data ? { data } : {}),
+  })
+  const A = S('a', 'SCR-002'),
+    B = S('b', 'SCR-001')
   assert.deepEqual(all, [
-    { type: 'contains', from: 'SCR-001', to: 'x' },
-    { type: 'contains', from: 'SCR-002', to: 'dead' },
-    { type: 'contains', from: 'SCR-002', to: 'y' },
-    { type: 'contains', from: 'SCR-002', to: 'z' },
-    { type: 'navigates_to', from: 'SCR-001', to: 'SCR-002', data: { items: ['x'], transitions: [] } },
-    {
-      type: 'navigates_to',
-      from: 'SCR-002',
-      to: 'SCR-001',
-      data: { items: ['y', 'z'], transitions: ['push'] },
-    },
-    { type: 'navigates_to', from: 'loose', to: 'SCR-002', data: { items: ['loose'], transitions: [] } },
-    { type: 'variant_of', from: 'SCR-002', to: 'SCR-001' },
+    edge('contains', A, { id: 'dead' }),
+    edge('contains', A, { id: 'y' }),
+    edge('contains', A, { id: 'z' }),
+    edge('contains', B, { id: 'x' }),
+    edge('navigates_to', { id: 'loose' }, A, { items: ['loose'], transitions: [] }),
+    edge('navigates_to', A, B, { items: ['y', 'z'], transitions: ['push'] }),
+    edge('navigates_to', B, A, { items: ['x'], transitions: [] }),
+    edge('variant_of', A, B),
   ])
   // Same input, shuffled item order: same output.
   const shuffled = base([...items].reverse(), intent)
   assert.deepEqual(edges(shuffled), all)
   assert.deepEqual(JSON.stringify(edges(p)), JSON.stringify(all))
-  assert.deepEqual(edges(p, { type: 'variant_of' }), [{ type: 'variant_of', from: 'SCR-002', to: 'SCR-001' }])
+  assert.deepEqual(edges(p, { type: 'variant_of' }), [edge('variant_of', A, B)])
   assert.deepEqual(
     edges(p, { type: 'navigates_to', from: 'a' }).map((e) => e.to),
-    ['SCR-001'],
+    ['b'],
   )
   assert.deepEqual(
-    edges(p, { type: 'navigates_to', to: 'SCR-002' }).map((e) => e.from),
-    ['SCR-001', 'loose'],
+    edges(p, { type: 'navigates_to', to: 'a' }).map((e) => e.fromKind + ':' + e.from),
+    ['layer:loose', 'screen:b'],
+  )
+  assert.deepEqual(
+    edges(p, { type: 'navigates_to', to: 'a', fromKind: 'screen' }).map((e) => e.from),
+    ['b'],
+  )
+  // Before codes are stored, order does not depend on canvas order either.
+  assert.deepEqual(
+    JSON.stringify(edges(base(items)).map(({ fromCode, toCode, ...e }) => e)),
+    JSON.stringify(edges(base([...items].reverse())).map(({ fromCode, toCode, ...e }) => e)),
   )
   for (const type of RELATIONS.filter((t) => !['contains', 'navigates_to', 'variant_of'].includes(t)))
     assert.deepEqual(edges(p, { type }), [], type)
@@ -445,4 +487,195 @@ test('variant links reject self links and cycles', () => {
     screens: { a: { variantOf: 'b' }, b: { variantOf: 'a' } },
   })
   assert.equal([looped.screens.a.variantOf, looped.screens.b.variantOf].filter(Boolean).length, 1)
+})
+
+test('undo never lets another frame reuse an issued code, even across reload', () => {
+  // Mirrors Editor.commit and Editor.travel: commits run ensureScreens, and
+  // travel restores a state with raiseSeq(ensureScreens(state), current seq).
+  const commit = (p, items) => ({ ...p, items, intent: ensureScreens({ ...p, items }) })
+  const travel = (restored, current) => ({
+    ...restored,
+    intent: raiseSeq(ensureScreens(restored), current.intent.seq),
+  })
+  const s0 = base([frame('a'), frame('b', 500)])
+  const s1 = commit(s0, [...s0.items, frame('x', 1000)])
+  const s2 = { ...s1, intent: setScreen(s1.intent, 'x', { route: '/x' }) }
+  assert.equal(s2.intent.screens.x.code, 'SCR-003')
+  const undone = travel(s0, s2)
+  assert.equal(undone.intent.seq.SCR, 3)
+  // Redo restores the frame with its own code and metadata.
+  const redone = travel(s2, undone)
+  assert.deepEqual(redone.intent.screens.x, s2.intent.screens.x)
+  // Branch after undo, with a reload in between.
+  const reloaded = canonicalProject(validateProject(JSON.parse(JSON.stringify(travel(s0, redone)))))
+  const branched = commit(reloaded, [...reloaded.items, frame('y', 1500)])
+  assert.equal(branched.intent.screens.y.code, 'SCR-004')
+  assert.equal(branched.intent.screens.x, undefined)
+  assert.equal(raiseSeq(branched.intent, { SCR: 1 }), branched.intent)
+})
+
+test('boundaries canonicalize partial v1 and repair what storage may hold', () => {
+  const items = [frame('a'), frame('b', 500)]
+  const partial = validateProject(
+    base(items, { schemaVersion: 1, seq: {}, screens: { a: { notes: 'Partial' } } }),
+  )
+  const p = canonicalProject(partial)
+  assert.ok(p.intent.screens.a.id)
+  assert.deepEqual(p.intent.seq, { SCR: 0, ANN: 0, REF: 0, RUL: 0, REV: 0, CMP: 0 })
+  assert.deepEqual(p.intent.components, [])
+  const coded = ensureScreens(p)
+  assert.deepEqual([coded.screens.a.code, coded.screens.b.code], ['SCR-001', 'SCR-002'])
+  assert.equal(coded.screens.a.notes, 'Partial')
+  validateProject({ ...p, intent: coded })
+  // Queries never throw on accepted partial input.
+  for (const intent of [{}, { schemaVersion: 1 }, { schemaVersion: 1, screens: {} }, { schemaVersion: 3 }])
+    for (const q of [targets, references, protects]) assert.deepEqual(q(base(items, intent), 'a'), [])
+  // A low counter rises to the highest code in use before anything is issued.
+  const low = canonicalProject(
+    validateProject(base(items, { schemaVersion: 1, screens: { a: { code: 'SCR-001' } } })),
+  )
+  assert.equal(low.intent.seq.SCR, 1)
+  assert.equal(ensureScreens(low).screens.b.code, 'SCR-002')
+  // Damaged stored data (duplicates, cycles, dangling links, stray keys) is repaired.
+  const damaged = base(items, {
+    schemaVersion: 1,
+    seq: { SCR: 1 },
+    screens: {
+      a: { code: 'SCR-001', variantOf: 'b' },
+      b: { code: 'SCR-001', variantOf: 'a' },
+      stray: { code: 'SCR-007', variantOf: 'gone' },
+    },
+  })
+  assert.throws(() => validateProject(structuredClone(damaged)), /Invalid/)
+  const fixed = canonicalProject(damaged)
+  assert.equal(fixed.intent.seq.SCR, 7)
+  assert.equal(fixed.intent.screens.b.code, undefined)
+  assert.equal(fixed.intent.screens.stray.deleted, true)
+  assert.equal(fixed.intent.screens.stray.variantOf, undefined)
+  assert.equal([fixed.intent.screens.a.variantOf, fixed.intent.screens.b.variantOf].filter(Boolean).length, 1)
+  assert.equal(ensureScreens(fixed).screens.b.code, 'SCR-008')
+  validateProject({ ...fixed, intent: ensureScreens(fixed) })
+  // Canonical input keeps its identity, so loading does not rewrite storage.
+  const clean = { ...fixed, intent: ensureScreens(fixed) }
+  assert.equal(canonicalProject(clean), clean)
+  assert.equal(canonicalProject(base(items)).intent, undefined)
+})
+
+test('newer schema intent passes through as opaque data and is never rewritten', () => {
+  const items = [frame('a')]
+  const future = {
+    schemaVersion: 2,
+    screens: { a: { code: 'SCR-011', future: 'retain me' } },
+    future: ['retain'],
+  }
+  const p = base(items, future)
+  assert.equal(isFutureIntent(future), true)
+  assert.equal(validateProject(p), p)
+  assert.equal(canonicalProject(p), p)
+  assert.equal(p.intent, future)
+  assert.deepEqual(edges(p, { type: 'contains' }), [])
+  assert.deepEqual(targets(p, 'a'), [])
+})
+
+test('routes are validated by one rule at edit and import time', () => {
+  assert.equal(routeProblem('/find?q=url(example)'), '')
+  assert.equal(routeProblem('javascript:void(0)'), '')
+  assert.match(routeProblem('/a\tb'), /control/)
+  assert.match(routeProblem('x'.repeat(201)), /200/)
+  let intent = ensureScreens(base([frame('a')]))
+  intent = setScreen(intent, 'a', { route: '/ok' })
+  assert.equal(setScreen(intent, 'a', { route: '/bad\nline' }).screens.a.route, '/ok')
+  const edited = setScreen(intent, 'a', { route: '/find?q=url(example)' })
+  // Whatever the inspector saves re-imports.
+  validateProject(JSON.parse(JSON.stringify(base([frame('a')], edited))))
+})
+
+test('capacity: tombstones compact, the counter is kept and overflow is explicit', () => {
+  const screens = {}
+  for (let i = 1; i <= limits.list; i++)
+    screens['old' + i] = { id: 'i' + i, code: 'SCR-' + String(i).padStart(3, '0'), deleted: true }
+  const intent = { ...emptyIntent(), seq: { ...emptyIntent().seq, SCR: limits.list }, screens }
+  intent.annotations = [{ code: 'ANN-001', target: 'old1' }]
+  const full = validateProject(base([], intent))
+  const next = ensureScreens({ ...full, items: [frame('new')] })
+  assert.equal(Object.keys(next.screens).length, limits.list)
+  assert.equal(next.screens.new.code, 'SCR-' + (limits.list + 1))
+  assert.equal(next.seq.SCR, limits.list + 1)
+  assert.ok(next.screens.old1, 'a tombstone referenced by an annotation is kept')
+  validateProject(base([frame('new')], next))
+  const maxed = { ...emptyIntent(), seq: { ...emptyIntent().seq, SCR: limits.seq } }
+  assert.throws(
+    () => ensureScreens(base([frame('a')], maxed)),
+    (e) => e.name === 'IntentCapacity',
+  )
+  assert.throws(
+    () => allocate(maxed, 'SCR'),
+    (e) => e.name === 'IntentCapacity',
+  )
+  assert.equal(ensureScreens(base([], maxed)), maxed)
+})
+
+test('extension fields are kept within budget and components are reserved', () => {
+  const items = [frame('a')]
+  const intent = { ...ensureScreens(base(items)), plugin: { note: 'kept' } }
+  intent.seq = { ...intent.seq, CMP: 2 }
+  intent.components = [{ id: 'c', code: 'CMP-002', name: 'Button' }]
+  const round = canonicalProject(validateProject(JSON.parse(JSON.stringify(base(items, intent)))))
+  assert.deepEqual(round.intent.plugin, { note: 'kept' })
+  assert.deepEqual(round.intent.components, intent.components)
+  assert.equal(round.intent.seq.CMP, 2)
+  assert.equal(allocate(round.intent, 'CMP')[0], 'CMP-003')
+  assert.equal(normalizeIntent({ schemaVersion: 1, extra: new Array(30000).fill(0) }).extra, undefined)
+})
+
+test('cycle checks and variant choices are linear on a 20,000-screen chain', () => {
+  const n = limits.list
+  const screens = {}
+  for (let i = 0; i < n; i++) screens['s' + i] = i + 1 < n ? { variantOf: 's' + (i + 1) } : {}
+  const intent = { ...emptyIntent(), screens }
+  const frames = Object.keys(screens).map((k) => frame(k))
+  let t = performance.now()
+  assert.equal(validIntent(intent), true)
+  assert.equal(variantCycles(screens).size, 0)
+  assert.equal(variantChoices(intent, frames, 's0').length, n - 1)
+  assert.equal(variantChoices(intent, frames, 's' + (n - 1)).length, 0)
+  assert.equal(normalizeIntent(intent).screens.s0.variantOf, 's1')
+  const ms = performance.now() - t
+  assert.ok(ms < 1000, 'took ' + ms + ' ms')
+  const looped = { ...screens, ['s' + (n - 1)]: { variantOf: 's0' } }
+  t = performance.now()
+  assert.equal(validIntent({ ...intent, screens: looped }), false)
+  assert.equal(variantCycles(looped).size, n)
+  assert.ok(performance.now() - t < 1000)
+})
+
+test('edges keep a layer whose ID equals a screen code apart from that screen', () => {
+  const items = [
+    frame('a'),
+    frame('b', 500),
+    { id: 'in-a', type: 'rect', x: 10, y: 10, w: 10, h: 10, link: 'b' },
+    { id: 'SCR-001', type: 'rect', x: 1000, y: 10, w: 10, h: 10, link: 'b' },
+  ]
+  const p = base(items, ensureScreens(base(items)))
+  const nav = edges(p, { type: 'navigates_to' })
+  assert.deepEqual(
+    nav.map((e) => [e.fromKind, e.from, e.fromCode, e.data.items]),
+    [
+      ['layer', 'SCR-001', undefined, ['SCR-001']],
+      ['screen', 'a', 'SCR-001', ['in-a']],
+    ],
+  )
+  assert.deepEqual(
+    edges(p, { type: 'navigates_to', from: 'a' }).map((e) => e.data.items),
+    [['in-a']],
+  )
+  const numeric = base([
+    frame(1),
+    frame(2, 500),
+    { id: 'inside', type: 'rect', x: 10, y: 10, w: 5, h: 5, link: '2' },
+  ])
+  assert.deepEqual(
+    edges(numeric, { type: 'navigates_to' }).map((e) => [e.from, e.to]),
+    [['1', '2']],
+  )
 })

@@ -37,10 +37,10 @@ Open the sketch title and choose **Image thumbnails** to jump to a photo. Unlock
 1. Select a frame and open **Style**. The **Screen** section shows the frame's permanent code, such as `SCR-002`. Codes are assigned when a frame is created, pasted or duplicated and are never reused, even after you delete the frame.
 2. Enter a screen name and route, then pick the platform, theme and breakpoint. Leave the name empty to use the frame name. The viewport and device come from the frame.
 3. To mark a responsive version, choose the main screen in **Variant of**. A screen cannot be a variant of itself or of its own variants.
-4. Add notes about intent, states or open questions. Each field you change is one undo step. Press Escape to discard the edit in a field.
+4. Add notes about intent, states or open questions. Each field you change is one undo step. Press Escape to discard the edit in a field. If a route can't be saved, the reason appears under the field.
 5. Switch to **Prototype** to see each screen's code next to its frame label.
 
-Screen details are saved with the sketch and included in the `.crackup` file. Sketches made before screen codes existed open normally. Their frames get codes in canvas order.
+Screen details are saved with the sketch and included in the `.crackup` file. Undo never frees a code: a frame made after an undo gets a new one. Sketches made before screen codes existed open normally, and their frames get codes in canvas order on the first edit. Screen details saved by a newer version of Crackup are kept as they are and shown read-only.
 
 ## Find a layer
 

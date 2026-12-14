@@ -1,4 +1,4 @@
-import { validIntent } from './intent.ts'
+import { validIntent, canonicalProject } from './intent.ts'
 const backupKey = 'crackup.projects.v1'
 const recoveryKey = 'crackup.pending.v1'
 let recovered
@@ -133,7 +133,14 @@ export async function loadProjects() {
   return (await loadLibrary())?.projects ?? null
 }
 
+// Storage is a boundary: stored intent is repaired to the canonical shape once,
+// here, so the editor can trust it. Unchanged projects keep their identity.
 export async function loadLibrary() {
+  const library = await readLibrary()
+  return library && { ...library, projects: library.projects.map(canonicalProject) }
+}
+
+async function readLibrary() {
   await pendingSave
   const saved = await libraryTransaction().catch(() => null)
   let backup
@@ -205,7 +212,7 @@ const reservedKeys = new Set([
 ])
 const fileLimit = 100 * 1024 * 1024
 // Shown only as React text or form values, never as attributes or CSS.
-const plainText = new Set(['text', 'name', 'src', 'notes'])
+const plainText = new Set(['text', 'name', 'src'])
 
 function requireValid(condition) {
   if (!condition) throw new Error('Invalid or unsupported Crackup project.')
@@ -276,7 +283,7 @@ export async function readProject(file) {
   } catch {
     throw new Error('This file is not a valid Crackup project.')
   }
-  return validateProject(project)
+  return canonicalProject(validateProject(project))
 }
 
 export function validateProject(project) {
@@ -302,8 +309,9 @@ export function validateProject(project) {
     if (count != null) requireValid(Number.isInteger(count) && count >= 0 && count <= 1000)
   }
   // Projects from before intent omit it. Newer schema versions are refused.
-  if (project.intent != null) requireValid(validIntent(project.intent))
-  checkData(project)
+  const { intent, ...rest } = project
+  checkData(rest)
+  if (intent != null) checkIntent(intent, project.items)
   const ids = new Set()
   for (const item of project.items) {
     requireValid(validId(item?.id) && !ids.has(String(item.id)) && itemTypes.has(item.type))
@@ -360,6 +368,24 @@ export function validateProject(project) {
     }
   }
   return project
+}
+
+// Same guards as checkData, except that screen routes and notes are plain text
+// shown only in form fields, so CSS-like words are allowed there and nowhere else.
+function checkIntent(intent, items) {
+  requireValid(validIntent(intent, items))
+  const { screens, ...rest } = intent
+  checkData(rest, 1)
+  if (screens && typeof screens === 'object' && !Array.isArray(screens)) {
+    for (const [key, screen] of Object.entries(screens)) {
+      requireValid(!reservedKeys.has(key))
+      if (screen && typeof screen === 'object' && !Array.isArray(screen)) {
+        const { route, notes, ...meta } = screen
+        for (const v of [route, notes]) requireValid(v == null || typeof v !== 'object')
+        checkData(meta, 3)
+      } else checkData(screen, 3)
+    }
+  } else checkData(screens, 2)
 }
 
 function normalizeFamily(name) {

@@ -56,7 +56,16 @@ import { PadPairing } from './padHost'
 import { PencilTest } from './PencilTest'
 import { elements } from './catalog'
 import { kits } from './kits'
-import { screenInfo, setScreen, variantChoices, platforms, themes, breakpoints, limits } from './intent.ts'
+import {
+  screenInfo,
+  setScreen,
+  variantChoices,
+  routeProblem,
+  platforms,
+  themes,
+  breakpoints,
+  limits,
+} from './intent.ts'
 import { devices } from './devices'
 export { devices }
 import { sets } from './sets'
@@ -119,7 +128,11 @@ function Row({ children, icon: Icon, onClick, active, disabled, index }) {
     </Button>
   )
 }
-function Field({ label, value, change, type = 'number', min = 0, max = 1e5, empty = false, limit }) {
+// Escape cancels without committing. Blur commits only when the raw text
+// differs from the stored value, so untouched values are never re-trimmed.
+// `check` returns a reason to refuse a value, shown inline with the field.
+function Field({ label, value, change, type = 'number', min = 0, max = 1e5, empty = false, limit, check }) {
+  const [problem, setProblem] = useState('')
   if (type === 'color')
     return (
       <label>
@@ -128,26 +141,42 @@ function Field({ label, value, change, type = 'number', min = 0, max = 1e5, empt
       </label>
     )
   return (
-    <label>
-      {label}
-      <input
-        key={String(value)}
-        type={type}
-        defaultValue={value}
-        min={min}
-        max={max}
-        maxLength={limit}
-        onKeyDown={(e) => {
-          // Escape discards the edit. A second Escape on the canvas closes the panel.
-          if (e.key === 'Escape') e.target.value = value
-          if (e.key === 'Enter' || e.key === 'Escape') e.target.blur()
-        }}
-        onBlur={(e) => {
-          let v = type === 'number' ? clamp(+e.target.value, min, max) : e.target.value.trim()
-          if ((empty || v !== '') && v !== value) change(v)
-        }}
-      />
-    </label>
+    <>
+      <label>
+        {label}
+        <input
+          key={String(value)}
+          type={type}
+          defaultValue={value}
+          min={min}
+          max={max}
+          maxLength={limit}
+          aria-invalid={problem ? true : undefined}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.target.dataset.cancel = '1'
+              e.target.value = value
+              setProblem('')
+            }
+            if (e.key === 'Enter' || e.key === 'Escape') e.target.blur()
+          }}
+          onBlur={(e) => {
+            const raw = e.target.value
+            if (e.target.dataset.cancel) return delete e.target.dataset.cancel
+            if (raw === String(value)) return setProblem('')
+            let v = type === 'number' ? clamp(+raw, min, max) : raw.trim()
+            const reason = check?.(v) || ''
+            setProblem(reason)
+            if (!reason && (empty || v !== '') && v !== value) change(v)
+          }}
+        />
+      </label>
+      {problem && (
+        <small className="field-problem" role="alert">
+          {problem}
+        </small>
+      )}
+    </>
   )
 }
 function Pick({ label, values, value, change, labels }) {
@@ -716,19 +745,52 @@ function LayerList({ E: e }) {
 const platformNames = { web: 'Web', ios: 'iOS', android: 'Android', desktop: 'Desktop', other: 'Other' }
 // Screen metadata lives in project.intent, keyed by frame ID. Each field commit is one undo entry.
 function Screen({ E: e, frame }) {
+  const screens = e.intent?.screens
+  // Linear in screens. Memoized so typing elsewhere in the panel stays cheap.
+  const choices = useMemo(
+    () => (e.intent ? variantChoices(e.intent, e.frames, frame.id) : []),
+    [screens, e.frames, frame.id],
+  )
+  if (e.future)
+    return (
+      <section className="screen-meta" aria-label="Screen">
+        <h4>Screen</h4>
+        <p>
+          A newer version of Crackup saved this sketch's screen details. They are kept as they are and
+          are read-only here.
+        </p>
+      </section>
+    )
   if (!e.intent) return null
   const s = screenInfo(e.intent, frame)
   const set = (k) => (v) => e.commit({ intent: setScreen(e.intent, frame.id, { [k]: v }) })
-  const choices = variantChoices(e.intent, e.frames, frame.id)
   const label = (f) => screenInfo(e.intent, f).code + ' · ' + screenInfo(e.intent, f).name
-  const variant = choices.some((f) => String(f.id) === s.variantOf) ? s.variantOf : ''
+  const options = [['', 'None'], ...choices.map((f) => [String(f.id), label(f)])]
+  // Keep a current link visible even when its target is hidden or gone, so it
+  // is never shown as cleared. Choosing None clears it.
+  if (s.variantOf && !choices.some((f) => String(f.id) === s.variantOf)) {
+    const target = e.items.find((o) => o.type === 'frame' && String(o.id) === s.variantOf)
+    const code = screens[s.variantOf]?.code || s.variantOf
+    options.push([
+      s.variantOf,
+      target ? label(target) + (target.hidden ? ' (hidden)' : ' (unavailable)') : code + ' (deleted)',
+    ])
+  }
   return (
     <section className="screen-meta" aria-label="Screen">
       <h4>
         Screen <code>{s.code}</code>
       </h4>
       <Field label="Screen name" type="text" empty limit={limits.text} value={s.name} change={set('name')} />
-      <Field label="Route" type="text" empty limit={limits.text} value={s.route} change={set('route')} />
+      <Field
+        label="Route"
+        type="text"
+        empty
+        limit={limits.text}
+        value={s.route}
+        check={routeProblem}
+        change={set('route')}
+      />
       <Pick
         label="Platform"
         values={platforms}
@@ -752,9 +814,9 @@ function Screen({ E: e, frame }) {
       />
       <Pick
         label="Variant of"
-        values={['', ...choices.map((f) => String(f.id))]}
-        labels={Object.fromEntries([['', 'None'], ...choices.map((f) => [String(f.id), label(f)])])}
-        value={variant}
+        values={options.map(([v]) => v)}
+        labels={Object.fromEntries(options)}
+        value={s.variantOf}
         change={set('variantOf')}
       />
       <p>
@@ -771,12 +833,14 @@ function Screen({ E: e, frame }) {
           placeholder="Intent, states, open questions"
           onKeyDown={(ev) => {
             if (ev.key !== 'Escape') return
+            ev.target.dataset.cancel = '1'
             ev.target.value = s.notes
             ev.target.blur()
           }}
           onBlur={(ev) => {
-            const v = ev.target.value.trim()
-            if (v !== s.notes) set('notes')(v)
+            if (ev.target.dataset.cancel) return delete ev.target.dataset.cancel
+            const raw = ev.target.value
+            if (raw !== s.notes && raw.trim() !== s.notes) set('notes')(raw.trim())
           }}
         />
       </label>

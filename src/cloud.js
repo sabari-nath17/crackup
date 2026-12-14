@@ -1,4 +1,5 @@
 import { validateProject } from './io.js'
+import { canonicalProject } from './intent.ts'
 import { uid } from './model.js'
 
 const encoder = new TextEncoder()
@@ -71,7 +72,8 @@ async function unseal(data, key) {
     }
     chunks.push(value)
   }
-  return validate(JSON.parse(await new Blob(chunks).text()))
+  // Unsealing is a boundary: repair supported intent once, as storage loads do.
+  return validate(JSON.parse(await new Blob(chunks).text())).map(canonicalProject)
 }
 
 export async function exchange({ code, revision }, method, projects) {

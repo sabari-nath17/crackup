@@ -1146,3 +1146,7 @@ body:has(script[data-nf-variant='public']) {
   font-weight: 400;
   font-size: 13px;
 }
+.panel .field-problem {
+  margin: -4px 0 6px;
+  color: #c0264d;
+}

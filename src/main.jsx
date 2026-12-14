@@ -22,7 +22,7 @@ import {
 import { Scene, Scenery, Item, lines, FontProvider, Layout, InkLayer, ordered } from './art'
 import { Header, Toolbar, Overlays, Preview, Connections, Selection } from './ui'
 import { Panel } from './panels'
-import { ensureScreens } from './intent.ts'
+import { ensureScreens, isFutureIntent, isCanonical, normalizeIntent, raiseSeq } from './intent.ts'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
 import '@fontsource/patrick-hand/latin.css'
@@ -214,8 +214,17 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     ),
     first = selected[0],
     frames = useMemo(() => items.filter((o) => o.type === 'frame' && !o.hidden), [items]),
-    // Older projects get codes on their next edit. Until then they are derived.
-    intent = useMemo(() => (guest ? null : ensureScreens(project)), [project.intent, items])
+    // Intent from a newer build stays opaque and read-only. Older projects get
+    // codes on their next edit. Until then they are derived.
+    future = isFutureIntent(project.intent),
+    intent = useMemo(() => {
+      if (guest || future) return null
+      try {
+        return ensureScreens(project)
+      } catch {
+        return isCanonical(project.intent) ? project.intent : normalizeIntent(project.intent, items)
+      }
+    }, [project.intent, items])
   const camera = useCamera(canvas, cam, setCam, settings.step, locked, !!editor)
   camera.live.preview = guest?.send
   const world = (p) => {
@@ -271,15 +280,19 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
   }
   function commit(changes) {
     if (guest) return guest.queue.commit(changes, items)
+    const next = { ...project, ...changes, updated: Date.now() }
+    // Every edit reconciles intent in the same undo entry: new, pasted and
+    // duplicated frames get codes, and a first edit of any kind stores them.
+    // Opening a sketch never writes, so an untouched sample stays in sync.
+    if (intent)
+      try {
+        next.intent = ensureScreens({ ...next, intent: changes.intent || intent })
+      } catch (error) {
+        return notify(error.message)
+      }
     history.past.push(project)
     if (history.past.length > 100) history.past.shift()
     history.future = []
-    const next = { ...project, ...changes, updated: Date.now() }
-    // New, pasted or duplicated frames get screen codes in the same undo entry.
-    // Opening a sketch never writes, so an untouched sample stays in sync. Codes
-    // shown before the first edit come from the previous state, so they hold.
-    if (changes.items || changes.intent)
-      next.intent = ensureScreens({ ...next, intent: changes.intent || intent || project.intent })
     save(next)
   }
   function travel(from, to) {
@@ -289,7 +302,16 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     } else {
       if (!from.length) return
       to.push(project)
-      save({ ...from.pop(), settings, updated: Date.now() })
+      const next = { ...from.pop(), settings, updated: Date.now() }
+      // The code counter is not undoable: a restored state keeps its own frames'
+      // codes, but codes issued on the branch being left are never reissued.
+      if (intent && !isFutureIntent(next.intent))
+        try {
+          next.intent = raiseSeq(ensureScreens(next), intent.seq)
+        } catch {
+          // A state that cannot be coded is restored as it was.
+        }
+      save(next)
     }
     select([])
     target(null)
@@ -649,6 +671,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     project,
     frames,
     intent,
+    future,
     settings,
     prefs,
     patch,
