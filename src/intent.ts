@@ -45,6 +45,8 @@ export const actions = [
 export const priorities = ['low', 'normal', 'high'] as const
 export const statuses = ['open', 'in_review', 'approved', 'reopened'] as const
 export const scopes = ['visual', 'layout', 'logic', 'accessibility'] as const
+// M12: Guest review statuses
+export const reviewStatuses = ['approved', 'request_changes'] as const
 // Suggested property chips. Custom properties match propertyPattern.
 export const properties = [
   'layout',
@@ -148,6 +150,7 @@ export type LinkScope = (typeof linkScopes)[number]
 export type RuleLevel = (typeof ruleLevels)[number]
 export type RuleCategory = (typeof ruleCategories)[number]
 export type RuleStatus = (typeof ruleStatuses)[number]
+export type ReviewStatus = (typeof reviewStatuses)[number]
 /** A design decision. `scope.target` is '' at project level, a group ID, a
  * frame ID (screen), an annotation ID (region) or a reserved component,
  * instance or state ID. Negative rules (category `negative`) carry free text in
@@ -209,6 +212,17 @@ export interface Link {
   adopt: Trait[]
   note?: string
   scope: LinkScope
+}
+/** M12: A guest review comment and approval on an annotation. Stored in
+ * intent.reviews. Guests can only mutate reviews, nothing else. */
+export interface Review {
+  id: string
+  annotation: string
+  guest: string
+  status: ReviewStatus
+  comment?: string
+  created: number
+  updated: number
 }
 export type Id = string | number
 
@@ -273,6 +287,7 @@ export interface Intent {
   components: Entity[]
   groups: Group[]
   redactions: Entity[]
+  reviews: Review[] // M12: guest review comments and approvals
   // v1 extension fields are kept within limits.extra.
   [extension: string]: unknown
 }
@@ -343,7 +358,7 @@ export type NPoint = [number, number]
 type Raw = Record<string, unknown>
 type End = { kind: EndpointKind; id: string; code?: string }
 const entityLists = { revisions: 'REV', components: 'CMP' } as const
-const plainLists = ['redactions'] as const
+const plainLists = ['redactions', 'reviews'] as const // M12: reviews added
 const known = new Set([
   'schemaVersion',
   'seq',
@@ -370,6 +385,7 @@ export const emptyIntent = (): Intent => ({
   components: [],
   groups: [],
   redactions: [],
+  reviews: [], // M12
 })
 
 const plain = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -474,7 +490,8 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   const A = list(m.annotations),
     R = list(m.references),
     G = list(m.groups),
-    L = list(m.links)
+    L = list(m.links),
+    REV = list(m.reviews) // M12
   const rules = plain(m.rules)
     ? (Object.entries(m.rules)
         .slice(0, limits.list)
@@ -484,6 +501,8 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   if (n.annotations.length !== A.length) return lost('ANN')
   if (n.references.length !== R.length) return lost('REF')
   if (n.groups.length !== G.length) return lost()
+  if (n.links.length !== L.length) return 'lossy' // M12: moved up to be with other lists
+  if (n.reviews.length !== REV.length) return lost() // M12
   if (Object.keys(n.rules).length !== rules.length) return lost('RUL')
   for (const [k, sc] of Object.entries(screens).slice(0, limits.list))
     if (validKey(k) && plain(sc) && !n.screens[k]) return lost('SCR')
@@ -491,15 +510,18 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   const aIds = counts(A.map((o) => o.id)),
     rIds = counts(R.map((o) => o.id)),
     gIds = counts(G.map((o) => o.id)),
+    revIds = counts(REV.map((o) => o.id)), // M12
     ruleIds = counts(rules.map(([k, r]) => (validKey(r.id) ? r.id : k)))
   const unique = (c: Map<string, number>, id: unknown) => validKey(id) && c.get(id) === 1
   const kept = (raw: Raw[], out: { id: string }[], c: Map<string, number>) =>
     raw.every((o, i) => !unique(c, o.id) || out[i].id === o.id)
-  if (!kept(A, n.annotations, aIds) || !kept(R, n.references, rIds) || !kept(G, n.groups, gIds)) return 'lossy'
+  if (!kept(A, n.annotations, aIds) || !kept(R, n.references, rIds) || !kept(G, n.groups, gIds) || !kept(REV, n.reviews, revIds)) return 'lossy' // M12: added reviews
   for (const id of ruleIds.keys()) if (ruleIds.get(id) === 1 && !n.rules[id]) return 'lossy'
   // Every relationship that pointed at something still points at the same thing.
   for (const [i, a] of A.entries()) if (validKey(a.screen) && n.annotations[i].screen !== a.screen) return 'lossy'
   for (const [i, r] of R.entries()) if (validKey(r.item) && n.references[i].item !== r.item) return 'lossy'
+  // M12: Review relationships to annotations must be preserved
+  for (const [i, rev] of REV.entries()) if (validKey(rev.annotation) && n.reviews[i].annotation !== rev.annotation) return 'lossy'
   for (const [i, g] of G.entries())
     if (Array.isArray(g.screens)) {
       const has = new Set(n.groups[i].screens)
@@ -508,7 +530,6 @@ export function preserves(m: Raw, n: Intent, items?: Item[]): OpaqueReason {
   for (const [k, sc] of Object.entries(screens))
     if (plain(sc) && validKey(k) && isScreen(sc.variantOf) && n.screens[k]?.variantOf !== sc.variantOf) return 'lossy'
   // Links are records too: each one is kept, under its ID, with the same reference and target.
-  if (n.links.length !== L.length) return 'lossy'
   const lIds = counts(L.map((o) => o.id))
   const byId = new Map(n.links.map((l) => [l.id, l]))
   const live = new Set(n.links.map(linkKey))
@@ -976,9 +997,33 @@ export function cleanGroup(o: Raw): Group {
     screens: Array.isArray(o.screens) ? uniq(o.screens.filter(validKey)).slice(0, limits.list) : [],
   }
 }
+// M12: Canonical review fields
+export function cleanReview(o: Raw): Review {
+  return {
+    id: validKey(o.id) ? o.id : uid(),
+    annotation: validKey(o.annotation) ? o.annotation : '',
+    guest: text(o.guest, limits.text) ?? 'Guest',
+    status: has(reviewStatuses, o.status) ? o.status : 'approved',
+    comment: text(o.comment, limits.notes),
+    created: finiteTime(o.created),
+    updated: finiteTime(o.updated),
+  }
+}
 const linkKey = (l: Link) => l.ref + '\n' + l.target.kind + '\n' + l.target.id
 const byLink = (a: Link, b: Link) =>
   a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : linkKey(a) < linkKey(b) ? -1 : linkKey(a) > linkKey(b) ? 1 : 0
+// M12: Review validation
+function reviewOk(o: Raw) {
+  return (
+    (o.id == null || validKey(o.id)) &&
+    (o.annotation == null || validKey(o.annotation)) &&
+    (o.guest == null || (typeof o.guest === 'string' && o.guest.length <= limits.text)) &&
+    (o.status == null || has(reviewStatuses, o.status)) &&
+    (o.comment == null || (typeof o.comment === 'string' && o.comment.length <= limits.notes)) &&
+    (o.created == null || typeof o.created === 'number') &&
+    (o.updated == null || typeof o.updated === 'number')
+  )
+}
 
 /** Clamp any [x, y, w, h] to the unit square. Non-finite or missing values
  * become 0. Negative sizes become 0 (a pin). Missing regions cover the screen. */
@@ -1218,7 +1263,16 @@ export function normalizeIntent(raw: unknown, items?: Item[]): Intent {
           return c ? ({ ...o, code: c } as Entity) : strip(o)
         })
   }
-  for (const k of plainLists) {
+  // M12: Canonicalize reviews with IDs assigned
+  if (Array.isArray(src.reviews)) {
+    const raw = src.reviews.filter(plain).slice(0, limits.list) as Raw[]
+    const ids = assignIds(
+      raw.map((o) => o.id),
+      'review',
+    )
+    for (const [n, o] of raw.entries()) out.reviews.push(cleanReview({ ...o, id: ids[n] }))
+  }
+  for (const k of plainLists.filter(k => k !== 'reviews')) { // M12: reviews handled above
     const list = src[k]
     if (Array.isArray(list)) out[k] = list.filter(plain).slice(0, limits.list) as Entity[]
   }
@@ -1341,9 +1395,18 @@ export function validIntent(raw: unknown, items?: Item[]): boolean {
     } else if (!Array.isArray(list) || list.length > limits.list) return false
     else for (const o of list) if (!plain(o) || !linkOk(o)) return false
   }
+  // M12: Validate reviews separately before the generic plainLists loop
+  if (raw.reviews != null) {
+    const list = raw.reviews
+    if (!Array.isArray(list) || list.length > limits.list) return false
+    for (const o of list) {
+      if (!plain(o) || !str(o.id, limits.id)) return false
+      if (!reviewOk(o)) return false
+    }
+  }
   const lists: [string, Kind | null][] = [
     ...(Object.entries(entityLists) as [string, Kind][]),
-    ...plainLists.map((k): [string, null] => [k, null]),
+    ...plainLists.filter(k => k !== 'reviews').map((k): [string, null] => [k, null]), // M12: reviews validated above
   ]
   for (const [k, kind] of lists) {
     const list = raw[k]
