@@ -464,6 +464,20 @@ The criterion kinds, in file order, are `required`, `preserve`, `reference`, `ru
 
 **For M8 (MCP).** Serve `compile()` output unchanged. Issue `target` IDs are internal, so expose codes only.
 
+## Milestone 6 contract
+
+**Schema.** `intent.redactions` is a typed list, no version bump: `{ id, code, screen, region, style, created, updated }`. `screen` is a frame ID, `region` a normalized `[x, y, w, h]` clamped to the frame (the same space as annotation regions), `style` is `blur` or `solid`, `code` is `RED-###` and is never reused (`nextRedactionNumber`). `cleanRedaction`, `validIntent` (`redactionOk` from v4), `preserves` (count, IDs kept, `screen` kept) and `reservedUpgrade` (pre-v4 loose records stay opaque unless cleaning loses nothing) cover it. **Integrator:** `redactions` was a loose budget filler in five test files; they now use `revisions`. M7 will type `revisions`, so move the filler again (any untyped reserved list, or a test-only extension).
+
+**Where masks are baked.** One pixel function, `redactRGBA` in `src/redact.ts`. Solid is opaque black. Blur replaces each block of the mask with its average colour, using only pixels inside the mask, with blocks of at least 12 px, a fifth of the mask's short side and 1/80 of the long side, and ends opaque. Regions round outward. Paths:
+- `renderScreen` (`src/screenRender.ts`) composes a frame's raster layers in the frame's own axes (box, crop, rotation), runs `redactRGBA` on the pixels, then draws annotation outlines and badges (codes only) over the result. The handover ZIP, the PDF brief and the panel preview use it. M8 `get_screen` should call it.
+- The Export panel's PNG, ZIP and PDF all rasterize the export SVG. `MaskExport` in `src/redactions.jsx` is rendered inside that SVG after the scene, always, whatever the overlay toggle says: solid masks are black rectangles, blur masks are a second copy of the scene, heavily blurred and clipped to the mask.
+- Not covered by design: the `.crackup` file and cloud sync carry the screenshots unmasked. A duplicated screen copies its masks (`cloneAnnotations`).
+
+**Package.** `planPackage` (pure) lists files, `buildPackage(project, result, options, raster?)` builds the ZIP, `buildBrief` the PDF. Both throw unless `result.ready` and the intent is writable. Paths come from `SCR-###` and `REF-###` codes that match `safeCode`, never from names. `unredacted: true` is the only way to lift masks, from `-original.png` only, and is marked in the README. The ZIP is deterministic (fixed timestamps). `components/` is an empty folder for M9. The injectable `Rasterizer` lets Node tests run without a canvas.
+
+**Limits.** Ink, shapes and text drawn on a frame are not in the handover images, only its raster layers. A mask is anchored to the frame, so moving the screenshot inside the frame, or replacing it with another aspect ratio, moves the content away from the mask (the alignment warning covers replace).
+
+**Tool.** `x` or the Redact button. Dragging from a frame draws, `data-mask` outlines and `data-mask-handle` corners move and resize. State: `E.mask`, `selectMask`, `addMask`, `editMask`, `deleteMask`, `jumpMask`, `showMasks` (`settings.masks`), `maskStyle` (`settings.maskStyle`).
 ## Milestone 7 contract
 
 **Schema.** No version bump. Revisions use the reserved `intent.revisions` list; reviews add one new top-level list, `intent.verifications`. Annotation `status` gains `needs_adjustment`. Both lists are cleaned by `normalizeIntent`, checked by `validIntent`, counted by `isCanonical` and kept whole by `preserves`.
@@ -518,7 +532,7 @@ Each milestone runs as one Orca worker in this worktree, in order. The coordinat
 | 3 | Done | db65d27, 8564e1a, 3fa5280, a51a106 |
 | 4 | Done | a814cc5, 995d579, 1df570b, c87a115, e58996c |
 | 5 | Done | 594dd63, b125d0f (7ff33a0) |
-| 6 | Planned | |
+| 6 | Done, awaiting review (finished after a first worker left the Redact tool and the export audit open) | 2589df3, 164edc0 |
 | 7 | Done (finished and verified in worktree m7-review, branch sabari-nath17/m7-review) | 2b556d3, 0d27291, 7571589, 8514251 |
 | 8 | Done, awaiting review | see worker report |
 | 9 | Planned. Component and state link-target editing deferred from M3. | |

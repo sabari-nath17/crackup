@@ -99,7 +99,15 @@ Rules and groups save with the sketch, in `.crackup` files and in cloud sync. If
 
    Strict annotations become required criteria. Preserve regions become "Do not modify" items. Design rules and things to avoid become checks.
 
-The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. Packaging as a ZIP with images and redaction comes with Handover.
+The same sketch always compiles to the same bytes. Codes such as `SCR-001`, `ANN-004` and `REF-002` read the same on the canvas and in all three files. Compiling never changes the sketch. Large sketches compile in the background. While a newer compile is running, the previous output is marked out of date and can't be copied. 
+
+### Hide private areas and hand over a package
+
+1. Choose the **Redact** tool (the crossed-eye button, or press **X**) and drag over a screen. The style bar picks **Blur** or **Solid** for new masks. A tap adds nothing. Masks show on the canvas as a labelled overlay (`RED-001`). Hide the overlay with **Hide overlay**, or in **Sketch menu → Redactions**. That panel also lists every mask, changes its style, jumps to it and deletes it.
+2. Select a mask by its outline or badge to move it, or drag a corner handle to resize it. Every change is one undo step.
+3. A mask belongs to its screen, so it follows the screen when you move, resize, rotate or duplicate it. Cropping or replacing the screenshot leaves the mask on the same part of the screen, so check it after replacing a screenshot.
+4. In **Compile**, the **Handover package** section shows the files that will be included, with a checkbox for each, and a redaction check. The check lists every screen with masks and previews the baked image. **Download ZIP** builds `README.md`, `instructions.md`, `intent.json`, `design-tokens.json`, `acceptance-criteria.md`, `screens/SCR-001-original.png`, `screens/SCR-001-annotated.png`, `references/REF-001.png` and an empty `components/`. **Copy Markdown** copies the instructions and criteria. **PDF brief** writes the instructions and each annotated screen.
+5. Every image that leaves the app has its masks baked in, at the screenshot's own resolution: the ZIP, the PDF brief, and the Export panel's PNG, ZIP and PDF. Blur is a coarse mosaic that cannot be reversed. Solid is opaque black. The ZIP and PDF brief work only when the panel says **Ready to hand over**. File names come from codes only, never from names or notes. The only way to get an unredacted file is the **Internal copy** checkbox. It is off for every export, applies to the `-original.png` files only, and is marked in the README. The `.crackup` project file always holds the full, unmasked screenshots, so keep it private. Ink and shapes drawn on a screen are not part of the handover images, only the screenshot and the annotation outlines.
 
 ### Connect an AI agent directly via MCP
 

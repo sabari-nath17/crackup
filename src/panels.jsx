@@ -83,6 +83,7 @@ import {
   cropOf,
 } from './intent.ts'
 import { label as enumLabel, noteColor, noteNumber } from './annotations'
+import { MaskPanel } from './redactions' // M6
 import { devices } from './devices'
 import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from './refs'
 import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryPanel'
@@ -1669,6 +1670,7 @@ export function Panel({ E: e }) {
     compile: 'Compile',
     review: 'Implementation Review',
     agent: 'Agent report',
+    masks: 'Redactions', // M6
   }
   return (
     <aside
@@ -1726,6 +1728,9 @@ export function Panel({ E: e }) {
               <>
                 <Row icon={MessageSquare} onClick={() => go('annotations')}>
                   Annotations
+                </Row>
+                <Row icon={EyeOff} onClick={() => go('masks')}>
+                  Redactions
                 </Row>
                 <Row icon={Link} onClick={() => go('references')}>
                   References
@@ -1928,6 +1933,7 @@ export function Panel({ E: e }) {
         {k === 'layers' && <LayerList E={e} />}
         {k === 'annotation' && <NoteInspector E={e} />}
         {k === 'annotations' && <NotesPanel E={e} />}
+        {k === 'masks' && <MaskPanel E={e} />}
         {k === 'memory' && <MemoryPanel E={e} />}
         {k === 'compile' && (
           <Suspense fallback={<p className="compile-note">Loading the compiler…</p>}>

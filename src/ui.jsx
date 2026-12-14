@@ -45,10 +45,12 @@ import {
   Unplug,
   PenLine,
   MessageSquarePlus,
+  EyeOff,
 } from 'lucide-react'
 import { center, box, purple, inFrame, penTools } from './model'
 import { Scene } from './art'
 import { visibleBox, markReference } from './intent.ts'
+import { MaskBar } from './redactions' // M6
 const InsideBar = React.createContext(false)
 export function B({ name, icon: Icon, onClick, active, children, className = '', ...rest }) {
   const Control = React.useContext(InsideBar) ? ToolbarButton : Button
@@ -211,6 +213,7 @@ export function Toolbar({ E: e }) {
         {tool('Text', 'text', Type)}
         <B name="Insert image" icon={Image} onClick={() => e.act('image')} />
         {!e.guest && tool('Annotate', 'annotate', MessageSquarePlus)}
+        {!e.guest && tool('Redact', 'redact', EyeOff) /* M6 */}
         <ToolbarSeparator />
         <B name="Colors" onClick={toggle(e, 'colors')}>
           <span className="swatch" style={{ background: e.color }} />
@@ -285,6 +288,7 @@ export function Overlays({ E: e }) {
           <SlidersHorizontal size={16} />
         </button>
       )}
+      {e.tool === 'redact' && !e.panel && <MaskBar E={e} />}
       {hint && (
         <button
           className="hint float"
