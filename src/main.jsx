@@ -51,6 +51,7 @@ import {
 } from './intent.ts'
 import { NoteLayer, ActionBar } from './annotations'
 import { RefLayer, LinkBar, ScreenHalos } from './refs'
+import { ComponentLayer } from './components/ComponentLayer' // M9
 import { linkIndex, focusSet } from './references.ts'
 import '@fontsource-variable/caveat'
 import '@fontsource-variable/inter'
@@ -445,7 +446,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
     setDraft(null)
     setLinkDraft(null)
     target(null)
-    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile'].includes(panel)) setPanel(null)
+    if (!['layers', 'annotations', 'references', 'memory', 'rule', 'compile', 'components'].includes(panel)) setPanel(null)
   }
   const undo = () => travel(history.past, history.future),
     redo = () => travel(history.future, history.past)
@@ -1481,6 +1482,7 @@ function Editor({ project, save, notify, back, initialPanel = null, guest, remot
               <NoteLayer E={E} display={display} ghost={ghost} />
               <RefLayer E={E} display={display} />
               <ScreenHalos E={E} display={display} />
+              <ComponentLayer E={E} display={display} />
               <Connections E={E} display={display} />
               <Selection E={E} display={display} />
               <g pointerEvents="none">

@@ -14,6 +14,7 @@ import {
   canonicalIntent,
   normalizeIntent,
   opaqueReason,
+  parseStateId,
   ownership,
   ruleChain,
   ruleConflicts,
@@ -34,6 +35,7 @@ import {
   type Rule,
 } from './intent.ts'
 import { describeLink, linkConflicts } from './references.ts'
+import { buildComponents, componentSchemaName, type SpecComponent } from './components/spec.ts' // M9
 import { isRaster } from './safeData.js'
 
 export const modes = ['quick', 'screen', 'component', 'project', 'responsive', 'motion', 'revision', 'rules'] as const
@@ -63,6 +65,8 @@ export interface CompileOptions {
   annotations?: string[]
   /** Frame IDs for screen and responsive modes, or to narrow revision mode. */
   screens?: string[]
+  /** M9: component IDs for component and motion modes. None means every component. */
+  components?: string[]
   /** Epoch milliseconds. Only then does the output carry a timestamp. */
   now?: number
   /** Keys of warnings the user has acknowledged. */
@@ -91,7 +95,8 @@ export interface CompileResult {
   errors: Issue[]
   warnings: Issue[]
   intent: Spec
-  files: { 'intent.json': string; 'instructions.md': string; 'acceptance-criteria.md': string }
+  /** M9: component and motion modes, and project mode when the sketch has components, add `components/<CMP-code>.spec.json` entries. */
+  files: { 'intent.json': string; 'instructions.md': string; 'acceptance-criteria.md': string } & Record<string, string>
 }
 export interface Spec {
   schema: string
@@ -106,6 +111,8 @@ export interface Spec {
   responsive: { base: string; screens: { screenId: string; breakpoint: string; viewport: string; platform: string }[] }[]
   preserve: SpecPreserve[]
   acceptanceCriteria: { id: string; source: string; kind: string; text: string }[]
+  /** M9: present only when the mode carries components. */
+  components?: SpecComponent[]
   issues: { code: string; severity: Severity; refs: string[]; message: string; acknowledged: boolean }[]
 }
 interface SpecScreen {
@@ -429,13 +436,13 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
   if (mode === 'project' && !options.screens?.length)
     for (const l of evidenceLinks) {
       if (l.target.kind !== 'component' && l.target.kind !== 'state') continue
-      if (components.has(l.target.id)) continue
+      if (components.has(l.target.kind === 'state' ? parseStateId(l.target.id)?.component ?? '' : l.target.id)) continue
       const r = evidenceRefs.get(l.ref)
       issue(
         'E-MISSING-DEPENDENCY',
         'error',
         [r?.code || ''],
-        (r?.code || 'A reference') + ' is linked to a ' + l.target.kind + ' that is not in this sketch. Components arrive in Milestone 9.',
+        (r?.code || 'A reference') + ' is linked to a ' + l.target.kind + ' that is not in this sketch. Remove the link or add the component.',
         r ? { kind: 'reference', id: r.id } : undefined,
       )
     }
@@ -794,6 +801,25 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
       kind: 'responsive',
       text: 'Keep ' + g.base + ' consistent across ' + g.screens.map((x) => x.screenId + ' (' + x.breakpoint + ')').join(', ') + '.',
     })
+  // M9: component specs and their criteria. Component and motion modes need a component to compile.
+  const wantsComponents = mode === 'component' || mode === 'motion' || (mode === 'project' && !options.screens?.length)
+  const comps: SpecComponent[] = wantsComponents
+    ? buildComponents(
+        { project: p, intent, screenCode: code, screen: isScreen },
+        mode === 'project' ? undefined : options.components?.map(String),
+        mode === 'motion',
+      )
+    : []
+  if ((mode === 'component' || mode === 'motion') && !comps.length)
+    issue('E-NO-SCOPE', 'error', [], mode === 'motion' ? 'Add a component with a transition to compile motion.' : 'Add a component to compile component specifications.')
+  for (const c of comps) {
+    if (mode !== 'motion') {
+      for (const d of c.changes) criteria.push({ source: c.code, kind: 'component', text: c.code + ' ' + d.prop + ' is ' + JSON.stringify(d.to) + ' instead of ' + JSON.stringify(d.from) + '.' })
+      for (const s of c.states)
+        if (s.instruction) criteria.push({ source: c.code, kind: 'component', text: c.code + ' in the ' + s.state + ' state: ' + s.instruction })
+    }
+    for (const m of c.motion) criteria.push({ source: c.code, kind: 'motion', text: c.code + ': ' + m.description })
+  }
   // Numbered in the order the criteria file lists them.
   const rank = (k: string) => criteriaKinds.findIndex(([x]) => x === k)
   const acceptance = criteria
@@ -847,19 +873,27 @@ export function compile(project: ProjectLike, options: CompileOptions): CompileR
     responsive: full ? responsive : [],
     preserve: full ? preserveOut : [],
     acceptanceCriteria: full ? acceptance : [],
+    ...(full && comps.length ? { components: comps } : {}),
     issues: summary(list),
   })
-  const render = (spec: Spec) => ({
+  const render = (spec: Spec): CompileResult['files'] => ({
     'intent.json': JSON.stringify(spec, null, 2) + '\n',
     'instructions.md': instructions(spec),
     'acceptance-criteria.md': acceptanceMd(spec),
+    // M9: one specification file per component, named by its code.
+    ...Object.fromEntries(
+      (spec.components || []).map((c) => [
+        'components/' + c.code + '.spec.json',
+        JSON.stringify({ schema: componentSchemaName, ...(stamp ? { generated: stamp } : {}), project: { name }, ...c }, null, 2) + '\n',
+      ]),
+    ),
   })
   let spec = build(true, ordered)
   let files = render(spec)
   // The limit is in UTF-8 bytes, as the files are written. Past it, the result is
   // a consistent reduced specification that carries the error in every file.
   const limit = options.maxFileBytes ?? maxFileBytes
-  const over = (Object.keys(files) as (keyof typeof files)[]).filter((k) => utf8(files[k]) > limit)
+  const over = Object.keys(files).filter((k) => utf8(files[k]) > limit)
   if (over.length) {
     const big: Issue = {
       code: 'E-OUTPUT-TOO-LARGE',
@@ -1047,6 +1081,28 @@ function instructions(s: Spec): string {
       out.push('')
     }
   }
+  // M9: components, with only what changed from the original.
+  for (const c of s.components || []) {
+    out.push('## ' + c.code + ' · ' + md(c.name) + ' (' + md(c.category) + ')', '')
+    out.push('Source: ' + md(c.source), '')
+    if (c.changes.length) {
+      out.push('Changed from the original:', '')
+      for (const d of c.changes) out.push('- ' + md(d.prop) + ': ' + md(JSON.stringify(d.from ?? null)) + ' → ' + md(JSON.stringify(d.to)))
+      out.push('')
+    }
+    for (const st of c.states) {
+      out.push('### ' + c.code + ' · ' + md(st.state) + ' state', '')
+      if (st.instruction) out.push(mdLine(st.instruction), '')
+      for (const [k, v] of Object.entries(st.props)) out.push('- ' + md(k) + ' = ' + md(JSON.stringify(v)))
+      for (const r of st.references) out.push('- Reference ' + r.code + (r.adopt.length ? ': adopt ' + r.adopt.map(md).join(', ') : ': context only') + (r.note ? ' · ' + md(r.note) : ''))
+      out.push('')
+    }
+    for (const m of c.motion) out.push('- Motion: ' + md(m.description))
+    if (c.motion.length) out.push('')
+    for (const i of c.instances) out.push('- Used on ' + i.screen + (Object.keys(i.overrides).length ? ' with its own ' + Object.keys(i.overrides).map(md).join(', ') : ''))
+    for (const r of c.references) out.push('- Reference ' + r.code + (r.adopt.length ? ': adopt ' + r.adopt.map(md).join(', ') : ': context only') + (r.note ? ' · ' + md(r.note) : ''))
+    if (c.instances.length || c.references.length) out.push('')
+  }
   if (s.responsive.length) {
     out.push('## Responsive', '')
     for (const g of s.responsive)
@@ -1072,6 +1128,8 @@ const criteriaKinds: [string, string][] = [
   ['suggested', 'Suggested'],
   ['question', 'Open questions'],
   ['context', 'Context'],
+  ['component', 'Components'], // M9
+  ['motion', 'Motion'], // M9
 ]
 function acceptanceMd(s: Spec): string {
   const out: string[] = ['# Acceptance criteria: ' + md(s.task), '']

@@ -86,6 +86,8 @@ import { ReferenceSection, ReferencesPanel, LinkedReferences, ListTabs } from '.
 import { MemoryPanel, RuleInspector, RuleSection, ScreenGroups } from './memoryPanel'
 // The compiler loads with its panel, so it stays out of the main bundle.
 const CompilePanel = lazy(() => import('./compilePanel').then((m) => ({ default: m.CompilePanel })))
+// M9: interactive components
+const ComponentsPanel = lazy(() => import('./components/ComponentsPanel').then((m) => ({ default: m.ComponentsPanel })))
 export { devices }
 import { sets } from './sets'
 import { uid, box, penTools, palettes, regular, hand, print, black, purple, clamp, inFrame } from './model'
@@ -1661,6 +1663,7 @@ export function Panel({ E: e }) {
     memory: 'Design memory',
     rule: 'Rule',
     compile: 'Compile',
+    components: 'Components', // M9
   }
   return (
     <aside
@@ -1724,6 +1727,9 @@ export function Panel({ E: e }) {
                 </Row>
                 <Row icon={Shapes} onClick={() => go('memory')}>
                   Design memory
+                </Row>
+                <Row icon={Shapes} onClick={() => go('components')}>
+                  Components
                 </Row>
                 <Row icon={FileCode} onClick={() => go('compile')}>
                   Compile
@@ -1918,6 +1924,11 @@ export function Panel({ E: e }) {
         {k === 'compile' && (
           <Suspense fallback={<p className="compile-note">Loading the compiler…</p>}>
             <CompilePanel E={e} />
+          </Suspense>
+        )}
+        {k === 'components' && (
+          <Suspense fallback={<p className="compile-note">Loading components…</p>}>
+            <ComponentsPanel E={e} />
           </Suspense>
         )}
         {k === 'rule' && <RuleInspector E={e} />}

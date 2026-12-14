@@ -3,179 +3,169 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';">
-  <title>Component Sandbox</title>
+  <!-- Sandbox contract. The host loads this page in <iframe sandbox="allow-scripts">: an opaque origin, so no
+       cookies, storage, IndexedDB, parent DOM or top navigation. This policy adds: no network of any kind
+       (connect-src, img-src without http), no frames, no forms, no base. Hosting also serves the same policy as a
+       header (netlify.toml) so it holds when the page is opened directly. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Component sandbox</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; }
+    html, body { width: 100%; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; background: #fff; }
     #root { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
-    #error { color: #ef4444; padding: 1rem; font-size: 14px; }
+    @media (prefers-reduced-motion: reduce) { #root[data-reduced] * { transition-duration: 0ms !important; animation-duration: 0ms !important; } }
   </style>
 </head>
 <body>
   <div id="root"></div>
-  <script type="module">
-    // Sandboxed component runtime. No network, no parent DOM, no storage.
-    // Communication strictly via postMessage with origin validation.
-
+  <script>
+  (() => {
+    'use strict'
+    // Protocol v1. Host → frame: HELLO, RENDER, MOTION, PROVE. Frame → host: READY, RENDERED, MOTION_DONE, PROOF, ERROR.
+    // Every message is { v: 1, token, type, ...fields }. The frame accepts only messages whose source is its own
+    // parent window, whose origin is the one that sent HELLO, and whose token and fields pass the checks below.
+    const V = 1
     const root = document.getElementById('root')
-    const ALLOWED_ORIGIN = window.location.origin.replace(/:\d+$/, ':5204') // M9 PORT
+    const STATES = ['default','hover','pressed','focused','enabled','disabled','loading','populated','empty','error','selected','unselected','indeterminate','collapsed','expanded','valid','invalid','submitting','completed','active','inactive','hidden','entering','visible','exiting','light','dark','desktop','tablet','mobile']
+    const EASE = { linear: 'linear', ease: 'ease', 'ease-in': 'ease-in', 'ease-out': 'ease-out', 'ease-in-out': 'ease-in-out', spring: 'cubic-bezier(.34,1.56,.64,1)' }
+    const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
+    const num = (v, lo, hi, d) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d)
+    const esc = (v) => String(v).replace(/[&<>"'`]/g, (c) => '&#' + c.charCodeAt(0) + ';')
+    let parentOrigin = '', token = ''
 
-    // Validate message origin and structure
-    function isValidMessage(event) {
-      // In development, allow localhost on the M9 port
-      const originOk = event.origin === ALLOWED_ORIGIN ||
-                       event.origin.startsWith('http://localhost:5204') ||
-                       event.origin.startsWith('http://127.0.0.1:5204')
-      return originOk && event.data && typeof event.data === 'object'
+    function send(type, fields) {
+      if (!parentOrigin) return
+      window.parent.postMessage({ v: V, token, type, ...fields }, parentOrigin)
     }
-
-    // Send message to parent
-    function send(type, payload) {
-      window.parent.postMessage({ type, payload }, ALLOWED_ORIGIN)
-    }
-
-    // Prove sandbox: no parent DOM access, no storage, no cookies
-    function proveSandbox() {
-      const checks = {
-        canAccessParentDOM: false,
-        canAccessLocalStorage: false,
-        canAccessIndexedDB: false,
-        canAccessCookies: false,
-        canNavigateTop: false
+    // Props arrive as untrusted data. Strings are escaped once, here, so every template below may interpolate them.
+    function cleanProps(raw) {
+      const out = {}
+      if (!isPlain(raw)) return out
+      for (const k of Object.keys(raw).slice(0, 40)) {
+        if (!/^[\w.-]{1,128}$/.test(k) || k === '__proto__') continue
+        const v = raw[k]
+        if (typeof v === 'string') out[k] = k === 'image' ? (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]{1,60000}$/.test(v) ? v : '') : esc(v.slice(0, 500))
+        else if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.min(1e4, Math.max(-1e4, v))
+        else if (typeof v === 'boolean') out[k] = v
+        else if (Array.isArray(v)) out[k] = v.filter((x) => ['string', 'number', 'boolean'].includes(typeof x)).slice(0, 24).map((x) => esc(String(x).slice(0, 200)))
       }
+      if ('columns' in out) out.columns = Math.round(num(out.columns, 1, 6, 2))
+      if ('split' in out) out.split = num(out.split, 10, 90, 50)
+      if ('progress' in out) out.progress = Math.round(num(out.progress, 0, 100, 60))
+      if ('active' in out) out.active = Math.round(num(out.active, 0, 23, 0))
+      return out
+    }
+    const checkId = (v) => typeof v === 'string' && /^[a-z][A-Za-z0-9-]{0,63}$/.test(v)
+    const checkState = (v) => (STATES.includes(v) ? v : 'default')
 
-      try { const _ = window.parent.document; checks.canAccessParentDOM = true } catch {}
-      try { localStorage.setItem('test', '1'); checks.canAccessLocalStorage = true } catch {}
-      try { indexedDB.open('test'); checks.canAccessIndexedDB = true } catch {}
-      try { document.cookie = 'test=1'; checks.canAccessCookies = document.cookie.includes('test') } catch {}
-      try { window.top.location = 'about:blank'; checks.canNavigateTop = true } catch {}
+    const own = (map, k, d) => (Object.prototype.hasOwnProperty.call(map, k) ? map[k] : d)
+    const registry = {}
+    const registerComponent = (id, category, name, render) => { registry[id] = { id, category, name, render } }
 
-      return checks
+    let current = null
+    function html(el, markup) {
+      // markup is built from escaped props and literals only; parsed into an inert template first.
+      const t = document.createElement('template')
+      t.innerHTML = markup
+      return t.content
+    }
+    function draw(registryId, rawProps, state) {
+      const c = registry[registryId]
+      if (!c) throw new Error('Unknown component')
+      const props = cleanProps(rawProps)
+      const frag = html(null, c.render(props, state))
+      current = { registryId, props: rawProps, state }
+      return frag
+    }
+    function render(registryId, props, state) {
+      root.replaceChildren(draw(registryId, props, state))
+    }
+    // Copy the next state's inline styles onto the elements already on screen, so CSS transitions run.
+    function morph(registryId, props, state, ms, easing) {
+      const next = draw(registryId, props, state)
+      const a = [...root.querySelectorAll('*')], b = [...next.querySelectorAll('*')]
+      if (a.length !== b.length || a.some((el, i) => el.tagName !== b[i].tagName)) { root.replaceChildren(next); return }
+      a.forEach((el, i) => {
+        if (el.tagName === 'STYLE') return
+        el.style.cssText = b[i].style.cssText + ';transition:' + (ms ? 'all ' + ms + 'ms ' + easing : 'none')
+        el.toggleAttribute('disabled', b[i].hasAttribute('disabled'))
+        if (!b[i].children.length && el.textContent !== b[i].textContent) el.textContent = b[i].textContent
+      })
+    }
+    let motionTimer = 0
+    function playMotion(m) {
+      clearTimeout(motionTimer)
+      const reduced = m.reducedMotion && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const ms = reduced ? 0 : m.durationMs
+      root.toggleAttribute('data-reduced', !!m.reducedMotion)
+      render(m.registryId, m.props, m.from)
+      void root.offsetWidth
+      // A timer, not requestAnimationFrame: an off-screen frame is not painted, and the host still needs to hear back.
+      motionTimer = setTimeout(() => {
+        morph(m.registryId, m.props, m.to, ms, EASE[m.easing])
+        motionTimer = setTimeout(() => send('MOTION_DONE', { id: m.id, durationMs: ms }), ms + 30)
+      }, 40)
+    }
+    // What the frame can reach. Every probe must fail; PROOF reports `reached: true` for any that did not.
+    async function prove() {
+      const reached = {}
+      const probe = async (k, fn) => { try { reached[k] = !!(await fn()) } catch { reached[k] = false } }
+      await probe('parentDom', () => window.parent.document && true)
+      await probe('topDom', () => window.top.document && true)
+      await probe('localStorage', () => { localStorage.setItem('x', '1'); return true })
+      await probe('sessionStorage', () => { sessionStorage.setItem('x', '1'); return true })
+      await probe('indexedDB', () => { indexedDB.open('x'); return true })
+      await probe('cookies', () => { document.cookie = 'x=1'; return document.cookie.includes('x=1') })
+      await probe('fetch', async () => { await fetch(location.href); return true })
+      await probe('xhr', () => new Promise((res, rej) => { const x = new XMLHttpRequest(); x.onload = () => res(true); x.onerror = () => rej(new Error('blocked')); x.open('GET', location.href); x.send() }))
+      await probe('websocket', () => new Promise((res) => { try { const w = new WebSocket('wss://example.invalid'); w.onopen = () => res(true); w.onerror = () => res(false) } catch { res(false) } }))
+      await probe('serviceWorker', () => !!navigator.serviceWorker)
+      reached.originIsOpaque = location.origin === 'null' || window.origin === 'null'
+      return reached
     }
 
-    // Handle incoming messages
-    window.addEventListener('message', async (event) => {
-      if (!isValidMessage(event)) {
-        console.warn('Invalid message origin or structure:', event.origin)
+    window.addEventListener('message', (ev) => {
+      // Source, origin and shape, in that order. Anything else is dropped without an answer.
+      if (ev.source !== window.parent || ev.origin === 'null' || !isPlain(ev.data) || ev.data.v !== V || typeof ev.data.type !== 'string') return
+      const d = ev.data
+      if (d.type === 'HELLO') {
+        if (parentOrigin || typeof d.token !== 'string' || !/^[A-Za-z0-9]{16,64}$/.test(d.token)) return
+        parentOrigin = ev.origin
+        token = d.token
+        send('READY', { components: Object.keys(registry).length })
         return
       }
-
-      const { type, payload } = event.data
-
+      if (!parentOrigin || ev.origin !== parentOrigin || d.token !== token) return
       try {
-        switch (type) {
-          case 'RENDER':
-            await renderComponent(payload)
-            break
-          case 'UPDATE_PROPS':
-            await updateProps(payload)
-            break
-          case 'SET_STATE':
-            await setState(payload)
-            break
-          case 'PLAY_MOTION':
-            await playMotion(payload)
-            break
-          case 'PROVE_SANDBOX':
-            send('SANDBOX_PROOF', proveSandbox())
-            break
-          default:
-            send('ERROR', { message: 'Unknown message type: ' + type })
+        if (d.type === 'RENDER') {
+          if (!checkId(d.registryId) || (d.props != null && !isPlain(d.props))) return
+          render(d.registryId, d.props || {}, checkState(d.state))
+          send('RENDERED', { registryId: d.registryId, state: checkState(d.state) })
+        } else if (d.type === 'MOTION') {
+          if (!checkId(d.registryId) || (d.props != null && !isPlain(d.props)) || !(d.easing in EASE)) return
+          playMotion({
+            id: typeof d.id === 'number' ? d.id : 0,
+            registryId: d.registryId,
+            props: d.props || {},
+            from: checkState(d.from),
+            to: checkState(d.to),
+            durationMs: Math.round(num(d.durationMs, 0, 10000, 200)),
+            easing: d.easing,
+            reducedMotion: d.reducedMotion !== false,
+          })
+        } else if (d.type === 'PROVE') {
+          prove().then((reached) => send('PROOF', { reached }))
         }
       } catch (error) {
-        send('ERROR', { message: error.message, stack: error.stack })
+        send('ERROR', { message: String(error && error.message).slice(0, 200) })
       }
     })
 
-    let currentComponent = null
-    let currentProps = {}
-    let currentState = 'default'
-
-    async function renderComponent({ registryId, props, state }) {
-      currentProps = props || {}
-      currentState = state || 'default'
-
-      // Clear previous render
-      root.innerHTML = ''
-
-      // Load component from registry
-      const component = await loadFromRegistry(registryId)
-      if (!component) {
-        throw new Error('Component not found: ' + registryId)
-      }
-
-      currentComponent = component
-
-      // Render with current props and state
-      const element = component.render(currentProps, currentState)
-      if (typeof element === 'string') {
-        root.innerHTML = element
-      } else {
-        root.appendChild(element)
-      }
-
-      send('RENDERED', { registryId, state: currentState })
-    }
-
-    async function updateProps({ props }) {
-      if (!currentComponent) return
-      currentProps = { ...currentProps, ...props }
-      await renderComponent({
-        registryId: currentComponent.id,
-        props: currentProps,
-        state: currentState
-      })
-    }
-
-    async function setState({ state }) {
-      if (!currentComponent) return
-      currentState = state
-      await renderComponent({
-        registryId: currentComponent.id,
-        props: currentProps,
-        state
-      })
-      send('STATE_CHANGED', { state })
-    }
-
-    async function playMotion({ from, to, durationMs, easing }) {
-      if (!currentComponent) return
-
-      // Render starting state
-      await setState({ state: from })
-
-      // Apply transition
-      const el = root.firstElementChild
-      if (el) {
-        el.style.transition = `all ${durationMs}ms ${easing}`
-
-        // Trigger transition to ending state after a frame
-        requestAnimationFrame(() => {
-          setState({ state: to })
-        })
-      }
-
-      send('MOTION_PLAYED', { from, to })
-    }
-
-    // Component registry (curated examples)
-    const registry = {}
-
-    function registerComponent(id, category, name, renderFn) {
-      registry[id] = { id, category, name, render: renderFn }
-    }
-
-    async function loadFromRegistry(id) {
-      return registry[id] || null
-    }
-
-    // Register curated components (2 per category, 8 categories)
-
+    // Curated components (two per category, eight categories).
     // Navigation
     registerComponent('nav-tabs-01', 'navigation', 'Horizontal Tabs', (props, state) => {
       const tabs = props.tabs || ['Tab 1', 'Tab 2', 'Tab 3']
-      const active = props.active || 0
+      const active = props.active ?? 0
       return `
         <div style="display: flex; border-bottom: 1px solid #e5e7eb; gap: 2px;">
           ${tabs.map((tab, i) => `
@@ -196,7 +186,7 @@
 
     registerComponent('nav-sidebar-01', 'navigation', 'Sidebar Menu', (props, state) => {
       const items = props.items || ['Dashboard', 'Projects', 'Team', 'Settings']
-      const active = props.active || 0
+      const active = props.active ?? 0
       return `
         <div style="width: 240px; background: #f9fafb; border-right: 1px solid #e5e7eb; padding: 16px 0;">
           ${items.map((item, i) => `
@@ -308,7 +298,7 @@
         error: { bg: '#fee2e2', text: '#991b1b' },
         info: { bg: '#dbeafe', text: '#1e40af' }
       }
-      const c = colors[variant] || colors.info
+      const c = own(colors, variant, colors.info)
       return `
         <span style="
           display: inline-block;
@@ -335,7 +325,7 @@
         info: { bg: '#dbeafe', border: '#3b82f6' },
         warning: { bg: '#fef3c7', border: '#f59e0b' }
       }
-      const c = colors[type] || colors.info
+      const c = own(colors, type, colors.info)
       return `
         <div style="
           display: inline-flex;
@@ -350,14 +340,14 @@
           transform: ${isEntering ? 'translateY(-10px)' : isExiting ? 'translateY(-10px)' : 'translateY(0)'};
           transition: all 200ms ease;
         ">
-          <span style="font-size: 18px;">${icons[type]}</span>
+          <span style="font-size: 18px;">${own(icons, type, icons.info)}</span>
           <span style="font-size: 14px; color: #1f2937;">${message}</span>
         </div>
       `
     })
 
     registerComponent('feedback-progress-01', 'feedback', 'Progress Bar', (props, state) => {
-      const progress = props.progress || 60
+      const progress = props.progress ?? 60
       const label = props.label || 'Loading...'
       const isLoading = state === 'loading'
       return `
@@ -573,7 +563,7 @@
     registerComponent('commerce-product-01', 'commerce', 'Product Card', (props, state) => {
       const name = props.name || 'Product Name'
       const price = props.price || '$49.99'
-      const image = props.image || 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="200"%3E%3Crect fill="%23e5e7eb" width="200" height="200"/%3E%3C/svg%3E'
+      const image = props.image || 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22200%22 height=%22200%22%3E%3Crect fill=%22%23e5e7eb%22 width=%22200%22 height=%22200%22/%3E%3C/svg%3E'
       const isHovered = state === 'hover'
       return `
         <div style="
@@ -602,7 +592,7 @@
     registerComponent('layout-split-01', 'layout', 'Split View', (props, state) => {
       const leftContent = props.leftContent || 'Left pane'
       const rightContent = props.rightContent || 'Right pane'
-      const split = props.split || 50
+      const split = props.split ?? 50
       return `
         <div style="display: flex; width: 100%; height: 300px;">
           <div style="
@@ -628,7 +618,7 @@
 
     registerComponent('layout-grid-01', 'layout', 'Responsive Grid', (props, state) => {
       const items = props.items || ['Item 1', 'Item 2', 'Item 3', 'Item 4']
-      const columns = props.columns || 2
+      const columns = props.columns ?? 2
       return `
         <div style="
           display: grid;
@@ -652,8 +642,7 @@
       `
     })
 
-    // Signal ready
-    send('READY', { registryCount: Object.keys(registry).length })
+  })()
   </script>
 </body>
 </html>

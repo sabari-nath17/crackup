@@ -97,7 +97,7 @@ export function CompilePanel({ E: e }) {
   const copy = async (name) => {
     if (!result) return
     try {
-      await navigator.clipboard.writeText(result.files[name])
+      await navigator.clipboard.writeText(result.files[name] ?? result.files['instructions.md']) // M9: the file may not exist in this mode
       e.notify('Copied ' + name + '.')
     } catch {
       e.notify('Copy is not available here. Select the preview text instead.')
@@ -116,6 +116,13 @@ export function CompilePanel({ E: e }) {
           value={screen}
           change={setScreen}
         />
+      )}
+      {(mode === 'component' || mode === 'motion') && (
+        <p className="compile-note">
+          {(e.intent?.components || []).length
+            ? 'Compiling ' + e.intent.components.map((c) => c.code).join(', ') + '.'
+            : 'Add a component from the Components panel to compile it.'}
+        </p>
       )}
       {mode === 'quick' && (
         <p className="compile-note">{e.selectedNote ? 'Compiling ' + e.selectedNote.code + '.' : 'Select an annotation to compile it.'}</p>
@@ -167,7 +174,7 @@ export function CompilePanel({ E: e }) {
         </ul>
       )}
       <div className="compile-files" role="tablist" aria-label="Files">
-        {fileNames.map((n) => (
+        {(shown ? Object.keys(shown.files) : fileNames).map((n) => (
           <Button key={n} role="tab" aria-selected={file === n} className={'row' + (file === n ? ' on' : '')} onClick={() => setFile(n)}>
             {n}
           </Button>
@@ -179,7 +186,7 @@ export function CompilePanel({ E: e }) {
         </Button>
         {stale && shown && <p className="compile-note stale-note">Out of date: compiling the current sketch and mode…</p>}
         <pre tabIndex={0} className={stale ? 'stale' : undefined} aria-busy={stale}>
-          {shown ? shown.files[file] : ''}
+          {shown ? (shown.files[file] ?? shown.files['instructions.md']) : ''}
         </pre>
       </div>
       <p className="compile-note">Packaging, the ZIP download and redaction arrive with Handover.</p>
